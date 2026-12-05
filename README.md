@@ -2,16 +2,18 @@
 
 **Write the handler. Mithaq derives the cheapest protection that is enough, and proves it is.**
 
-Two people book the last room. A coupon is used past its cap. A wallet pays twice. These bugs pass
-every test, because a test sends one request at a time, and they surface in production on the day
-traffic peaks. **Mithaq turns them into build errors.**
+Two people book the last room. A coupon is used past its cap. A wallet pays twice. These bugs
+pass every test, because a test sends one request at a time. They surface in production, on the
+day traffic peaks.
 
-You write each state-changing command as a plain Rust function. Mithaq reads it, works out the
-narrowest protection it needs (a lock on one record, a re-check at commit, or nothing at all), and
-a checker proved sound in Lean 4 confirms that no ordering of concurrent requests (an
-*interleaving*) can break it. The
-protection is also cheap: on our benchmark, **15× the throughput of hand-written
-`SELECT … FOR UPDATE`**.
+**Mithaq turns them into build errors:**
+
+- **You write** each state-changing command as a plain Rust function.
+- **Mithaq derives** the narrowest protection it needs: a lock on one record, a re-check at commit,
+  or nothing at all.
+- **A checker proved sound in Lean 4 confirms** that no ordering of concurrent requests (an
+  *interleaving*) can break it.
+- **It's cheap:** on our benchmark, **15× the throughput of hand-written `SELECT … FOR UPDATE`**.
 
 [Quickstart](#quickstart) · [Onboarding](docs/ONBOARDING.md) · [Benchmarks](#measured) ·
 [Porting an app](docs/PORTING-AND-GAP-REPORT.md) · [Common objections](#common-objections)
@@ -36,22 +38,33 @@ Under Postgres's default isolation (`READ COMMITTED`) it breaks like this:
 - **T2** Layla's request reads the same row: `used = 0`. One use left.
 - **T3** Both update and commit. `used = 2`, `cap = 1`. A discount was given that nobody approved.
 
-The usual fixes are a `FOR UPDATE` someone must remember on every handler that touches coupons, or
-`SERIALIZABLE` and a retry loop around everything. Both are enforced by code review.
+The usual fixes, both enforced only by code review:
+
+- **a `FOR UPDATE`** that someone must remember on every handler that touches coupons;
+- **`SERIALIZABLE`** and a retry loop around everything.
 
 ## The fix: write it as a deed
 
 The same handler in Mithaq ([crates/mithaq-cli/examples/use_coupon.rs](crates/mithaq-cli/examples/use_coupon.rs)):
 
 ```rust
-#[deed]
+#[deed] // a command Mithaq traces, protects and checks
 pub fn use_coupon(world: &World<Shop>, req: UseCoupon) -> Result<(), Refuse> {
+    // world: the data, as this command sees it. req: the request's fields.
+
+    // require: read the coupon by its key; if there is none, refuse with NoCoupon
     let c = world.require(Coupon::key(req.coupon), Refuse::NoCoupon)?;
+
+    // ensure: the decision; unless a use is left, refuse with CouponSpent
     world.ensure(c.used < c.cap, Refuse::CouponSpent)?;
+
+    // update: the write; it lands at commit, together with the protection Mithaq chose
     world.update(c, |c| c.used += 1);
     Ok(())
 }
 ```
+
+The other verbs are `world.get` (a read that may find nothing), `world.insert` and `world.delete`.
 
 ```text
 $ cargo run -q -p mithaq-cli --example use_coupon -- --out target/use-coupon
@@ -65,11 +78,37 @@ deeds: 1 ok, 0 refused
 (To run these two yourself, do the [Quickstart](#quickstart) first: it installs `miq` and the
 checker.)
 
-The same three steps (read, test, write), and no lock in sight. From the one read the decision
-depends on, Mithaq derived a lock on that coupon, held only for the commit statement, and a re-check
-of `used < cap` at commit. The checker proved them enough against every command of the application
-(here, `use_coupon` running many times at once) in about 3 ms. Add a command that also writes
-coupons, and `miq check` judges both against each other again.
+What happened:
+
+- **You wrote no lock and no retry loop:** the same three steps as the SQL (read, test, write).
+- **Mithaq derived two protections** from the one read the decision depends on:
+  - a lock on that coupon, held only for the commit statement;
+  - a re-check of `used < cap` at commit.
+- **The checker proved them enough** against every command of the application (here, `use_coupon`
+  running many times at once), in about 3 ms.
+- **Add a command that also writes coupons,** and `miq check` judges both against each other again.
+
+## How it works
+
+```text
+your deed ──1. trace──▶ what it reads, tests, writes ──2. plan──▶ protection ──3. check──▶ ok / REFUSED
+                                                                      │
+                                                                      └──4. run──▶ your store
+```
+
+1. **Trace.** When you run `miq check`, Mithaq runs each deed on symbolic inputs and records what
+   every branch reads, tests and writes.
+2. **Plan.** For each read a decision depends on, it finds the other deeds that could change it.
+   Then it picks the cheapest protection your store offers that stops them, in this order: nothing,
+   a store constraint, a re-check at commit, a narrow lock, a wider lock.
+3. **Check.** The deeds and their protections are written to a text file and judged by
+   `mithaq-check`. Its `ok` is backed by a proof: under any interleaving, every committed decision
+   is the one its deed would make on the data at commit time.
+4. **Run.** On Postgres, each request is two round trips: one that reads and decides, and one
+   commit statement that takes the locks, re-checks and writes. On SQLite, each request runs in one
+   `BEGIN IMMEDIATE` transaction.
+
+[Under the hood](#under-the-hood) has the details.
 
 ## Why it's worth it
 
@@ -124,11 +163,8 @@ ok       whole
 deeds: 7 ok, 0 refused
 ```
 
-You need Rust 1.82 or later. Next, [ONBOARDING §2](docs/ONBOARDING.md#2-a-first-deed-in-ten-minutes)
-writes your first deed in about ten minutes, and
-[§9](docs/ONBOARDING.md#9-the-command-line-and-reading-a-diagnostic) covers every command. Without
-installing, `miq` is `cargo run -q -p mithaq-cli --`.
-
+- **You need Rust 1.82 or later.**
+- **Without installing,** `miq` is `cargo run -q -p mithaq-cli --`.
 - **The first check compiles the example,** which takes about a minute; after that a check takes
   well under a second.
 - **`miq` finds the checker on `PATH` or through `MITHAQ_CHECK`.** If `~/.local/bin` isn't on your
@@ -139,11 +175,17 @@ installing, `miq` is `cargo run -q -p mithaq-cli --`.
   workaround, which we have not tested
   ([docs/CHECKER.md](docs/CHECKER.md#other-platforms)).
 
+**Next:** [ONBOARDING §2](docs/ONBOARDING.md#2-a-first-deed-in-ten-minutes) writes your first deed
+in about ten minutes, and [§9](docs/ONBOARDING.md#9-the-command-line-and-reading-a-diagnostic)
+covers every command.
+
 ## Can `miq check` refuse my code?
 
-Yes, in three cases. A race in otherwise correct code isn't one of them: when no narrow protection
-fits, Mithaq falls back to a coarser lock, at worst the whole kind (every coupon), and `miq check`
-names each deed that holds one so you can narrow it.
+Yes, in the three cases below. A race in otherwise correct code isn't one of them:
+
+- **When no narrow protection fits,** Mithaq falls back to a coarser lock, at worst the whole kind
+  (every coupon).
+- **`miq check` names each deed that holds a whole kind,** so you can narrow it.
 
 | case | example | what you do |
 |---|---|---|
@@ -151,9 +193,11 @@ names each deed that holds one so you can narrow it.
 | **code that is wrong even for one request** | an optional field used as a key without checking it is there | add the guard: `if let Some(id) = booking.coupon_id { .. }` |
 | **a store that can neither lock nor re-check** | none ships; it applies to an adapter you write | give the adapter a lock or a conditional write, or run that command on a store that has one |
 
-A refusal is drawn on your Rust source: the line that read, the line that decided, the race as a
-timeline (T1, T2, T3), and the fixes to try, in order
-([how to read one](docs/ONBOARDING.md#reading-a-refusal-without---raw)).
+A refusal is drawn on your Rust source ([how to read one](docs/ONBOARDING.md#reading-a-refusal-without---raw)):
+
+- the line that read, and the line that decided;
+- the race as a timeline (T1, T2, T3);
+- the fixes to try, in order.
 
 ## What it asks of you
 
@@ -176,88 +220,133 @@ timeline (T1, T2, T3), and the fixes to try, in order
 
 ## Compared with doing it by hand, and with other tools
 
-[docs/COMPARED.md](docs/COMPARED.md) shows one command written twice (hand-written SQL with its
-locks, and the deed), which tests Mithaq removes and which stay, and how it sits beside TLA+,
-Stateright, `SERIALIZABLE` and saga orchestrators.
+[docs/COMPARED.md](docs/COMPARED.md) shows:
+
+- **one command written twice:** hand-written SQL with its locks, and the deed;
+- **which tests Mithaq removes,** and which stay;
+- **how it sits beside other tools:** TLA+, Stateright, `SERIALIZABLE` and saga orchestrators.
 
 ## Common objections
 
-**"`SERIALIZABLE` already makes every transaction safe."** It does, at run time: the database
-aborts one side of each conflict, so every handler needs a retry loop, and the aborts grow with
-contention. On the `cloud` benchmark, `SERIALIZABLE` served 162 requests/s, retried 13,537
-transactions and failed 165 requests that ran out of retries. Mithaq served 4,863 requests/s and
-failed none ([Measured](#measured)). `SERIALIZABLE` also tells you about a conflict only when it
-happens in production. Mithaq tells you at build time which command can conflict, and why.
+### "`SERIALIZABLE` already makes every transaction safe."
 
-**"My team knows how to write `SELECT … FOR UPDATE`."** Writing the lock is the easy part. The
-hard part is keeping it right: remove one `FOR UPDATE` and everything still compiles and passes its
-tests. A new handler that writes the same table without the lock silently breaks the old one's
-guarantee. Mithaq checks every deed against every other writer, every time one of them changes.
-Hand-picked locks also tend to be coarser than needed. The benchmark's hand-written version locks a
-room's row to protect that room's bookings, so in `flash-sale` every booking of a room waits for
-every other booking of it, whatever the day. Mithaq locks the bookings of that room on that day,
-and ran 7.5× faster there.
+It does, at run time, and at a cost:
 
-**"A version column handles it."** A version column protects a row that already exists. Many
-decisions are about rows that don't exist yet: "no booking for this room on this day". No column
-guards an absence. Mithaq protects what the decision read, including an empty selection.
+- **Every handler needs a retry loop,** because the database aborts one side of each conflict, and
+  the aborts grow with contention.
+- **Measured on the `cloud` benchmark:** `SERIALIZABLE` served 162 requests/s, retried 13,537
+  transactions and failed 165 requests that ran out of retries. Mithaq served 4,863 requests/s and
+  failed none ([Measured](#measured)).
+- **You learn about a conflict only when it happens in production.** Mithaq tells you at build time
+  which command can conflict, and why.
 
-**"Our traffic is too low for races."** A race needs two requests on the same thing at the same
-moment, not a high average load: a double click, a client that retries, a promotion going live. In
-`flash-sale`, the hand-written version without locks double-booked 9 rooms, let a coupon past its
-cap and overdrew a wallet in one run.
+### "My team knows how to write `SELECT … FOR UPDATE`."
 
-**"I can't read a Lean proof, so why trust it?"** You don't read the proof; you read the verdict.
-A pass lists the assumptions about the store it rests on, such as `ReadsAfterLocks` (the store
-takes a lock before reading what the lock protects). A refusal shows the race as a timeline on your
-source line, with the fixes to try. The proof itself is checked by machines: Lean's kernel, an
-independent re-check by `leanchecker`, and an audit that no proof rests on an extra axiom, before
-every release.
+Writing the lock is the easy part. Keeping it right is the hard part:
 
-**"The proofs are private, so this is 'trust me'."** During the alpha, partly yes. What you can
-check yourself: that it isn't a rubber stamp. `miq check --controls` strips the protection Mithaq
-derived from copies of your deeds, which turns them back into the bare SQL handler of
-[The bug](#the-bug), and the checker refuses those copies. Reviewers can get the Lean source on request. It will be published
-under the Business Source License, and each version becomes Apache 2.0 four years after its release.
+- **Remove one `FOR UPDATE`** and everything still compiles and passes its tests.
+- **A new handler that writes the same table without the lock** silently breaks the old one's
+  guarantee. Mithaq checks every deed against every other writer, every time one of them changes.
+- **Hand-picked locks tend to be coarser than needed.** The benchmark's hand-written version locks a
+  room's row to protect that room's bookings, so in `flash-sale` every booking of a room waits for
+  every other booking of it, whatever the day. Mithaq locks the bookings of that room on that day,
+  and ran 7.5× faster there.
 
-**"Proved, but what isn't?"** Said plainly: the tracer, the exporter and the store adapters are
-tested, not proved. Every assumption about the store is named in
-[docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md), and each adapter backs its assumptions with forced-order
-tests that drive two connections into the breaking order ([tests/races](tests/races/src/lib.rs)).
-And whether a deed's rules are the right ones for your business stays with your tests.
+### "A version column handles it."
 
-**"Re-checks at commit just move the retries."** Under contention a re-check can fail and the
-request runs again. Measured on one hot promotion (`hot-cap`): 1,361 retries and none failed for
-Mithaq, against 328,129 retries and 4,528 failed for `SERIALIZABLE`. Where one record is the hot
-spot, split it with `hooks::Pool`: 4,868 takes/s with 64 retries.
+- **A version column protects a row that already exists.**
+- **Many decisions are about rows that don't exist yet:** "no booking for this room on this day".
+  No column guards an absence.
+- **Mithaq protects what the decision read,** including an empty selection.
 
-**"It's a framework; we'd be locked in."** Partly true. Commands that change data go through
-Mithaq's verbs, not SQL, so leaving means rewriting those commands. What limits it: deeds are plain
-Rust functions, with no separate specification to keep; the tables are your own, checked against
-the declarations at startup, so any other tool can still read them; and the kit is MIT.
+### "Our traffic is too low for races."
 
-**"It refuses correct code."** Sometimes, yes; this is an alpha. A refusal is never silent: it names
-the rule, the read and the write, and shows the rewrite. *Example:* a lock over a time range
-("bookings overlapping 10:00–12:00") has no construct yet, so you lock the room's day instead,
-which the checker proves. Every known case is listed with its workaround in
-[the known gaps](docs/PORTING-AND-GAP-REPORT.md#known-gaps-02-alpha). The opposite error, passing a
-command that can race, is the one the proof rules out.
+- **A race needs two requests on the same thing at the same moment,** not a high average load: a
+  double click, a client that retries, a promotion going live.
+- **In `flash-sale`,** the hand-written version without locks double-booked 9 rooms, let a coupon
+  past its cap and overdrew a wallet, in one run.
+
+### "I can't read a Lean proof, so why trust it?"
+
+You don't read the proof; you read the verdict:
+
+- **A pass lists the assumptions about the store it rests on,** such as `ReadsAfterLocks` (the store
+  takes a lock before reading what the lock protects).
+- **A refusal shows the race** as a timeline on your source line, with the fixes to try.
+- **The proof itself is checked by machines** before every release: Lean's kernel, an independent
+  re-check by `leanchecker`, and an audit that no proof rests on an extra axiom.
+
+### "The proofs are private, so this is 'trust me'."
+
+During the alpha, partly yes. What you can do:
+
+- **Check that it isn't a rubber stamp.** `miq check --controls` strips the protection Mithaq
+  derived from copies of your deeds, which turns them back into the bare SQL handler of
+  [The bug](#the-bug), and the checker refuses those copies.
+- **Ask to review it.** Reviewers can get the Lean source on request.
+- **Wait for publication.** It will be published under the Business Source License, and each
+  version becomes Apache 2.0 four years after its release.
+
+### "Proved, but what isn't?"
+
+Said plainly:
+
+- **The tracer, the exporter and the store adapters are tested, not proved.**
+- **Every assumption about the store is named** in [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md).
+- **Each adapter backs its assumptions with forced-order tests** that drive two connections into the
+  breaking order ([tests/races](tests/races/src/lib.rs)).
+- **Whether a deed's rules are the right ones for your business** stays with your tests.
+
+### "Re-checks at commit just move the retries."
+
+- **Under contention, a re-check can fail,** and the request runs again.
+- **Measured on one hot promotion (`hot-cap`):** 1,361 retries and none failed for Mithaq, against
+  328,129 retries and 4,528 failed for `SERIALIZABLE`.
+- **Where one record is the hot spot,** split it with `hooks::Pool`: 4,868 takes/s with 64 retries.
+
+### "It's a framework; we'd be locked in."
+
+Partly true: commands that change data go through Mithaq's verbs, not SQL, so leaving means
+rewriting those commands. What limits it:
+
+- **Deeds are plain Rust functions,** with no separate specification to keep.
+- **The tables are your own,** checked against the declarations at startup, so any other tool can
+  still read them.
+- **The kit is MIT.**
+
+### "It refuses correct code."
+
+Sometimes, yes; this is an alpha. But:
+
+- **A refusal is never silent:** it names the rule, the read and the write, and shows the rewrite.
+  *Example:* a lock over a time range ("bookings overlapping 10:00–12:00") has no construct yet, so
+  you lock the room's day instead, which the checker proves.
+- **Every known case is listed** with its workaround in
+  [the known gaps](docs/PORTING-AND-GAP-REPORT.md#known-gaps-02-alpha).
+- **The opposite error,** passing a command that can race, is the one the proof rules out.
 
 ## Measured
 
-Everything here was measured in this repository, on one laptop-class machine (Intel Core 5 210H,
-12 threads, NVMe SSD, Linux, PostgreSQL 18.7); the commands are next to the numbers. Each table is
-one run. Full method, every mode, repeat runs and the caveats: [bench/README.md](bench/README.md).
+- **Where:** everything here was measured in this repository, on one laptop-class machine (Intel
+  Core 5 210H, 12 threads, NVMe SSD, Linux, PostgreSQL 18.7). The commands are next to the numbers.
+- **How often:** each table is one run. Full method, every mode, repeat runs and the caveats are in
+  [bench/README.md](bench/README.md).
 
-**The benchmark.** One application (a venue desk: wallets, rooms, bookings, coupons) written twice:
-as hand-written SQL transactions, and as Mithaq deeds. Same schema, same load, durable Postgres
-(`fsync` on), 64 workers, and an SQL audit of the invariants after every run. `retries` counts
-transactions that were run again: one Postgres aborted (a serialization failure or a deadlock), or
-for Mithaq a commit-time re-check that found a changed row. A request is retried up to 50 times;
-`failed` counts requests that ended in a database error or ran out of retries.
+**The benchmark:**
 
-**`cloud`: the database is 5 ms away** (`bench/run.sh`). An application server in one region and
-its database in the next; 20 rooms, 4 coupons that every coupon booking writes for the whole run.
+- **One application,** a venue desk (wallets, rooms, bookings, coupons), written twice: as
+  hand-written SQL transactions, and as Mithaq deeds.
+- **The same conditions for both:** same schema, same load, durable Postgres (`fsync` on), 64
+  workers, and an SQL audit of the invariants after every run.
+- **`retries`** counts transactions that were run again: one Postgres aborted (a serialization
+  failure or a deadlock), or for Mithaq a commit-time re-check that found a changed row. A request
+  is retried up to 50 times.
+- **`failed`** counts requests that ended in a database error or ran out of retries.
+
+### `cloud`: the database is 5 ms away
+
+`bench/run.sh`. An application server in one region and its database in the next; 20 rooms, 4
+coupons that every coupon booking writes for the whole run.
 
 | | requests/s | p50 latency | p99 latency | retries | failed | double bookings | coupons past cap |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -266,17 +355,24 @@ its database in the next; 20 rooms, 4 coupons that every coupon booking writes f
 | hand-written SQL, `SERIALIZABLE` + retry | 162 | 26 ms | 1,929 ms | 13,537 | 165 | 0 | 0 |
 | **Mithaq, planned protection** | **4,863** | **14 ms** | **50 ms** | 2,190 | **0** | **0** | **0** |
 
-What it shows: **fewer round trips, and no lock held across the network.** A hand-written
-transaction sends one statement per round trip (nine for a booking with a coupon) and holds every
-row lock it took across the trips that follow, so 64 buyers queue behind four coupon rows. Mithaq
-sends two trips: one that reads, and one commit statement that locks, re-checks and writes. The
-same lock is held for one statement instead of five round trips. The no-locks version is no faster
-*and* left 11 rooms double-booked and one wallet overdrawn.
+What it shows: **fewer round trips, and no lock held across the network.**
 
-**`flash-sale`: a promotion opens** (`bench/run.sh --scenario flash-sale`). 64 buyers at once,
-application and database in one data centre (1 ms); 4 rooms; two promo codes that 70% of the
-bookings bring, a doorbuster of 25 uses and a sale-wide code of 500; half of the requests from 16
-buyers whose wallets hold the price of one booking.
+- **A hand-written transaction** sends one statement per round trip (nine for a booking with a
+  coupon), and holds every row lock it took across the trips that follow. So 64 buyers queue behind
+  four coupon rows.
+- **Mithaq sends two trips:** one that reads, and one commit statement that locks, re-checks and
+  writes. The same lock is held for one statement instead of five round trips.
+- **The no-locks version is no faster,** *and* it left 11 rooms double-booked and one wallet
+  overdrawn.
+
+### `flash-sale`: a promotion opens
+
+`bench/run.sh --scenario flash-sale`:
+
+- 64 buyers at once, application and database in one data centre (1 ms), and 4 rooms;
+- two promo codes that 70% of the bookings bring: a doorbuster of 25 uses and a sale-wide code of
+  500;
+- half of the requests from 16 buyers whose wallets hold the price of one booking.
 
 | | requests/s | p50 latency | p99 latency | retries | failed | double bookings | coupons past cap |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -285,20 +381,27 @@ buyers whose wallets hold the price of one booking.
 | hand-written SQL, `SERIALIZABLE` + retry | 482 | 9 ms | 717 ms | 34,931 | 446 | 0 | 0 |
 | **Mithaq, planned protection** | **2,016** | **6 ms** | **343 ms** | 1,956 | **0** | **0** | **0** |
 
-What it shows: **narrow locks, and caps that hold under a flood.** The hand-written `FOR UPDATE`
-version protects a room's bookings by locking the room's row, so with four rooms every booking of
-a room waits for every other, whatever its day. Mithaq derives the lock from what the decision
-read, the bookings of that room on that day. It refused 1,970 bookings because their coupon had no
-use left, and left no coupon past its cap, no double booking and no overdraft. The no-locks
-version let a coupon past its cap, double-booked 9 rooms and overdrew a wallet. With the derived
-protection switched off, the same Mithaq deeds run at the same speed (2,002 requests/s) and leave
-5 double bookings and a coupon past its cap: here the protection costs nothing measurable.
+What it shows: **narrow locks, and caps that hold under a flood.**
 
-**`hot-cap`: one promotion, every buyer wants it** (`bench/run.sh --scenario hot-cap`). "The first
-5,000 buyers get it": 64 buyers, 1 ms from the database, all taking uses of one promotion until it
-sells out, then racing for every use that is given back. The hand-written version keeps the cap
-on one row. Mithaq runs twice: the same one-record design, and the cap split over 16 parts with
-`hooks::Pool` (one call in the deed).
+- **The hand-written `FOR UPDATE` version** protects a room's bookings by locking the room's row. With
+  four rooms, every booking of a room waits for every other, whatever its day.
+- **Mithaq derives the lock from what the decision read:** the bookings of that room on that day. It
+  refused 1,970 bookings because their coupon had no use left, and left no coupon past its cap, no
+  double booking and no overdraft.
+- **The no-locks version** let a coupon past its cap, double-booked 9 rooms and overdrew a wallet.
+- **With the derived protection switched off,** the same Mithaq deeds run at the same speed (2,002
+  requests/s) and leave 5 double bookings and a coupon past its cap. Here the protection costs
+  nothing measurable.
+
+### `hot-cap`: one promotion, every buyer wants it
+
+`bench/run.sh --scenario hot-cap`. "The first 5,000 buyers get it":
+
+- 64 buyers, 1 ms from the database, all take uses of one promotion until it sells out, then race
+  for every use that is given back;
+- the hand-written version keeps the cap on one row;
+- Mithaq runs twice: the same one-record design, and the cap split over 16 parts with `hooks::Pool`
+  (one call in the deed).
 
 | | sold out in | takes/s | slowest take | retries | failed | uses past the cap |
 |---|---:|---:|---:|---:|---:|---:|
@@ -308,20 +411,25 @@ on one row. Mithaq runs twice: the same one-record design, and the cap split ove
 | Mithaq, the same one-record design | 7.7 s | 650 | 0.2 s | 1,361 | 0 | 0 |
 | **Mithaq, the cap split over 16 parts** | **1.0 s** | **4,868** | 0.6 s | 64 | **0** | **0** |
 
-What it shows: **a hot counter does not have to be a queue.** One row under `FOR UPDATE` is held
-across four round trips per take, hands out 125 uses a second, and starves some buyers for 39 s.
-The same design as a deed holds the row for one commit statement: 650 a second. Split over 16
-parts, takers spread out: 4,868 a second, 39 times the `FOR UPDATE` version, and the most uses
-ever seen is exactly 5,000. With 64 parts the same deed hands out 12,905 a second. The no-locks
-version sold 28 uses beyond the cap.
+What it shows: **a hot counter does not have to be a queue.**
 
-A hand-written stored procedure per command could match these numbers, as could a hand-written
-sharded counter; the point is that nobody had to write or review one. The reference modes vary
-from run to run, because their queues do (in a second run of `cloud`, `FOR UPDATE` measured 453
-requests/s and no-locks 189); Mithaq's varied little (4,824 and 1,991 requests/s in second runs of
-`cloud` and `flash-sale`; 5,439 and 5,478 takes/s in two more of `hot-cap`).
+- **One row under `FOR UPDATE`** is held across four round trips per take, hands out 125 uses a
+  second, and starves some buyers for 39 s.
+- **The same design as a deed** holds the row for one commit statement: 650 a second.
+- **Split over 16 parts,** takers spread out: 4,868 a second, 39 times the `FOR UPDATE` version, and
+  the most uses ever seen is exactly 5,000. With 64 parts the same deed hands out 12,905 a second.
+- **The no-locks version** sold 28 uses beyond the cap.
 
-**The checker.**
+### Caveats
+
+- **Hand-written code could match these numbers:** a stored procedure per command, or a hand-written
+  sharded counter. The point is that nobody had to write or review one.
+- **The reference modes vary from run to run,** because their queues do: in a second run of `cloud`,
+  `FOR UPDATE` measured 453 requests/s and no-locks 189.
+- **Mithaq's numbers varied little:** 4,824 and 1,991 requests/s in second runs of `cloud` and
+  `flash-sale`; 5,439 and 5,478 takes/s in two more of `hot-cap`.
+
+### The checker
 
 | | Measured | How |
 |---|---|---|
@@ -335,11 +443,13 @@ requests/s and no-locks 189); Mithaq's varied little (4,824 and 1,991 requests/s
 (`cargo test -p mithaq-classics` writes the `target/classics` files; the times are medians of 31
 runs.)
 
-**The proof.** 314 Lean modules, 45,993 constants, 6,193 public theorems; no `sorry`, no custom
+### The proof
+
+314 Lean modules, 45,993 constants, 6,193 public theorems; no `sorry`, no custom
 axiom; every constant rests only on `propext`, `Quot.sound` and `Classical.choice`
 (the checker's gate prints this audit before every release).
 
-## How it works
+## Under the hood
 
 ```text
 your deeds (Rust)  ──trace──▶  design (text, mithaq-ir 1.0)  ──▶  mithaq-check (Lean)  ──▶  ok / REFUSED
@@ -347,20 +457,20 @@ your deeds (Rust)  ──trace──▶  design (text, mithaq-ir 1.0)  ──▶
         └── plan: locks, validations ──▶ the keeper (Postgres, SQLite)    └── proved sound: 6,193 public theorems
 ```
 
-- **The checker** is one executable Lean function. The theorems are about that function: if it
-  answers `ok`, then on every history the store allows, every committed decision is the one its deed
-  would make on the state at its commit. The proof library is 314 modules of pure Lean 4 (`Init` and
-  `Std`), with no `sorry` and no axiom beyond Lean's three standard ones (`propext`, `Quot.sound`,
-  `Classical.choice`). An independent re-check by `leanchecker` and an axiom audit are part of the
-  gate.
+- **The checker** is one executable Lean function, and the theorems are about that function:
+  - **what is proved:** if it answers `ok`, then on every history the store allows, every committed
+    decision is the one its deed would make on the state at its commit;
+  - **the proof library:** 314 modules of pure Lean 4 (`Init` and `Std`), with no `sorry` and no
+    axiom beyond Lean's three standard ones (`propext`, `Quot.sound`, `Classical.choice`);
+  - **the gate:** an independent re-check by `leanchecker` and an axiom audit.
 - **The text IR** is generated from one grammar, [spec/mithaq-ir-1.0.ebnf](spec/mithaq-ir-1.0.ebnf),
   for both languages.
 - **The kit** traces deeds, derives the protection, exports the design and runs it on a **keeper**:
   Mithaq's word for a store adapter, the crate that takes the commits of one store.
-  The planner, the exporter and the checker name no store: each keeper declares what it offers, and
-  the plan is drawn only from that offer. Two keepers ship: `mithaq-pg` (Postgres, row and advisory
-  locks, built for concurrency) and `mithaq-sqlite` (SQLite, embedded, one writer at a time), beside
-  the in-memory runner for tests.
+  - **No store is built in:** the planner, the exporter and the checker name no store. Each keeper
+    declares what it offers, and the plan is drawn only from that offer.
+  - **Two keepers ship:** `mithaq-pg` (Postgres, row and advisory locks, built for concurrency) and
+    `mithaq-sqlite` (SQLite, embedded, one writer at a time), beside the in-memory runner for tests.
 
 More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

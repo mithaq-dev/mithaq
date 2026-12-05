@@ -34,14 +34,20 @@ printed by `miq check` or read from an exported design.
 | pairwise race tests between handlers (7 handlers: 28 pairs, each also against itself) | the checker considers every other writer of everything a command decides on, and re-checks when you add one |
 | `FOR UPDATE` held across round trips | locks held for one commit statement: on the benchmark, 15 times the throughput of the hand-written version |
 
-**What it doesn't do:** it doesn't decide whether your rules are the right ones (a closed room
-being unbookable is your business test, not a proof), it isn't an HTTP framework, and it doesn't
-migrate your schema. It also can't see writes made outside Mithaq: every command that changes the
-data must be a deed, or be declared as outside Mithaq (rung 5 of
-[the five-rung ladder](PORTING-AND-GAP-REPORT.md#while-a-gap-is-open-the-five-rung-ladder)).
+**What it doesn't do:**
 
-**How long:** about ten minutes to a first passing deed ([section 2](#2-a-first-deed-in-ten-minutes)),
-an afternoon to read sections 3 to 8 and write real ones.
+- **It doesn't judge your rules.** Whether your rules are the right ones is not its question: a
+  closed room being unbookable is your business test, not a proof.
+- **It isn't an HTTP framework.**
+- **It doesn't migrate your schema.**
+- **It can't see writes made outside Mithaq.** Every command that changes the data must be a deed,
+  or be declared as outside Mithaq (rung 5 of
+  [the five-rung ladder](PORTING-AND-GAP-REPORT.md#while-a-gap-is-open-the-five-rung-ladder)).
+
+**How long:**
+
+- **About ten minutes** to a first passing deed ([section 2](#2-a-first-deed-in-ten-minutes)).
+- **An afternoon** to read sections 3 to 8 and write real ones.
 
 ---
 
@@ -65,9 +71,10 @@ your deed  ───────────────────▶  design 
    cheapest protection that stops exactly the writers that could break it: nothing, a store
    constraint, a validation at commit, a narrow lock, a wider lock.
 3. **Check.** The traced commands and their planned protection are exported as text and judged by
-   `mithaq-check`: one executable Lean 4 function, with machine-checked theorems that a pass means
-   every committed decision is the one the command would make on the state at its commit, on
-   **every** interleaving the store allows, for any number of concurrent requests.
+   `mithaq-check`: one executable Lean 4 function. Machine-checked theorems say what a pass means:
+   - every committed decision is the one the command would make on the state at its commit;
+   - on **every** interleaving the store allows;
+   - for any number of concurrent requests.
 4. **Run.** The same Rust function executes on real values. The keeper takes the planned locks,
    re-checks what must be re-checked, and applies the writes atomically.
 
@@ -95,10 +102,12 @@ Protection comes in three families, kept apart everywhere:
 - **structural**: nothing is taken, because no writer can break the precondition (an increment, a
   unique key the store enforces).
 
-*Example.* `use_coupon` reads coupon 7, tests `used < cap`, and adds 1 to `used`. Run twice at once
-without protection, both read `used = 0` under `cap = 1` and both commit: `used = 2`. Mithaq
-derives a lock on that one coupon record and a re-check at commit, and the checker proves them
-sufficient against every other deed of the application.
+*Example.* `use_coupon` reads coupon 7, tests `used < cap`, and adds 1 to `used`.
+
+- **Without protection:** run twice at once, both read `used = 0` under `cap = 1` and both commit:
+  `used = 2`.
+- **With Mithaq:** it derives a lock on that one coupon record and a re-check at commit, and the
+  checker proves them sufficient against every other deed of the application.
 
 ### What a refusal can mean
 
@@ -122,11 +131,12 @@ world.insert(Order::new().id(req.order).coupon_id(Some(coupon.id)).paid(true)); 
 world.insert(Order::new().id(req.order).coupon_id(Some(req.coupon)).paid(true));  // passes
 ```
 
-The planner holds nothing for a key that cannot change; the checker has no rule that says a write
-may copy a value read from an unheld record. Writing the request's value, which is the same key,
-passes, and `miq check` prints that rewrite as a `= tip:` under the refusal. Knowing the idioms of
-sections 5 to 7 in advance avoids most such detours, and
-[ROADMAP-0.3.md](ROADMAP-0.3.md) explains how 0.3 removes this class of refusal.
+- **Why it is refused:** the planner holds nothing for a key that cannot change; the checker has no
+  rule that says a write may copy a value read from an unheld record.
+- **The fix:** writing the request's value, which is the same key, passes, and `miq check` prints
+  that rewrite as a `= tip:` under the refusal.
+- **How to avoid it:** knowing the idioms of sections 5 to 7 in advance avoids most such detours,
+  and [ROADMAP-0.3.md](ROADMAP-0.3.md) explains how 0.3 removes this class of refusal.
 
 Two more things a pass does **not** say, so that nothing is over-read:
 
@@ -140,24 +150,32 @@ Two more things a pass does **not** say, so that nothing is over-read:
 
 ## 2. A first deed in ten minutes
 
-**Before you start.** You need Rust 1.82 or later and the checker `mithaq-check`, a prebuilt binary
-([CHECKER.md](CHECKER.md)). Postgres is needed only to run on Postgres; checking and the in-memory
-runner need no database. The checker binary is Linux x86_64 only for now
-([other platforms](CHECKER.md#other-platforms)). In a checkout of this repository, once:
+This section takes you from an empty folder to a deed that `miq check` passes and a test that runs
+it. Each step is one command or one file.
+
+**Before you start,** you need:
+
+- **Rust 1.82 or later.**
+- **The checker `mithaq-check`,** a prebuilt binary ([CHECKER.md](CHECKER.md)). The checker binary
+  is Linux x86_64 only for now ([other platforms](CHECKER.md#other-platforms)).
+- **No database** for checking and for the in-memory runner. Postgres is needed only to run on
+  Postgres.
+
+**1. Install the tools.** In a checkout of this repository, once:
 
 ```sh
 scripts/get-mithaq-check.sh                # the checker, into ~/.local/bin: download and verify it
 cargo install --path crates/mithaq-cli     # `miq`, the command line
 ```
 
-**Make a crate beside the checkout.** Not inside it: Cargo would stop with `current package
+**2. Make a crate beside the checkout.** Not inside it: Cargo would stop with `current package
 believes it's in a workspace when it's not`.
 
 ```sh
 cargo new --lib my-shop && cd my-shop
 ```
 
-Add these lines to its `Cargo.toml`. The paths assume the checkout is the folder `mithaq` next to
+**3. Add these lines to its `Cargo.toml`.** The paths assume the checkout is the folder `mithaq` next to
 `my-shop`:
 
 ```toml
@@ -175,6 +193,8 @@ name = "my-shop-export"      # always <package>-export: `miq check` runs it
 path = "src/bin/export.rs"
 ```
 
+**4. Add the export binary.** `miq check` runs it to get your deeds as text:
+
 ```rust
 // src/bin/export.rs: prints the application as the checker reads it
 use mithaq_pg::PostgresStore as _;
@@ -184,44 +204,54 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-Then the deed, as the whole of `src/lib.rs`:
+**5. Write the deed,** as the whole of `src/lib.rs`:
 
 ```rust
 use mithaq::prelude::*;
 
+// The application's store, and the keeper (the store adapter) that keeps it.
 #[store(keeper = postgres)]
 pub struct Shop;
 
+// A key type of your own: a newtype that can be stored.
 #[derive(Stored, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CouponId(pub i64);
 
+// One kind of record. `stored_as` names its table.
 #[kind(in = Shop, stored_as = "coupons", ids = natural)]
 pub struct Coupon {
-    #[key]
+    #[key] // the primary key
     pub id: CouponId,
     pub cap: i64,
     pub used: i64,
 }
 
+// The refusals a deed can answer with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Rejection)]
 pub enum Refuse {
     NoCoupon,
     CouponSpent,
 }
 
+// What a caller passes in.
 #[derive(Request)]
 pub struct UseCoupon {
     pub coupon: CouponId,
 }
 
+// A command. Mithaq traces this function and derives its protection from it.
 #[deed]
 pub fn use_coupon(world: &World<Shop>, req: UseCoupon) -> Result<(), Refuse> {
+    // require: read the record by its key; refuse with NoCoupon where it is absent
     let c = world.require(Coupon::key(req.coupon), Refuse::NoCoupon)?;
+    // ensure: a precondition; refuse with CouponSpent where it does not hold
     world.ensure(c.used < c.cap, Refuse::CouponSpent)?;
+    // update: the write; `+=` is a delta applied at the commit
     world.update(c, |c| c.used += 1);
     Ok(())
 }
 
+// The catalog: every kind and every deed of the store. `Shop::catalog()` comes from it.
 app! {
     pub Shop {
         kinds: [Coupon],
@@ -230,9 +260,12 @@ app! {
 }
 ```
 
-No lock, isolation level or retry loop is written. (`ids = natural` says a coupon's id may be used
-again after a delete; [section 3](#declarations) lists the other choices.) In the crate's folder (the first build takes
-about a minute, a later check well under a second):
+- **No lock, isolation level or retry loop is written.**
+- **`ids = natural`** says a coupon's id may be used again after a delete;
+  [section 3](#declarations) lists the other choices.
+
+**6. Check it,** in the crate's folder. The first build takes about a minute, a later check well
+under a second:
 
 ```text
 $ miq check
@@ -242,19 +275,24 @@ ok       whole
 deeds: 1 ok, 0 refused
 ```
 
-`miq show use_coupon` prints what was traced and derived, on your source lines: the deed's three
-paths (it commits, it refuses `CouponSpent`, it refuses `NoCoupon`) and the lock its commit takes:
+**7. Look at what was derived.** `miq show use_coupon` prints what was traced and derived, on your
+source lines:
+
+- the deed's three paths: it commits, it refuses `CouponSpent`, it refuses `NoCoupon`;
+- the lock its commit takes:
 
 ```text
 locks its commit takes (in the whole design; a derived lock comes from the read at its line):
-  lock         Coupon           src/lib.rs:30  (derived)
+  lock         Coupon           src/lib.rs:37  (derived)
 ```
 
 `miq inspect target/miq/my-shop --deed use_coupon` shows the same deed as the checker read it, in
-numbers: `lock a0 k0 g0 [in0]` is that lock on the coupon record the request names, and
-`readSetValidation()` is the validation of its read.
+numbers:
 
-**Run it with no database.** Callers pass plain structs and get plain results:
+- `lock a0 k0 g0 [in0]` is that lock on the coupon record the request names;
+- `readSetValidation()` is the validation of its read.
+
+**8. Run it with no database.** Callers pass plain structs and get plain results:
 
 ```rust
 // tests/first.rs
@@ -273,8 +311,11 @@ async fn the_second_use_is_refused() {
 
 `cargo test` answers `test result: ok. 1 passed`.
 
-**Then on Postgres.** Mithaq doesn't create or migrate Postgres tables: you create them, and
-`connect` checks at startup that they match the kinds and refuses to start where they don't.
+**9. Then run it on Postgres.**
+
+- **Mithaq doesn't create or migrate Postgres tables:** you create them.
+- **`connect` checks them at startup:** that they match the kinds, and it refuses to start where
+  they don't.
 
 ```sql
 CREATE TABLE coupons (id int8 PRIMARY KEY, cap int8 NOT NULL, used int8 NOT NULL);
@@ -289,13 +330,19 @@ let app = Shop::connect(Pool::new(&url, std::time::Duration::ZERO)).await?;   //
 let out: Result<(), Refuse> = app.run(use_coupon, UseCoupon { coupon: CouponId(7) }).await?;
 ```
 
-The same deeds run embedded on SQLite: declare `#[store(keeper = sqlite)]`, depend on
-`mithaq-sqlite`, and open the database with `Shop::sqlite("shop.db")`
-([section 10](#10-keepers-offers-and-a-new-store-adapter)).
+**The same deeds run embedded on SQLite**
+([section 10](#10-keepers-offers-and-a-new-store-adapter)):
+
+1. declare `#[store(keeper = sqlite)]`;
+2. depend on `mithaq-sqlite`;
+3. open the database with `Shop::sqlite("shop.db")`.
 
 ---
 
 ## 3. The authoring surface
+
+This is the reference for what you write in a deed crate: the attributes that declare data and
+commands, the handles a read gives you, and the five verbs. Skim it once, then come back to it.
 
 ### Declarations
 
@@ -314,18 +361,22 @@ The same deeds run embedded on SQLite: declare `#[store(keeper = sqlite)]`, depe
 | `#[opaque]` | a pure function | logic the tracer does not look into (hashing, case folding); its inputs are held as read |
 | `#[deed(isolation = serializable)]` | a deed | run this deed under the store's serializable isolation with retry, instead of the planned locks |
 
-Scalars are `i64`, `String`, `bool`, `Instant` and `Option<T>`, wrapped in newtypes with
-`#[derive(Stored)]` (`#[stored(fresh)]`, `#[stored(ordered)]`, `#[stored(arithmetic)]`) and
-`#[derive(Finite)]` for enums. Requests, list items, answers and refusals derive `Request`, `Item`,
-`Answer` and `Rejection`. The porting guide lists every form
-([step 2](PORTING-AND-GAP-REPORT.md#2-model-each-table-as-a-kind-and-each-domain-scalar-as-derivestored)).
+- **Scalars** are `i64`, `String`, `bool`, `Instant` and `Option<T>`, wrapped in newtypes with
+  `#[derive(Stored)]` (`#[stored(fresh)]`, `#[stored(ordered)]`, `#[stored(arithmetic)]`).
+- **Enums** take `#[derive(Finite)]`.
+- **Requests, list items, answers and refusals** derive `Request`, `Item`, `Answer` and
+  `Rejection`.
+- **Every form** is listed in the porting guide
+  ([step 2](PORTING-AND-GAP-REPORT.md#2-model-each-table-as-a-kind-and-each-domain-scalar-as-derivestored)).
 
 ### The handles
 
-A **`Query<K, _>`** describes records and reads nothing: `K::key(k)`, `K::by_<unique>(v)`,
-`K::group(v)`, `K::filter(|r| ..)`, `K::all()`. A **`Rec<K>`** is one record read, with its fields
-as plain members (`room.price`). The other four hold several records, and their methods differ in
-ways worth learning once:
+A handle is what a query or a read gives you:
+
+- **A `Query<K, _>`** describes records and reads nothing: `K::key(k)`, `K::by_<unique>(v)`,
+  `K::group(v)`, `K::filter(|r| ..)`, `K::all()`.
+- **A `Rec<K>`** is one record read, with its fields as plain members (`room.price`).
+- **The other four** hold several records, and their methods differ in ways worth learning once:
 
 | | `Sel<K>` | `OwnedSel<K>` | `Group<K>` | `Whole<K>` |
 |---|---|---|---|---|
@@ -376,9 +427,10 @@ whose only use is `held.owned::<Child>()`.
 | | `world.write(spec)` | a write built by a hook, such as a `hooks::Pool` take |
 | **snapshot** | `world.snapshot(query, "reason")` | a read whose staleness the deed accepts: no lock, no validation, listed by `miq check` |
 
-Inside `#[deed]` and `#[deed_fn]`, ordinary Rust is traced: comparisons, `!`, `&&`, `||`, `if`,
-`match`, `if let`, `let .. else`, `for item in req.items`. `.unwrap()` and `.expect(..)` are
-compile errors there, because a traced panic would hide a path.
+- **Ordinary Rust is traced** inside `#[deed]` and `#[deed_fn]`: comparisons, `!`, `&&`, `||`, `if`,
+  `match`, `if let`, `let .. else`, `for item in req.items`.
+- **`.unwrap()` and `.expect(..)` are compile errors there,** because a traced panic would hide a
+  path.
 
 ### Values that may be absent
 
@@ -404,9 +456,10 @@ A bare `Val::none()` in one branch beside `v.some()` in the other does not infer
 
 ### What a read sees: the state before this deed's writes
 
-Every read of a deed sees the stored state as it was when the deed started. Its own inserts,
-updates and deletes are applied together at the commit, and no later read of the same deed sees
-them. The in-memory runner and Postgres behave the same.
+- **Every read of a deed sees the stored state as it was when the deed started.**
+- **Its own inserts, updates and deletes are applied together at the commit,** and no later read
+  of the same deed sees them.
+- **The in-memory runner and Postgres behave the same.**
 
 ```rust
 world.insert(Entry::new().id(req.id).bin(req.bin).size(req.size));
@@ -449,19 +502,24 @@ refuses. A lock on existing rows could not do this: at T1 there is no row to loc
 | **exclusive** | a deed that decides on a granule and writes it | nobody | everyone else asking for the granule |
 | **intent** | a **writer of one record**, on the group or kind that encloses the record | other intent holders (they write different records, and meet at the record if not) | a holder of the whole group or kind |
 
-Why a writer owes an intent lock: a holder of group `(room 10, day 3)` must be able to stop a
-deed that updates one booking by its key, and that deed never asked for the group. So every writer
-of a record marks the enclosing granule that some deed holds, and the group's holder conflicts
-with the mark.
+Why a writer owes an intent lock:
+
+- **The problem:** a holder of group `(room 10, day 3)` must be able to stop a deed that updates
+  one booking by its key, and that deed never asked for the group.
+- **The rule:** so every writer of a record marks the enclosing granule that some deed holds, and
+  the group's holder conflicts with the mark.
+
+The same in a timeline:
 
 - **T1** `count_items` holds the group of run `R`.
 - **T2** `resize_item` wants to update item `i` of run `R`. It asks its intent lock on run `R`'s
   group first, and waits for T1.
 - **T3** `count_items` commits a count that was true at its commit.
 
-The planner adds the writer's intent lock for you. In the exported design it reads
-`lock .. groupOf(..) shared intent` on the writer. Where a deed's write would skip a lock another
-deed holds, the checker refuses the writer with `M0301`.
+- **The planner adds the writer's intent lock for you.** In the exported design it reads
+  `lock .. groupOf(..) shared intent` on the writer.
+- **A writer that skips a lock is refused.** Where a deed's write would skip a lock another deed
+  holds, the checker refuses the writer with `M0301`.
 
 ### Two groups of one kind in one deed
 
@@ -471,6 +529,7 @@ need the whole kind:
 ```rust
 #[deed]
 pub fn rerun(world: &World<Shop>, req: Rerun) -> Result<(), Refuse> {
+    // lock: hold a group to the commit
     let new_items = world.lock(RunItem::group(req.new_run));               // exclusive, by value
     world.delete(RunItem::filter(|r| r.run_id == req.prev_run));           // intent on the old run
     new_items.insert(RunItem::new().id(req.id).run_id(req.new_run).size(1));
@@ -478,30 +537,44 @@ pub fn rerun(world: &World<Shop>, req: Rerun) -> Result<(), Refuse> {
 }
 ```
 
-The design holds `lock a0 k1 g1 [in1]` (the new run, exclusive) and
-`lock a0 k1 g1 [in2] shared intent` (the old run). Both are named by request values and taken in
-one sorted pass, so where the two runs are the same the key is taken once, exclusively.
+The design holds two locks:
 
-The checker's rule is exactly that narrow: an intent lock beside an **exclusive** lock by values
-of the same grouping is well formed; an intent lock beside a **shared** lock by values of the same
-grouping is not. The planner therefore does not emit the second: asked for
+- `lock a0 k1 g1 [in1]`: the new run, exclusive;
+- `lock a0 k1 g1 [in2] shared intent`: the old run.
+
+Both are named by request values and taken in one sorted pass, so where the two runs are the same
+the key is taken once, exclusively.
+
+The checker's rule is exactly that narrow:
+
+| An intent lock beside | is |
+|---|---|
+| an **exclusive** lock by values of the same grouping | well formed |
+| a **shared** lock by values of the same grouping | not well formed |
+
+The planner therefore does not emit the second: asked for
 `world.lock_shared(RunItem::group(req.new_run))` beside that delete, it holds the new run
 exclusively.
 
 ### Lock order
 
-Locks are taken top down, the whole kind before a group before a record, and locks named by the
-request before locks named by a value read (`M0306` refuses the other order). Two deeds that could
-wait on each other in opposite orders are refused (`M0305`), so a passing design holds no such
-cycle among its own locks.
+The order locks are taken in is fixed:
+
+- **Top down:** the whole kind before a group before a record.
+- **Request before read:** locks named by the request before locks named by a value read (`M0306`
+  refuses the other order).
+- **No cycles:** two deeds that could wait on each other in opposite orders are refused (`M0305`),
+  so a passing design holds no such cycle among its own locks.
 
 ---
 
 ## 5. Designing for no lock at all
 
 The fastest protection is none. A deed needs no lock when no concurrent write can change what its
-decisions rest on. The usual name for this is **monotonicity**: the facts the deed uses only ever
-move in a direction that keeps its decision right.
+decisions rest on.
+
+The usual name for this is **monotonicity**: the facts the deed uses only ever move in a direction
+that keeps its decision right.
 
 | Pattern | Why no lock is needed | Write |
 |---|---|---|
@@ -512,10 +585,14 @@ move in a direction that keeps its decision right.
 | **"none exists" against deleters** | a delete cannot make "none found" false | `sel.is_empty()` where the other deeds only delete |
 | **a sharded counter** | takers spread over parts; each part is an atomic bounded increment | `hooks::Pool` ([section 6](#6-the-three-ways-to-cap-a-counter)) |
 
-*Example of the first.* A top-up written as that one line exports as `locked: false` with the
-single write `set k2[in0].1 += in1`: concurrent top-ups of one wallet take no lock and lose no
-update. The moment the deed also *answers* the new balance (`Ok(wallet.balance + req.amount)`), it
-reads the record and holds it: what a deed reads back is part of what it must protect.
+*Example of the first.*
+
+- **One line, no lock.** A top-up written as that one line exports as `locked: false` with the
+  single write `set k2[in0].1 += in1`: concurrent top-ups of one wallet take no lock and lose no
+  update.
+- **Reading back costs a lock.** The moment the deed also *answers* the new balance
+  (`Ok(wallet.balance + req.amount)`), it reads the record and holds it: what a deed reads back is
+  part of what it must protect.
 
 ### Insert-only lookups per item
 
@@ -533,7 +610,9 @@ pub struct SpecVersion {
 #[deed]
 pub fn grade(world: &World<Shop>, req: Grade) -> Result<(), Refuse> {
     for item in req.items {
+        // one read by key per listed item; refuse with Missing where a version is absent
         let sv = world.require(SpecVersion::key(item.spec, item.ver), Refuse::Missing)?;
+        // copy the value read into a new record
         world.insert(Answer::new().sheet(req.sheet).spec(item.spec).target(sv.target));
     }
     Ok(())
@@ -541,33 +620,46 @@ pub fn grade(world: &World<Shop>, req: Grade) -> Result<(), Refuse> {
 
 #[deed]
 pub fn add_version(world: &World<Shop>, req: AddVersion) -> Result<(), Refuse> {
+    // insert: refused if the key already exists
     world.insert(SpecVersion::new().spec(req.spec).version(req.ver).target(req.target));
     Ok(())
 }
 ```
 
-Where the other deeds only **insert** `SpecVersion` records, `grade` passes with **no lock**: a
-version that was found stays at its key with the value read (the checker's *found-lookup* route).
-A single-field key and a composite key behave alike. The route closes as soon as the premise does:
+Where the other deeds only **insert** `SpecVersion` records:
+
+- **`grade` passes with no lock.** A version that was found stays at its key with the value read
+  (the checker's *found-lookup* route).
+- **A single-field key and a composite key behave alike.**
+- **The route closes as soon as the premise does:**
 
 - **T1** `grade` finds version `(S, 3)` with `target = 40`.
 - **T2** a deed `retarget` sets that version's `target` to 50 and commits.
 - **T3** `grade` commits an answer with the stale 40.
 
-So add a deed that updates the copied field, or one that deletes versions, and the same `grade`
-is held `perItem(.., [0, 1]) shared`: one shared lock per listed version, which the updater waits
-for. Both designs pass; the first is lock free. The rule to design by: **changing something means
-inserting a new version, never editing an old one.**
+So add a deed that updates the copied field, or one that deletes versions, and:
+
+- **the same `grade` is held `perItem(.., [0, 1]) shared`:** one shared lock per listed version,
+  which the updater waits for;
+- **both designs pass;** the first is lock free.
+
+The rule to design by: **changing something means inserting a new version, never editing an old
+one.**
 
 ### The playbook
 
-- Split a record into the part that changes and the part that does not. Put prices, rules and
-  templates in insert-only versioned kinds; keep counters and statuses in small mutable kinds.
-- Update counters with `+=` and `-=`, never by reading and setting.
-- State single-record bounds as `#[check]`, not as a read before every write.
-- Make "at most one" a `#[unique]` key and write with `insert_or_skip`.
-- Never delete what other deeds look up; mark it instead, or let the lookups be of a version.
-- Cap hot counters with `hooks::Pool` rather than one contended record.
+Six habits that keep deeds lock free:
+
+- **Split each record.** Split a record into the part that changes and the part that does not. Put
+  prices, rules and templates in insert-only versioned kinds; keep counters and statuses in small
+  mutable kinds.
+- **Use deltas.** Update counters with `+=` and `-=`, never by reading and setting.
+- **Declare bounds.** State single-record bounds as `#[check]`, not as a read before every write.
+- **Make "at most one" a key.** Make "at most one" a `#[unique]` key and write with
+  `insert_or_skip`.
+- **Don't delete what others look up.** Never delete what other deeds look up; mark it instead, or
+  let the lookups be of a version.
+- **Shard hot counters.** Cap hot counters with `hooks::Pool` rather than one contended record.
 
 ---
 
@@ -587,6 +679,7 @@ a slight overshoot is acceptable.
 **1. Exact, on one record.** The counter and its cap sit on the record the deed decides on.
 
 ```rust
+// the decision and the write are on one record: that record is what is held
 let c = world.require(Coupon::key(req.coupon), Refuse::NoCoupon)?;
 world.ensure(c.used < c.cap, Refuse::CouponSpent)?;
 world.update(c, |c| c.used += 1);
@@ -596,6 +689,7 @@ world.update(c, |c| c.used += 1);
 
 ```rust
 let coupon = world.require(Coupon::key(req.coupon), Refuse::NoCoupon)?;
+// snapshot: a read with no lock and no commit-time check; `miq check` lists it with this reason
 let uses = world
     .snapshot(Order::filter(|o| o.coupon_id == Some(req.coupon) && o.paid), "soft cap: a few uses past the cap are accepted")
     .len();
@@ -628,7 +722,9 @@ pub struct Part {
 #[deed]
 pub fn use_coupon(world: &World<Desk>, req: UseCoupon) -> Result<(), Refuse> {
     let coupon = world.require(Coupon::key(req.coupon), Refuse::Gone)?;
+    // the pool: this coupon's parts, each counting `used` up to its own `share`
     let pool = Pool::parts(Part::used, Part::share).among(Part::coupon_id, coupon.id);
+    // take: `used += 1` on one part with room; refuse with Exhausted where no part has room
     world.write(pool.take(Part::part, Refuse::Exhausted, |part| {
         CouponUse::new().id(req.id).coupon_id(coupon.id).part(part)   // record the part taken from
     }));
@@ -642,9 +738,10 @@ pub fn use_coupon(world: &World<Desk>, req: UseCoupon) -> Result<(), Refuse> {
 | `pool.give_back(Part::key(coupon, part))` | `used - 1` on that part |
 | `pool.set_total_cap(cap, n, \|i, share\| Part::new()..)` | part `i` gets share `(cap + i) / n`; a part already past its new share refuses the whole change through the kind's `#[check]` |
 
-A cap of 100 over 8 parts: after any sequence of takes, give-backs and cap edits, the eight `used`
-values add up to at most 100. The complete catalog is
-[crates/mithaq-cli/tests/sharded_pool/mod.rs](../crates/mithaq-cli/tests/sharded_pool/mod.rs).
+- *Example.* A cap of 100 over 8 parts: after any sequence of takes, give-backs and cap edits, the
+  eight `used` values add up to at most 100.
+- The complete catalog is
+  [crates/mithaq-cli/tests/sharded_pool/mod.rs](../crates/mithaq-cli/tests/sharded_pool/mod.rs).
 
 **What the choice costs, measured.** 64 buyers taking one promotion of 5,000 uses on durable
 Postgres, 1 ms away (`bench/run.sh --scenario hot-cap`, one run;
@@ -658,9 +755,9 @@ Postgres, 1 ms away (`bench/run.sh --scenario hot-cap`, one run;
 | pattern 3, the cap over 16 parts | 4,868 | 0.6 s | 5,000 |
 | pattern 3, over 64 parts | 12,905 | 0.02 s | 5,000 |
 
-Pattern 1 is already 5 times the hand-written lock, because the record is held for one commit
-statement and not across round trips. It is still one queue: reach for the pool when one counter
-takes hundreds of writes a second.
+- **Pattern 1 is already 5 times the hand-written lock,** because the record is held for one
+  commit statement and not across round trips.
+- **It is still one queue:** reach for the pool when one counter takes hundreds of writes a second.
 
 ---
 
@@ -670,9 +767,11 @@ Each entry is a spelling that costs time, the spelling that works, and the reaso
 
 ### Keep the paths few
 
-Every `if let Some(r) = world.get(..) { .. } else { .. }` doubles the traced paths. Four upserts in
-a row are 16 paths; N are 2^N, and the export's time and memory grow with them. The export warns
-above 128 paths.
+- **Each branch doubles the paths.** Every `if let Some(r) = world.get(..) { .. } else { .. }`
+  doubles the traced paths.
+- **The growth is exponential.** Four upserts in a row are 16 paths; N are 2^N, and the export's
+  time and memory grow with them.
+- **The export warns above 128 paths.**
 
 ```rust
 // not that: 2 paths per upsert, 2^N for N of them
@@ -683,15 +782,18 @@ if let Some(t) = world.get(Total::key(req.day)) {
 }
 
 // write this: 1 path, however many follow
-world.insert_or_skip(Total::new().day(req.day).count(0));
-world.update(Total::key(req.day), |t| t.count += 1);
+world.insert_or_skip(Total::new().day(req.day).count(0));   // nothing where the key is taken
+world.update(Total::key(req.day), |t| t.count += 1);        // a delta, applied at the commit
 ```
 
-`miq show my-shop <deed>` prints `path 1 of 16` for the first form and `path 1 of 1` for the
-second. Pick a value without branching where an operator does it: `total.max(0)`, a value-level
-`if flag { a } else { b }`, `opt.unwrap_or(d)`.
+- **Check it:** `miq show my-shop <deed>` prints `path 1 of 16` for the first form and
+  `path 1 of 1` for the second.
+- **Pick a value without branching** where an operator does it: `total.max(0)`, a value-level
+  `if flag { a } else { b }`, `opt.unwrap_or(d)`.
 
 ### Write a selection in one call
+
+A write over many records is one call on the selection, not a loop over its records.
 
 ```rust
 let items = world.lock(RunItem::group(req.run));
@@ -699,17 +801,20 @@ items.all().for_each(|r| world.delete(r));   // not that: refused M0301 beside a
 world.delete(items.all());                    // write this
 ```
 
-The one-call form is checked as one write over the locked group. The loop is one write per
-record, and the checker does not yet count the group's lock for it; `miq check` says so under the
-refusal (`= tip:`). A `for_each` of updates under a whole-kind lock passes, and
-`world.update(sel, |r| ..)` is still the clearer spelling.
+- **The one-call form** is checked as one write over the locked group.
+- **The loop** is one write per record, and the checker does not yet count the group's lock for
+  it; `miq check` says so under the refusal (`= tip:`).
+- **An exception:** a `for_each` of updates under a whole-kind lock passes, and
+  `world.update(sel, |r| ..)` is still the clearer spelling.
 
 ### `insert_each_joined`: over a selection, not over a request list
 
 Over a `Sel` or a group it exports a join, held per row:
 
 ```rust
+// lock_shared: read the template's group and hold it shared to the commit
 let items = world.lock_shared(TemplateItem::group(req.template));
+// one new record per item, each also built from the Question the item names by key
 world.insert_each_joined(items.all(), |it| Question::key(it.question_id), |it, q| {
     RunItem::new().id(it.id).run(req.run).answer_ver(q.answer_ver)
 });
@@ -727,9 +832,12 @@ for it in req.items {
 
 ### Running totals in a loop: an open limit
 
-A local accumulator filled inside `for item in req.items` and used after the loop is **not yet
-exported as a fold**. The design repeats the later write once per item, each with that item's own
-term. What happens depends on how the total is used:
+- **Not yet a fold.** A local accumulator filled inside `for item in req.items` and used after the
+  loop is **not yet exported as a fold**.
+- **What the design says instead.** The design repeats the later write once per item, each with
+  that item's own term.
+
+What happens depends on how the total is used:
 
 | The total is built from | and used after the loop as | In 0.2 |
 |---|---|---|
@@ -746,16 +854,22 @@ for line in req.lines {
     world.insert(Entry::new().id(line.id).bin(req.bin).size(line.size));
     added += line.size;
 }
-world.insert(Receipt::new().bin(req.bin).total(0));
-world.update(Receipt::key(req.bin), |r| r.total += added);
+world.insert(Receipt::new().bin(req.bin).total(0));           // the stored value starts at zero
+world.update(Receipt::key(req.bin), |r| r.total += added);    // the total arrives as a delta
 ```
 
-For a total of stored values, keep each value on its own item's record and fold a selection where
-the total is needed: `world.get(Answer::filter(|a| a.sheet == req.sheet)).sum(Answer::target)` is
-a real fold, held by the sheet's group. [ROADMAP-0.3.md](ROADMAP-0.3.md#pillar-2-early-canonical-lowering)
-describes the fix.
+For a total of stored values:
+
+- keep each value on its own item's record;
+- fold a selection where the total is needed:
+  `world.get(Answer::filter(|a| a.sheet == req.sheet)).sum(Answer::target)` is a real fold, held by
+  the sheet's group.
+
+[ROADMAP-0.3.md](ROADMAP-0.3.md#pillar-2-early-canonical-lowering) describes the fix.
 
 ### Copy the request's value, not the key you read back
+
+A key you read back is the same value as the one the request gave you; write the request's.
 
 ```rust
 let coupon = world.require(Coupon::key(req.coupon), Refuse::NoCoupon)?;
@@ -774,6 +888,7 @@ planner holds the record. Only the key read back from an otherwise unheld record
 answer spells `Sym<..>`:
 
 ```rust
+// in a helper, the request and the answer are spelled in their symbolic form, `Sym<..>`
 #[deed_fn]
 fn redeem(world: &World<Shop>, req: Sym<PlaceOrder>) -> Result<Sym<Placed>, Refuse> {
     let c = world.require(Coupon::key(req.coupon), Refuse::NoCoupon)?;
@@ -813,35 +928,51 @@ line naming each one, so they cannot hide:
 whole-kind exclusive locks: retire_coupon (Coupon)
 ```
 
-Before accepting a name on that line, try in order: a pinned selection (the group lock is
-derived); `world.lock(K::group(v))`; two groups in one deed ([section 4](#two-groups-of-one-kind-in-one-deed));
-an `#[owner]`. `world.lock_shared(K::all())` suits a kind that is read often and written rarely:
-where the catalog also has a writer of `K`, that writer takes the whole kind too and the deed
-appears on the same line, so check the line rather than assume the lock stayed shared.
+Before accepting a name on that line, try in order:
+
+1. a pinned selection (the group lock is derived);
+2. `world.lock(K::group(v))`;
+3. two groups in one deed ([section 4](#two-groups-of-one-kind-in-one-deed));
+4. an `#[owner]`.
+
+**`world.lock_shared(K::all())` suits a kind that is read often and written rarely.** Where the
+catalog also has a writer of `K`, that writer takes the whole kind too and the deed appears on the
+same line, so check the line rather than assume the lock stayed shared.
 
 ### Keep a snapshot narrow
 
-`world.snapshot` exempts one read from protection. Snapshot the exact query whose staleness the
-product accepts, give a reason a reviewer can judge, and never snapshot money, caps or stock by
-default. Gate CI with the kinds that must never be read stale:
+`world.snapshot` exempts one read from protection. Three rules:
+
+- **Snapshot the exact query** whose staleness the product accepts.
+- **Give a reason** a reviewer can judge.
+- **Never snapshot money, caps or stock by default.**
+
+Gate CI with the kinds that must never be read stale:
 
 ```sh
 miq check my-shop --all --controls --deny-anomalies Wallet,Coupon
 ```
 
-Two limits to know: a write **per record** of a snapshot selection is protected, not tolerated;
-and an optional field copied from a snapshot, or an answer field read from one, is still validated
-at commit.
+Two limits to know:
+
+- a write **per record** of a snapshot selection is protected, not tolerated;
+- an optional field copied from a snapshot, or an answer field read from one, is still validated
+  at commit.
 
 ### Let the store check its schema at startup
 
-`Store::connect(pool)` on Postgres reads the catalog once and refuses to start (`Fault::Schema`)
-where a declared table, unique index or enforced foreign key is missing or invalid, and where a
-column is `NOT NULL` with no default and no field of the kind maps to it, which would otherwise
-fail the first insert with error `23502`. The same read records a cast for every `String` field
-over a column that text does not assign to (`date`, `jsonb`, `numeric`, an enum), so such fields
-need no configuration. `Store::for_test` verifies nothing; use `connect` in production paths. (The
-SQLite keeper creates its tables, unique indexes and foreign keys itself when it opens a file.)
+`Store::connect(pool)` on Postgres reads the catalog once, at startup, so a schema mistake stops
+the application before the first request.
+
+- **It refuses to start (`Fault::Schema`)** where:
+  - a declared table, unique index or enforced foreign key is missing or invalid;
+  - a column is `NOT NULL` with no default and no field of the kind maps to it, which would
+    otherwise fail the first insert with error `23502`.
+- **It records a cast** for every `String` field over a column that text does not assign to
+  (`date`, `jsonb`, `numeric`, an enum), so such fields need no configuration.
+- **`Store::for_test` verifies nothing;** use `connect` in production paths.
+- **SQLite needs none of this:** the SQLite keeper creates its tables, unique indexes and foreign
+  keys itself when it opens a file.
 
 ### Make the export fast
 
@@ -937,11 +1068,16 @@ miq check my-shop --all --controls --deny-anomalies Wallet,Coupon    # the close
 | `--json` | the checker's answers, with every assumption a pass rests on |
 | `--incremental` | answer from a cache where a design is unchanged |
 
-A target is a package (`my-shop`, exported to `target/miq/my-shop`), a directory holding an
-export, or one `.miq` file; with none, it is the package of `./Cargo.toml`. A deed's line says `ok`
-or `REFUSED`; a control's says `ok` or `refused` in small letters, because a refused control is the
-expected answer. Exit code 0: everything passes; 1: something is refused or was left out
-of the export; 2: usage or a failed tool.
+- **A target** is a package (`my-shop`, exported to `target/miq/my-shop`), a directory holding an
+  export, or one `.miq` file; with none, it is the package of `./Cargo.toml`.
+- **A deed's line** says `ok` or `REFUSED`; a control's says `ok` or `refused` in small letters,
+  because a refused control is the expected answer.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | everything passes |
+| 1 | something is refused or was left out of the export |
+| 2 | usage or a failed tool |
 
 | Command | Use it to |
 |---|---|
@@ -953,6 +1089,8 @@ of the export; 2: usage or a failed tool.
 | `miq test` | run the conformance suites against their recorded verdicts |
 
 ### Reading a refusal without `--raw`
+
+A refusal is drawn like a compiler error. This one is for a loop of deletes:
 
 ```text
 REFUSED  clear_run_loop
@@ -1001,9 +1139,13 @@ reference to another kind)``) and its page says what each kind of declaration as
 
 ## 10. Keepers, offers, and a new store adapter
 
-**No store's name appears in the planner, the exporter or the checker.** Everything they know
-about a store enters through what its keeper declares, and a test in `mithaq-planner`
-(`the_planner_names_no_store`) scans the planner's source and fails on a store's name. The pieces:
+**No store's name appears in the planner, the exporter or the checker.**
+
+- Everything they know about a store enters through what its keeper declares.
+- A test in `mithaq-planner` (`the_planner_names_no_store`) scans the planner's source and fails on
+  a store's name.
+
+The pieces:
 
 | Piece | Where | What it is |
 |---|---|---|
@@ -1015,10 +1157,12 @@ about a store enters through what its keeper declares, and a test in `mithaq-pla
 | `StoreView` | `mithaq-planner` | the store's own view of a commit, which the lock plan is built with: its group writes, the questions its own guards keep, the records a conditional write already holds |
 | `KeeperKind` | `mithaq` | what `#[store(keeper = ..)]` records: `Postgres`, `Memory`, or `Custom("name")` for any other keeper |
 
-The planner picks protection only from what the keeper offers. A store with no locks gets no
-pessimistic plan; a store with no unique index gets no structural credit for uniqueness. A second
-test (`a_weak_keeper_gets_only_what_it_declares`) gives the exporter a keeper that declares almost
-nothing and checks that it is credited with exactly that.
+**The planner picks protection only from what the keeper offers.**
+
+- A store with no locks gets no pessimistic plan.
+- A store with no unique index gets no structural credit for uniqueness.
+- A second test (`a_weak_keeper_gets_only_what_it_declares`) gives the exporter a keeper that
+  declares almost nothing and checks that it is credited with exactly that.
 
 ### The keepers that ship
 
@@ -1034,11 +1178,15 @@ nothing and checks that it is credited with exactly that.
 | **owed work across stores (outbox), schema evolutions** | yes | not offered | — |
 | **use it for** | concurrent production workloads | embedded and single-node applications; tests against a real database file | unit tests in microseconds |
 
-The two database keepers declare **different** offers, and the same deeds are checked against each.
-`mithaq-sqlite` declares only what one writer at a time gives it and leaves out what it does not
-run, so the planner never plans a mechanism SQLite lacks. Its test catalog
-(`crates/mithaq-sqlite/tests/desk.rs`) passes `mithaq-check` on SQLite's own offer, has its broken
-controls refused, and keeps every invariant with 16 threads racing on one database file.
+**The two database keepers declare different offers, and the same deeds are checked against
+each.**
+
+- **`mithaq-sqlite` declares only what one writer at a time gives it** and leaves out what it does
+  not run, so the planner never plans a mechanism SQLite lacks.
+- **Its test catalog** (`crates/mithaq-sqlite/tests/desk.rs`):
+  - passes `mithaq-check` on SQLite's own offer;
+  - has its broken controls refused;
+  - keeps every invariant with 16 threads racing on one database file.
 
 ### Proposing a new adapter
 
@@ -1065,21 +1213,26 @@ Take MySQL, FoundationDB or TiKV. An adapter is done when it has all of this:
 3. **Implement `StoreView`** where the store has guards of its own (five methods); otherwise
    leave `Keeper::view` empty, as the SQLite keeper does.
 4. **Run a request.** Take at least the planned locks, read, decide, re-check what must be
-   re-checked, and write all or nothing. `mithaq-pg` does it through the `Store` trait of
-   `mithaq-runtime`, with compiled read plans and commit statements; `mithaq-sqlite` is the short
-   one to read first, because a store with one writer at a time needs only a transaction around the
-   deed.
-5. **Meet the store contract.** [ASSUMPTIONS.md](ASSUMPTIONS.md) is the specification: `valid`
-   (locks exclude, a commit is all or nothing), `ReadsAfterLocks` (lock, then read; or read, then
-   re-check everything under the locks), `HeldToLanding`, `GroupOfValuedAtLanding`, and the rest a
-   design can report. **The store must take at least every lock the design claims.** Taking more
-   is slower and sound; taking fewer voids the proof.
+   re-checked, and write all or nothing.
+   - `mithaq-pg` does it through the `Store` trait of `mithaq-runtime`, with compiled read plans
+     and commit statements.
+   - `mithaq-sqlite` is the short one to read first, because a store with one writer at a time
+     needs only a transaction around the deed.
+5. **Meet the store contract.** [ASSUMPTIONS.md](ASSUMPTIONS.md) is the specification:
+   - `valid`: locks exclude, a commit is all or nothing;
+   - `ReadsAfterLocks`: lock, then read; or read, then re-check everything under the locks;
+   - `HeldToLanding`, `GroupOfValuedAtLanding`, and the rest a design can report.
+
+   **The store must take at least every lock the design claims.** Taking more is slower and
+   sound; taking fewer voids the proof.
 6. **Set up or check the schema at startup**: every declared kind, unique key and enforced
    reference exists in the store before the first request (`Store::connect` checks Postgres's
    catalog; the SQLite keeper creates what is missing).
-7. **Prove it by tests.** The deeds of a small catalog pass `mithaq-check` on *your* offer and
-   their broken controls are refused; racing threads or connections keep every invariant; and,
-   for a store with real concurrency, the tests Postgres passes:
+7. **Prove it by tests.**
+   - The deeds of a small catalog pass `mithaq-check` on *your* offer and their broken controls
+     are refused.
+   - Racing threads or connections keep every invariant.
+   - For a store with real concurrency, the tests Postgres passes:
 
    | Test | What it shows | Postgres's version |
    |---|---|---|
@@ -1088,10 +1241,10 @@ Take MySQL, FoundationDB or TiKV. An adapter is done when it has all of this:
    | store and IR parity | every lock the store takes is in the design, or is left out for a listed reason | [lockplan_shadow.rs](../crates/mithaq-pg/tests/lockplan_shadow.rs) |
    | the lock grid | holder against writer against key shape, cell by cell | [lock_grid.rs](../crates/mithaq-cli/tests/lock_grid.rs) |
 
-Open an issue with the offer you intend to declare before writing the runner: the offer decides
-what the planner may plan, and it is the part worth agreeing on first.
-[ROADMAP-0.3.md](ROADMAP-0.3.md#pillar-5-more-stores-and-a-keeper-ecosystem) lists what 0.3 adds
-for adapter authors.
+- **Open an issue first,** with the offer you intend to declare, before writing the runner: the
+  offer decides what the planner may plan, and it is the part worth agreeing on first.
+- **What 0.3 adds for adapter authors** is listed in
+  [ROADMAP-0.3.md](ROADMAP-0.3.md#pillar-5-more-stores-and-a-keeper-ecosystem).
 
 ---
 

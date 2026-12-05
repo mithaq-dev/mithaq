@@ -1,9 +1,13 @@
 # Roadmap to 0.3: why 0.2 refuses what it refuses, and how that ends
 
 Mithaq 0.2 is sound, and it is stricter than it needs to be. A correct deed can be refused because
-of how it is spelled, and clearing the refusal can mean learning an idiom. This document says
-exactly why that happens, lists every such limit with a reproduction, and describes the five
-changes that make up 0.3.
+of how it is spelled, and clearing the refusal can mean learning an idiom.
+
+This document:
+
+- says exactly why that happens;
+- lists every such limit with a reproduction;
+- describes the five changes that make up 0.3.
 
 The aim of 0.3 in one sentence: **a correct deed passes on the first try, in whatever reasonable
 spelling it was written, at the narrowest lock that is proved and never a narrower one; and
@@ -104,11 +108,14 @@ if let Some(t) = world.get(Total::key(req.c)) { world.update(t, |t| t.count += 1
 if let Some(t) = world.get(Total::key(req.d)) { world.update(t, |t| t.count += 1) } else { world.insert(..) }
 ```
 
-`miq show` prints `path 1 of 16` for this deed. The cost is not limited to upserts, and it is in
-this repository: TPC-C's `delivery` ([tests/bench/src/tpcc.rs](../tests/bench/src/tpcc.rs)) visits
-ten districts, each behind one `if let Some(oldest) = ..`. It traces 1,024 paths and its export
-prints the warning, although the ten branches write disjoint records. The export warns above 128
-paths, and its time and memory grow with the count.
+`miq show` prints `path 1 of 16` for this deed.
+
+- **The cost is not limited to upserts, and it is in this repository:** TPC-C's `delivery`
+  ([tests/bench/src/tpcc.rs](../tests/bench/src/tpcc.rs)) visits ten districts, each behind one
+  `if let Some(oldest) = ..`.
+- **It traces 1,024 paths** and its export prints the warning, although the ten branches write
+  disjoint records.
+- **The export warns above 128 paths,** and its time and memory grow with the count.
 
 ---
 
@@ -129,16 +136,22 @@ Each row was reproduced on this repository. "Pillar" refers to [section 3](#3-th
 | L9 | a new keeper is more work than it should be | a store other than Postgres or SQLite | the keeper model is general (an offer alone decides the plan) and two keepers ship, but the tests that prove an adapter are written against Postgres, and a store that offers little gets refusals where a coarser plan would do | write the adapter and its tests by hand, with `mithaq-sqlite` as the model | 1, 5 |
 | L10 | effects across stores | a payment provider, an object store | `hooks::OutboxEntry` covers it, with a wide typestate surface; the stock deployment names the non-database arenas as in-process stand-ins | `mithaq::hooks` | 5 |
 
-L2 deserves its own warning, because it is the one row where 0.2 is not merely strict. The checker
-is sound about the design it is given; here the exporter gives it a design that is not the code.
-Until 0.3, do not store a loop's running total: see
-[the onboarding guide](ONBOARDING.md#running-totals-in-a-loop-an-open-limit).
+**L2 deserves its own warning,** because it is the one row where 0.2 is not merely strict.
+
+- The checker is sound about the design it is given; here the exporter gives it a design that is
+  not the code.
+- Until 0.3, do not store a loop's running total: see
+  [the onboarding guide](ONBOARDING.md#running-totals-in-a-loop-an-open-limit).
 
 Limits that 0.3 does **not** remove, because they need new meaning in the IR or the model rather
 than a better seam, stay listed in
-[the porting guide's known gaps](PORTING-AND-GAP-REPORT.md#known-gaps-02-alpha): a lock over a
-range, a walk of unknown depth, a numeric precondition outside the linear fragment. Pillar 1 makes
-them pass at a coarser lock where one exists; it does not make them fine-grained.
+[the porting guide's known gaps](PORTING-AND-GAP-REPORT.md#known-gaps-02-alpha):
+
+- a lock over a range;
+- a walk of unknown depth;
+- a numeric precondition outside the linear fragment.
+
+Pillar 1 makes them pass at a coarser lock where one exists; it does not make them fine-grained.
 
 ---
 
@@ -183,26 +196,36 @@ A design with notes passes. A team that wants no silent cost adds a CI gate on n
 
 **Why this is sound.** Three invariants, each checkable:
 
-1. **Coarsening only strengthens.** A rung replaces a granule by one that contains it, or a mode
-   by one that excludes more. The ladder never removes a lock, never downgrades a mode and never
-   introduces a `world.snapshot`. Accepting a stale read stays the author's decision, always.
-2. **Lean judges the plan that ships.** The planner's fallback is a search for a plan, not a
-   proof. The plan that is exported, checked and executed is one plan, and it passed
-   `mithaq-check`. A bug in the ladder can cost performance or produce a refusal; it cannot
-   produce an unsound pass.
-3. **The top rung always has a rule.** An exclusive whole-kind lock held by the reader, with every
-   writer of the kind marking the whole kind first, is a proved pattern today. So for any deed
-   whose only problem is granularity, the ladder ends in a pass. Lock order stays top down, so
-   coarsening introduces no wait cycle (`M0305`).
+1. **Coarsening only strengthens.**
+   - A rung replaces a granule by one that contains it, or a mode by one that excludes more.
+   - The ladder never removes a lock, never downgrades a mode and never introduces a
+     `world.snapshot`.
+   - Accepting a stale read stays the author's decision, always.
+2. **Lean judges the plan that ships.**
+   - The planner's fallback is a search for a plan, not a proof.
+   - The plan that is exported, checked and executed is one plan, and it passed `mithaq-check`.
+   - A bug in the ladder can cost performance or produce a refusal; it cannot produce an unsound
+     pass.
+3. **The top rung always has a rule.**
+   - An exclusive whole-kind lock held by the reader, with every writer of the kind marking the
+     whole kind first, is a proved pattern today.
+   - So for any deed whose only problem is granularity, the ladder ends in a pass.
+   - Lock order stays top down, so coarsening introduces no wait cycle (`M0305`).
 
 **What still refuses.** A real race the deed's own logic creates, a write that can break a
 declared bound (`M0200`), an unguarded nullable (`M0101`), and anything the IR cannot express at
 any granularity. Those are the refusals worth reading.
 
-**What it changes for the project.** Today a missing Lean rule blocks a user. After Pillar 1 it
-costs a user some concurrency on one deed, visibly. New Lean rules become **optional
-optimizations**, chosen by measured contention. This is how database query planners have always
-worked: correct first with the plan available, faster as better plans are added.
+**What it changes for the project.**
+
+| | A missing Lean rule |
+|---|---|
+| Today | blocks a user |
+| After Pillar 1 | costs a user some concurrency on one deed, visibly |
+
+New Lean rules become **optional optimizations**, chosen by measured contention. This is how
+database query planners have always worked: correct first with the plan available, faster as
+better plans are added.
 
 ### Pillar 2: early canonical lowering
 
@@ -227,11 +250,13 @@ insert Receipt[in0] {.total = listFold(list(lines), s0.size, sum)} abort        
 
 The IR already has `listFold`; the lowering is what is missing.
 
-**The rule that keeps it honest.** A lowering is semantics preserving or it is not allowed, and
-the test that says so already exists in kind:
-[api_equivalence.rs](../crates/mithaq-cli/tests/api_equivalence.rs) exports twin catalogs that
-differ in one spelling and requires the same verdict, deed by deed and control by control. Each
-lowering adds its pair. 0.3 is done on this pillar when no pair is marked as a known limit.
+**The rule that keeps it honest.** A lowering is semantics preserving or it is not allowed.
+
+- **The test that says so already exists in kind:**
+  [api_equivalence.rs](../crates/mithaq-cli/tests/api_equivalence.rs) exports twin catalogs that
+  differ in one spelling and requires the same verdict, deed by deed and control by control.
+- **Each lowering adds its pair.**
+- **0.3 is done on this pillar** when no pair is marked as a known limit.
 
 Because lowering runs in the untrusted Rust kit, it joins the exporter under the same caveat: it
 is tested, not proved. Its tests therefore compare behaviour as well as verdicts, running both
@@ -243,11 +268,13 @@ spellings in memory and on Postgres on the same inputs.
 
 - **Merge instead of split.** A branch whose two arms write disjoint records, and whose condition
   nothing later depends on, becomes a *conditional write* inside one path (the IR's `when`-guarded
-  writes and `cases`), not two paths. Independent branches then add, not multiply: N sequential
-  upserts trace N conditional writes in one path.
+  writes and `cases`), not two paths.
+  - Independent branches then add, not multiply: N sequential upserts trace N conditional writes
+    in one path.
 - **A flat upsert.** "Insert this record, or apply this update to the one there" becomes a single
   authoring call that lowers to `insert_or_skip` followed by `update`, the form that already
-  passes in one path today. The exact name is to be settled; the behaviour is that pair.
+  passes in one path today.
+  - The exact name is to be settled; the behaviour is that pair.
 
 *Example.* The four-upsert deed of 1.4 traces 16 paths in 0.2. With either part of this pillar it
 traces 1.
@@ -274,28 +301,37 @@ questions 1 to 3, so the trusted base grows only when something cheaper could no
 
 ### Pillar 5: more stores, and a keeper ecosystem
 
-The keeper model is already general. No store's name appears in the planner, the exporter or the
-checker; a keeper's `Offer` alone decides what its arena is planned with; `#[store(keeper = ..)]`
-takes any keeper's name; and two database keepers with different offers ship: `mithaq-pg` for
-concurrent workloads and `mithaq-sqlite` for embedded, single-writer ones
-([the onboarding guide](ONBOARDING.md#the-keepers-that-ship) compares them). What remains for 0.3
-is what makes the next keeper cheap to write and safe to trust:
+The keeper model is already general:
+
+- no store's name appears in the planner, the exporter or the checker;
+- a keeper's `Offer` alone decides what its arena is planned with;
+- `#[store(keeper = ..)]` takes any keeper's name;
+- two database keepers with different offers ship: `mithaq-pg` for concurrent workloads and
+  `mithaq-sqlite` for embedded, single-writer ones
+  ([the onboarding guide](ONBOARDING.md#the-keepers-that-ship) compares them).
+
+What remains for 0.3 is what makes the next keeper cheap to write and safe to trust:
 
 - **A conformance kit any adapter can run.** The tests that show an adapter keeps the store
-  contract ([forced-order races](../tests/races/src/lib.rs),
-  [the lock contract](../crates/mithaq-pg/tests/lock_contract.rs),
-  [store and IR parity](../crates/mithaq-pg/tests/lockplan_shadow.rs),
-  [the lock grid](../crates/mithaq-cli/tests/lock_grid.rs)) are written against Postgres. 0.3
-  restates them against the adapter's own interface, so a new keeper runs the same suite and a
+  contract are written against Postgres:
+  - [forced-order races](../tests/races/src/lib.rs);
+  - [the lock contract](../crates/mithaq-pg/tests/lock_contract.rs);
+  - [store and IR parity](../crates/mithaq-pg/tests/lockplan_shadow.rs);
+  - [the lock grid](../crates/mithaq-cli/tests/lock_grid.rs).
+
+  0.3 restates them against the adapter's own interface, so a new keeper runs the same suite and a
   failure names the assumption it breaks.
 - **Coarsening meets weak offers.** With Pillar 1, a store that offers less still runs every
-  deed, at the granularity it has. A store with one writer at a time needs nothing finer than its
-  one lock; a store with optimistic transactions and no blocking locks offers validations, and a
-  deed that needs exclusion is refused with the offer named as the cause, not with a rule's name.
+  deed, at the granularity it has.
+  - A store with one writer at a time needs nothing finer than its one lock.
+  - A store with optimistic transactions and no blocking locks offers validations, and a deed
+    that needs exclusion is refused with the offer named as the cause, not with a rule's name.
 - **More keepers.** Candidates, to show what an offer has to express and not as a commitment:
-  MySQL with InnoDB (row and gap locks: the key and group forms), FoundationDB and TiKV
-  (optimistic transactions with conflict ranges: read-set validation, no blocking locks). For
-  SQLite, the mechanisms it does not offer yet (parent versions, owed work across stores) are
+  - MySQL with InnoDB (row and gap locks: the key and group forms);
+  - FoundationDB and TiKV (optimistic transactions with conflict ranges: read-set validation, no
+    blocking locks).
+
+  For SQLite, the mechanisms it does not offer yet (parent versions, owed work across stores) are
   optional additions, each entering through its offer.
 - **Several arenas, plainly.** Deployments of more than one arena (a database, an object store, a
   payment provider) get first-class declarations in place of the stock stand-ins, and the saga

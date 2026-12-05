@@ -23,10 +23,14 @@ Mithaq has two halves joined by one text file.
 - The **text IR** ([MITHAQ-IR.md](MITHAQ-IR.md)) is the only interface between them.
 
 *Example.* `book_room` reads a room, checks that no booking holds the same room and day, and inserts
-one. The kit exports "read room by key; scan bookings where room and day match; insert booking" plus
-the lock it plans to take. The checker asks: can another request insert a matching booking between
-this request's scan and its commit? With a lock on the room/day group it cannot, and the design
-passes. Without it, the checker refuses and names the scan.
+one.
+
+- **What the kit exports:** "read room by key; scan bookings where room and day match; insert
+  booking" plus the lock it plans to take.
+- **What the checker asks:** can another request insert a matching booking between this request's
+  scan and its commit?
+- **With a lock on the room/day group** it cannot, and the design passes.
+- **Without it,** the checker refuses and names the scan.
 
 ## What is proved, and about what
 
@@ -83,10 +87,14 @@ modules that re-export a directory and `Mithaq.lean` itself.)
 line, and the executable tests (`mithaq-test`). Two tools beside it generate the codecs from the
 grammar and list the axioms under every constant.
 
-The checker's gate runs on its source (private during the alpha) before every release. It bans `sorry`, `admit`, custom axioms and `native_decide`, checks the
-generated codecs against the grammar, builds, re-checks every module with Lean's independent
-`leanchecker`, audits that every constant rests only on `propext`, `Quot.sound` and
-`Classical.choice`, and runs `mithaq-test`.
+The checker's gate runs on its source (private during the alpha) before every release. It:
+
+1. bans `sorry`, `admit`, custom axioms and `native_decide`;
+2. checks the generated codecs against the grammar;
+3. builds;
+4. re-checks every module with Lean's independent `leanchecker`;
+5. audits that every constant rests only on `propext`, `Quot.sound` and `Classical.choice`;
+6. runs `mithaq-test`.
 
 ## The Rust side (`crates/`)
 
@@ -100,12 +108,22 @@ generated codecs against the grammar, builds, re-checks every module with Lean's
 | `mithaq-pg` | the Postgres keeper: what Postgres offers, the SQL for a plan, connections, retries. Row and advisory locks, built for concurrent requests |
 | `mithaq-sqlite` | the SQLite keeper: what SQLite offers, and a runner that commits each request inside one `BEGIN IMMEDIATE` transaction. One writer at a time, embedded |
 
-The layering rule: the planner knows no store, an adapter per store declares what it offers
-(`Offer`) and translates plans, and the runtime knows no store either. Everything that knows
-Postgres lives in `mithaq-pg`, everything that knows SQLite in `mithaq-sqlite`. The rule is
-enforced: the export builds each arena's offer from the keeper's `Offer` alone, and a test in
-`mithaq-planner` (`the_planner_names_no_store`) fails if a store's name appears in the planner's
-source. `#[store(keeper = ..)]` takes any keeper's name.
+**The layering rule:**
+
+- the planner knows no store;
+- an adapter per store declares what it offers (`Offer`) and translates plans;
+- the runtime knows no store either.
+
+Everything that knows Postgres lives in `mithaq-pg`, everything that knows SQLite in
+`mithaq-sqlite`.
+
+**The rule is enforced:**
+
+- the export builds each arena's offer from the keeper's `Offer` alone;
+- a test in `mithaq-planner` (`the_planner_names_no_store`) fails if a store's name appears in the
+  planner's source.
+
+`#[store(keeper = ..)]` takes any keeper's name.
 
 ### From a deed to a transaction
 
@@ -117,10 +135,11 @@ source. `#[store(keeper = ..)]` takes any keeper's name.
    them: nothing, a store constraint, a validation, a narrow lock, a wider lock.
 4. **Export.** The traced deeds, their planned protections and the store's offers are written as
    `mithaq-ir 1.0`. `mithaq-check` accepts or refuses.
-5. **Run.** For Postgres, the plan becomes one transaction per request: take the planned locks,
-   re-read what must be validated, apply the writes, answer. For SQLite, the request runs inside
-   one `BEGIN IMMEDIATE` transaction, whose single write lock is at least every lock the plan
-   names.
+5. **Run.**
+   - **Postgres:** the plan becomes one transaction per request: take the planned locks, re-read
+     what must be validated, apply the writes, answer.
+   - **SQLite:** the request runs inside one `BEGIN IMMEDIATE` transaction, whose single write
+     lock is at least every lock the plan names.
 
 On Postgres a deed runs under a **strategy**, chosen per call:
 

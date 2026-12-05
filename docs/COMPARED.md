@@ -68,11 +68,14 @@ pub fn book_room(world: &World<Venue>, req: BookRoom) -> Result<Booked, Refuse> 
 }
 ```
 
-No lock, isolation level or retry loop appears. `funded` and `charge` are helpers shared by
-several deeds (`#[deed_fn]`); `rec!` builds the answer; `NoRoom`, `Taken` and the others are
-variants of the application's `Refuse` enum. Callers pass a plain `BookRoom`
-struct and receive `Result<Booked, Refuse>` via `app.run(book_room, req).await?` (on Postgres with
-`Venue::connect(pool).await?`, or in memory with `Venue::in_memory()`).
+No lock, isolation level or retry loop appears.
+
+- **`funded` and `charge`** are helpers shared by several deeds (`#[deed_fn]`).
+- **`rec!`** builds the answer.
+- **`NoRoom`, `Taken` and the others** are variants of the application's `Refuse` enum.
+- **Callers** pass a plain `BookRoom` struct and receive `Result<Booked, Refuse>` via
+  `app.run(book_room, req).await?` (on Postgres with `Venue::connect(pool).await?`, or in memory
+  with `Venue::in_memory()`).
 
 ## How many tests Mithaq removes, and what stays
 

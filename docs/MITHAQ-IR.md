@@ -1,9 +1,14 @@
 # The Mithaq IR
 
 `mithaq-ir 1.0` is the text format in which a design travels from the Rust kit to the Lean checker.
-A *design* is everything the checker needs to judge an application: its record kinds, its arenas
-(consistency boundaries), every deed (command) as the reads, preconditions, locks and writes that
-were traced from its Rust body, and what the stores offer.
+
+A *design* is everything the checker needs to judge an application:
+
+- its record kinds;
+- its arenas (consistency boundaries);
+- every deed (command) as the reads, preconditions, locks and writes that were traced from its
+  Rust body;
+- what the stores offer.
 
 The format is line-oriented text, written to be read in a diff. A file has the extension `.miq`.
 
@@ -37,12 +42,16 @@ item "deposit_checking" design {
 }
 ```
 
-Reading the sample (SmallBank's deposit, from `tests/bench`): read 0 (`r0`) fetches the record of
-kind 0 (`k0`, an account) whose key is the request's input 0 (`in0`). Where it is found, the deed
-adds input 1 to field 1 of the kind-1 record (the checking balance) keyed by the account's field 1.
-The deed declares no protection (`deedProtections()`), and the checker accepts it as it stands.
-`%d6e96c1748` is a *definition*: a value that appears at least twice is written once and referred
-to by name.
+Reading the sample (SmallBank's deposit, from `tests/bench`):
+
+- **The read:** read 0 (`r0`) fetches the record of kind 0 (`k0`, an account) whose key is the
+  request's input 0 (`in0`).
+- **The write:** where it is found, the deed adds input 1 to field 1 of the kind-1 record (the
+  checking balance) keyed by the account's field 1.
+- **The protection:** the deed declares no protection (`deedProtections()`), and the checker
+  accepts it as it stands.
+- **A definition:** `%d6e96c1748` is a *definition*: a value that appears at least twice is
+  written once and referred to by name.
 
 ## One normative source
 
@@ -106,10 +115,10 @@ lists its commands.
 - `batch` judges every item and prints one JSON line per item.
 - `advisory` lists, per item, every lock that other writers owe, and whether a store may bind it
   as an advisory lock (a lock that stops only the requests that ask for it).
-- `incremental` is `check` with a cache file holding the last design that passed. Where the new
-  design is the cached one with exactly one deed replaced, only that edit is checked (a proved
-  shortcut: the theorem `incrementalPass_sound`); otherwise it runs the full check. A refusal always
-  comes from the full check.
+- `incremental` is `check` with a cache file holding the last design that passed.
+  - Where the new design is the cached one with exactly one deed replaced, only that edit is
+    checked (a proved shortcut: the theorem `incrementalPass_sound`).
+  - Otherwise it runs the full check. A refusal always comes from the full check.
 - `text-ir` reads a file and prints it again in canonical form; `--flat` expands every definition,
   `--deed N` keeps one deed. Printing what it read byte for byte is the round-trip test.
 - `eval` runs a body on given records; it is a test oracle, not part of a service.
@@ -133,39 +142,58 @@ and for a refused item says where, under which rule family, and what is lacking:
             "closestStrategy":"validated"}}
 ```
 
-Read it as: in deed 0, case 0 depends on read 2; that read selects records by something other than
-their key, nothing protects it, and the nearest strategy that would have covered it is a validation
-at commit. [PORTING-AND-GAP-REPORT.md](PORTING-AND-GAP-REPORT.md) maps each `lack` to the Rust idiom
-that clears it.
+Read it as:
+
+- in deed 0, case 0 depends on read 2;
+- that read selects records by something other than their key;
+- nothing protects it;
+- the nearest strategy that would have covered it is a validation at commit.
+
+[PORTING-AND-GAP-REPORT.md](PORTING-AND-GAP-REPORT.md) maps each `lack` to the Rust idiom that
+clears it.
 
 ## Site paths
 
 A few constructs point at a place inside a design, for example the entry of a read-set validation
-that names the scan it re-checks. They do so with a slash-separated path such as
-`/reads/2/spec/q`, carried as a string (`ScanEntry.at`). The checker resolves the path against the
-design and refuses a file whose path leads nowhere. The path is a string rather than a typed
-reference in 1.0; a typed form is a candidate for a later version of the format.
+that names the scan it re-checks.
+
+- **How:** with a slash-separated path such as `/reads/2/spec/q`, carried as a string
+  (`ScanEntry.at`).
+- **What the checker does:** it resolves the path against the design and refuses a file whose path
+  leads nowhere.
+- **A limit of 1.0:** the path is a string rather than a typed reference in 1.0; a typed form is a
+  candidate for a later version of the format.
 
 ## Numbers, not names
 
 Kinds, fields, inputs and reads are numbers in the IR (`k1`, `.1`, `in1`, `r2`). The kit assigns
-them; the checker needs no names. An envelope may carry `debugNames` (deed, kind and field names) for
-tools; a batch item's `id` is the whole design's (`whole`, or `whole_<catalog>`) or a control's
-(`book_room: without its locks`). An export also writes `names.txt` beside its files, one part per
-whole design (`# whole`), each with its lines `deed 2 = book_room` and `k4 = Coupon: .0 id, .1
-cap`; a control is numbered as its deed's whole design. `miq check` reads it to print
-`deed 2 (book_room)` and `kind 4 (Coupon)` in a refusal, and `miq inspect DIR --deed book_room` to
-find a deed by its name. The export's `spans.json` holds, per design, the Rust source line of each
-read, lock, precondition and write of each deed, and each deed's traced paths: `miq check` draws a
-refusal on those lines and `miq show` prints the paths. Neither file is part of a design, and
-`mithaq-check` reads neither.
+them; the checker needs no names. Names travel beside the design:
+
+- **`debugNames`:** an envelope may carry `debugNames` (deed, kind and field names) for tools.
+- **A batch item's `id`** is the whole design's (`whole`, or `whole_<catalog>`) or a control's
+  (`book_room: without its locks`).
+- **`names.txt`:** an export also writes `names.txt` beside its files, one part per whole design
+  (`# whole`), each with its lines `deed 2 = book_room` and `k4 = Coupon: .0 id, .1 cap`; a control
+  is numbered as its deed's whole design.
+  - `miq check` reads it to print `deed 2 (book_room)` and `kind 4 (Coupon)` in a refusal.
+  - `miq inspect DIR --deed book_room` reads it to find a deed by its name.
+- **`spans.json`:** the export's `spans.json` holds, per design, the Rust source line of each read,
+  lock, precondition and write of each deed, and each deed's traced paths.
+  - `miq check` draws a refusal on those lines.
+  - `miq show` prints the paths.
+
+Neither file is part of a design, and `mithaq-check` reads neither.
 
 ## Changing the format
 
-The format changes only together with the checker: its codecs are generated from the grammar by
-a tool in the checker's source, which is private during the alpha. To propose a change, open an
-issue (Idea) with the grammar change ([spec/README.md](../spec/README.md)). The drift test of
-`mithaq-ir` (`cargo test -p mithaq-ir`) names any vendored file that differs from `spec/`.
+The format changes only together with the checker.
+
+- **Why:** its codecs are generated from the grammar by a tool in the checker's source, which is
+  private during the alpha.
+- **To propose a change,** open an issue (Idea) with the grammar change
+  ([spec/README.md](../spec/README.md)).
+- **The drift test** of `mithaq-ir` (`cargo test -p mithaq-ir`) names any vendored file that
+  differs from `spec/`.
 
 A change that an existing reader would reject, or that changes the meaning of existing text, needs a
 new version line. A reader refuses any other header (`mithaq-check` exits 2 with

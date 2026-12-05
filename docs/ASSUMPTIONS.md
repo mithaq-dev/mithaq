@@ -1,14 +1,20 @@
 # Assumptions
 
 A design that passes `mithaq-check` is proved correct **given** the assumptions on this page, and
-nothing else. Each one is a named hypothesis of a theorem in the proof library; the checker's answer lists
-the names a particular design rests on (`"assumptions": [...]`), so a reviewer reads a short list,
-not this whole page.
+nothing else.
+
+- **Each one is a named hypothesis** of a theorem in the proof library.
+- **The checker's answer lists the names a particular design rests on**
+  (`"assumptions": [...]`), so a reviewer reads a short list, not this whole page.
 
 *Example.* A design with one deed that locks a wallet, reads its balance and debits it reports, among
-others, `valid` (the store's locks really exclude each other) and `ReadsAfterLocks` (the store takes
-the lock before it reads the balance). If the adapter read first and locked afterwards, the proof
-would not apply, and the report says so by name.
+others:
+
+- `valid`: the store's locks really exclude each other;
+- `ReadsAfterLocks`: the store takes the lock before it reads the balance.
+
+If the adapter read first and locked afterwards, the proof would not apply, and the report says so
+by name.
 
 How to read a row:
 
@@ -36,10 +42,14 @@ where it is made and its writes take the state to the next one. In the model's w
   blocks **every** writer of its granule;
 - a message that is taken applies all of its writes, and a message that is refused applies none.
 
-The Lean sentences below call the clauses of this contract K1 to K5. An *advisory* lock stops only
-the requests that ask for it. A store that binds some locks this way keeps the weaker `validCoop`
-(`History/Coop.lean`), which is `valid` with that one change, and the theorem `validCoop_is_valid`
-recovers `valid` when every writer into such a lock's granule asks a conflicting lock.
+The Lean sentences below call the clauses of this contract K1 to K5.
+
+**Advisory locks.** An *advisory* lock stops only the requests that ask for it.
+
+- A store that binds some locks this way keeps the weaker `validCoop` (`History/Coop.lean`), which
+  is `valid` with that one change.
+- The theorem `validCoop_is_valid` recovers `valid` when every writer into such a lock's granule
+  asks a conflicting lock.
 
 | Name | Reported | Statement | Lean constant |
 |---|---|---|---|
@@ -49,9 +59,11 @@ recovers `valid` when every writer into such a lock's granule asks a conflicting
 ## The runtime, the environment and the store
 
 These are met by the runtime (`mithaq-runtime`), by the adapter of each store (`mithaq-pg` for
-Postgres) or by the deployment. `tests/races/` exercises three scenarios Postgres must get right
-(a group lock against an insert, two validations of one record) with two connections in a forced
-order; it is not yet one test per assumption.
+Postgres) or by the deployment.
+
+`tests/races/` exercises three scenarios Postgres must get right (a group lock against an insert,
+two validations of one record) with two connections in a forced order; it is not yet one test per
+assumption.
 
 | Name | Reported | Statement | Lean constant |
 |---|---|---|---|
@@ -107,10 +119,12 @@ order; it is not yet one test per assumption.
 
 ### `FiniteStore`, by example
 
-`hold_code` asks that no article has the code `c` and holds no lock; `drop_article` deletes an
-article. A delete cannot make "none found" false, so the checker passes the pair with no lock. The
-proof needs one fact about the store that every real store has and the model does not: a kind
-holds finitely many records.
+- `hold_code` asks that no article has the code `c` and holds no lock.
+- `drop_article` deletes an article.
+
+A delete cannot make "none found" false, so the checker passes the pair with no lock. The proof
+needs one fact about the store that every real store has and the model does not: a kind holds
+finitely many records.
 
 The model's state is a map from every possible key to a record or nothing, so a state with
 infinitely many articles of code `c` is a state of the model. A selection of infinitely many
@@ -121,10 +135,14 @@ records has no list of rows, and the model answers it with the empty list:
 - T2: a `delete_where` removes all of them but one.
 - T3: at `hold_code`'s commit the selection has one row. "None found" is false, with no arrival.
 
-`FiniteStore` rules T1 out: the store holds finitely many articles, so an empty answer means no
-article has the code, and removing records keeps it so. A database holds finitely many rows; an
-object store, finitely many objects. The assumption is reported only by a design that has such a
-precondition (`Meaning.finiteKind`), and only for the kinds those preconditions read.
+`FiniteStore` rules T1 out:
+
+- the store holds finitely many articles, so an empty answer means no article has the code, and
+  removing records keeps it so;
+- a database holds finitely many rows; an object store, finitely many objects.
+
+The assumption is reported only by a design that has such a precondition (`Meaning.finiteKind`),
+and only for the kinds those preconditions read.
 
 The same assumption stands where `hold_code` holds the delete-sparing lock
 ([GLOSSARY.md](GLOSSARY.md)). In a design that also has `put_article` (an insert), `hold_code`
@@ -137,10 +155,13 @@ locks the articles of code `c`, and that lock stops inserts and lets deletes thr
   Whatever it deletes, no article of code `c` appears.
 - T4: `hold_code` commits. There is still no article of code `c`; `put_article` goes on after it.
 
-The lock stops T2 and lets T3 through. That T3 cannot break "none found" is proved as above, so it
-needs the finite store in the same way: on the infinite state of the first history, the
-`delete_where` there would pass this lock too. Where every deed that deletes articles holds a lock
-on the code's group, the lock is an ordinary one and the design does not report `FiniteStore`.
+The lock stops T2 and lets T3 through.
+
+- **Why T3 is safe:** that T3 cannot break "none found" is proved as above, so it needs the finite
+  store in the same way: on the infinite state of the first history, the `delete_where` there
+  would pass this lock too.
+- **When it is not reported:** where every deed that deletes articles holds a lock on the code's
+  group, the lock is an ordinary one and the design does not report `FiniteStore`.
 
 ## Proved by the check
 

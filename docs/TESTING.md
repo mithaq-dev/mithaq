@@ -31,15 +31,21 @@ PostgreSQL's `initdb`, `pg_ctl` and `psql` on `PATH`; tests that need Postgres s
 it is absent.
 
 **The checker's gate** runs on the checker's source, which is private during the alpha, before
-every checker release. It has six steps and fails on the first that fails: static bans (`sorry`,
-`admit`, `axiom`, `native_decide`, `import Lean`, `import Mathlib`), the generated codecs against
-the grammar, the build, Lean's independent `leanchecker` over every module of the proof library,
-the axiom audit, and the executable tests `mithaq-test`.
+every checker release. It has six steps and fails on the first that fails:
 
-**`cargo test --workspace`** needs no database for most tests. The tests that run SQL start a
-private Postgres cluster under `target/` using `initdb` and `pg_ctl` from `PATH`, on a unix socket,
-and stop it afterwards. Where `initdb` is not on `PATH`, those tests print `skipped` and pass
-without running, so the gate works on a machine with no Postgres.
+1. static bans (`sorry`, `admit`, `axiom`, `native_decide`, `import Lean`, `import Mathlib`);
+2. the generated codecs against the grammar;
+3. the build;
+4. Lean's independent `leanchecker` over every module of the proof library;
+5. the axiom audit;
+6. the executable tests `mithaq-test`.
+
+**`cargo test --workspace`** needs no database for most tests.
+
+- **The tests that run SQL** start a private Postgres cluster under `target/` using `initdb` and
+  `pg_ctl` from `PATH`, on a unix socket, and stop it afterwards.
+- **Where `initdb` is not on `PATH`,** those tests print `skipped` and pass without running, so the
+  gate works on a machine with no Postgres.
 
 ## The conformance runner: `miq test`
 
@@ -65,21 +71,27 @@ For each suite, `test` checks four things:
 
 1. **The whole application passes.** `whole.miq` holds all deeds together: the one check. A deed
    passes where no refusal of the design is placed at it (`miq check` prints that verdict per deed).
-2. **Every control is judged as recorded.** `controls.miq` holds the whole design once per
-   protection of each deed, that one protection taken from that deed and every other deed as it is.
-   The expectation records, per control, whether it must be refused and with which `(rule, lack)`
-   pairs. A control that passes where it was refused before means a protection stopped mattering,
-   which is either a new proof or a hole.
+2. **Every control is judged as recorded.**
+   - `controls.miq` holds the whole design once per protection of each deed, that one protection
+     taken from that deed and every other deed as it is.
+   - The expectation records, per control, whether it must be refused and with which
+     `(rule, lack)` pairs.
+   - A control that passes where it was refused before means a protection stopped mattering,
+     which is either a new proof or a hole.
 3. **The text survives a round trip.** `mithaq-check text-ir` prints each file back byte for byte.
 4. **No design or control is ill formed.** A `WellFormedness` refusal (`M0100`) is an export
    defect, never an expected verdict: it fails the run whatever `expect.json` says, and is not
    written by `--bless`.
 
 *Example of a control.* The courseware deed `enroll` scans a course's enrollments to check capacity
-and takes a lock on the course's group. The control with its locks removed must be refused under the
-rule family `Isolation` with the lack `notByKey`: a scan that is not by key, with nothing stopping a
-second enrollment from appearing (and, in the whole design, `writerNotLocked`: the other deeds'
-locks on what it writes are no longer honoured). If it were accepted, the lock would be decoration.
+and takes a lock on the course's group.
+
+- **The control with its locks removed must be refused** under the rule family `Isolation` with
+  the lack `notByKey`: a scan that is not by key, with nothing stopping a second enrollment from
+  appearing.
+- **In the whole design it is also refused `writerNotLocked`:** the other deeds' locks on what it
+  writes are no longer honoured.
+- **If it were accepted,** the lock would be decoration.
 
 The expectation is a file in the suite (`expect.json`), so a change in any verdict, assumption or
 refusal shows up in review as a diff.
@@ -93,24 +105,35 @@ refusal shows up in review as a diff.
 | feature cases: one checker feature each | `tests/features` | 34 | 11 | 85 (55 refused, 30 pass) |
 
 Forty-eight controls pass, and that is recorded, not hidden: in each, the removed protection was
-redundant because another one already covers the read. *Example:* `book_room` passes "without its
-validation" and also "without its shared lock", because either one alone keeps the room it read; it
-is refused "without its shared lock and its validation".
+redundant because another one already covers the read.
 
-An export also writes `names.txt`, which maps the numbers of the text (`deed 0`, `k2`, field `.1`)
-back to the Rust names, for each whole design, so a refusal "at deed 2,
-precondition 6" can be read without counting, and `spans.json`, which maps each read, lock,
-precondition and write to its line of the Rust source (`crates/mithaq-planner/src/spans.rs`), so
-`miq check` shows that line. `crates/mithaq-cli/tests/miq.rs` checks the lines of the venue desk's
-`book_room` and `cancel_booking`; `tests/diagnostics.rs` holds the deeds made to fail (a write no
-path reaches, a deed no path of which commits, a deed another deed's new write breaks).
+*Example:* `book_room`
+
+- passes "without its validation";
+- passes "without its shared lock", because either one alone keeps the room it read;
+- is refused "without its shared lock and its validation".
+
+An export also writes two files beside the design:
+
+| File | What it maps | So that |
+|---|---|---|
+| `names.txt` | the numbers of the text (`deed 0`, `k2`, field `.1`) back to the Rust names, for each whole design | a refusal "at deed 2, precondition 6" can be read without counting |
+| `spans.json` | each read, lock, precondition and write to its line of the Rust source (`crates/mithaq-planner/src/spans.rs`) | `miq check` shows that line |
+
+Two test files cover them:
+
+- `crates/mithaq-cli/tests/miq.rs` checks the lines of the venue desk's `book_room` and
+  `cancel_booking`;
+- `tests/diagnostics.rs` holds the deeds made to fail (a write no path reaches, a deed no path of
+  which commits, a deed another deed's new write breaks).
 
 ## Feature families, and how far each is covered
 
 The features of the checker fall into ten families. The table says what exercises each one today.
-"IR level" means the feature is exercised by designs written directly in the text IR and by the Lean
-proofs, but no Rust deed in a suite uses it yet; such a row is a known hole in the Rust-side tests,
-not in the proof.
+
+**"IR level"** means the feature is exercised by designs written directly in the text IR and by
+the Lean proofs, but no Rust deed in a suite uses it yet. Such a row is a known hole in the
+Rust-side tests, not in the proof.
 
 | # | Family | Example | Covered by |
 |---|---|---|---|
@@ -142,43 +165,67 @@ not in the proof.
 plain-SQL reference in its three modes and against the Mithaq port, and every answer and final
 table is compared.
 
-**Differential** (`tests/bench/tests/differential.rs`): the adapter compiles each shape of commit
-once into a reusable SQL function and binds later requests to it. For every request of each
-benchmark, the bound call is checked against the commit the runtime computes directly for that
-request; a cached function that would do anything else fails the test.
+**Differential** (`tests/bench/tests/differential.rs`):
+
+- **What it guards:** the adapter compiles each shape of commit once into a reusable SQL function
+  and binds later requests to it.
+- **The check:** for every request of each benchmark, the bound call is checked against the commit
+  the runtime computes directly for that request; a cached function that would do anything else
+  fails the test.
 
 **Forced-order races** (`tests/races`): two connections are driven into the exact interleaving that
-breaks naive SQL. The first request is held just before its commit, the second runs to its end, then
-the first is released. Three scenarios (two bookings of one room and day; two uses of a coupon's
-last slot; two payments from a wallet that covers one), each run twice: under `Planned` the held
-request must get the business refusal (`Taken`, `CouponSpent`, `Insufficient`) and the invariant
-query must count zero; under `Unprotected` both requests are answered `Ok` and the same query
-counts one violation, which shows the test can fail. The order is forced by
-`mithaq_runtime::fast::pause_before_landing`, never hoped for with `sleep`, so the test is
-deterministic and takes about half a second.
+breaks naive SQL.
+
+1. The first request is held just before its commit.
+2. The second runs to its end.
+3. The first is released.
+
+Three scenarios, each run twice:
+
+- two bookings of one room and day;
+- two uses of a coupon's last slot;
+- two payments from a wallet that covers one.
+
+| Strategy | What must happen |
+|---|---|
+| `Planned` | the held request must get the business refusal (`Taken`, `CouponSpent`, `Insufficient`) and the invariant query must count zero |
+| `Unprotected` | both requests are answered `Ok` and the same query counts one violation, which shows the test can fail |
+
+The order is forced by `mithaq_runtime::fast::pause_before_landing`, never hoped for with `sleep`,
+so the test is deterministic and takes about half a second.
 
 `tests/races/tests/nullable_lock.rs` does the same for the feature case `nullable_lock`
 (`tests/features`): `delete_part` lowers the count of its part's parent, reached through a nullable
-reference, beside `set_cap`. Each forced pair runs for a part that names a parent and for a part
-that names none, and for each of the three deeds that delete a part (`delete_part`, and
-`cancel_part` and `release_part`, which have a precondition); then four workers run twelve rounds.
-One order is forced a second way, by `Conn::pause` of `mithaq-pg` alone: the recipe the porting
-guide gives a project outside this repository.
+reference, beside `set_cap`.
+
+- **Each forced pair runs** for a part that names a parent and for a part that names none, and for
+  each of the three deeds that delete a part (`delete_part`, and `cancel_part` and `release_part`,
+  which have a precondition).
+- **Then** four workers run twelve rounds.
+- **One order is forced a second way,** by `Conn::pause` of `mithaq-pg` alone: the recipe the
+  porting guide gives a project outside this repository.
 
 **The SQLite keeper** (`crates/mithaq-sqlite/tests/desk.rs`): a desk of coupons, rooms, wallets,
-members and notes passes `mithaq-check` on SQLite's own offer (asserted line by line, so it cannot
-silently gain a mechanism SQLite does not run), its controls without protection are refused, and
-16 threads racing on one database file leave every invariant intact.
+members and notes.
+
+- It passes `mithaq-check` on SQLite's own offer (asserted line by line, so it cannot silently
+  gain a mechanism SQLite does not run).
+- Its controls without protection are refused.
+- 16 threads racing on one database file leave every invariant intact.
 
 **The benchmark's promotion** (`bench/mithaq-app/tests/promo.rs`): the two catalogs of the
-`hot-cap` scenario (a cap on one record, and the same cap split over a `hooks::Pool`) pass
-`mithaq-check` whole, their controls without protection are refused, and each keeps its cap exactly
-in memory.
+`hot-cap` scenario (a cap on one record, and the same cap split over a `hooks::Pool`):
 
-**Barrier races** (`bench/mithaq-app/tests/races.rs`): five races of the venue desk, four workers
-released together by a barrier, twelve rounds each, with the invariant queries of `bench/ref-sql`
-after every round. These are not deterministic; they are the port's own evidence, kept as its author
-wrote them.
+- pass `mithaq-check` whole;
+- have their controls without protection refused;
+- each keeps its cap exactly in memory.
+
+**Barrier races** (`bench/mithaq-app/tests/races.rs`): five races of the venue desk.
+
+- **How:** four workers released together by a barrier, twelve rounds each, with the invariant
+  queries of `bench/ref-sql` after every round.
+- **Caveat:** these are not deterministic; they are the port's own evidence, kept as its author
+  wrote them.
 
 Store assumptions are the adapter's to meet, once, for every application. An application's own
 tests are then single-request business logic; it does not need a concurrency test per pair of
@@ -187,45 +234,59 @@ handlers.
 `tests/features/tests/writer_locks.rs` covers the cases `one_marked`, `unique_name`, `whole_lock`,
 `count_own_writes`, `copied_value`, `name_per_owner` and `insert_from_selection` the same way with
 `Conn::pause` alone: each forced order keeps its invariant under `Planned` and breaks it under
-`Unprotected`. For `whole_lock` a second order holds the raise inside its commit, its lock on every
-guest taken, and asserts that `move_guest` is seen waiting in `pg_locks` before the raise is let
-go; `count_own_writes` does the same for `add_seat` under a `take_lines` of its course, and shows a
-seat of another course does not wait; `name_per_owner` for `delete_label` under an `add_label` of
-its owner; `insert_from_selection` for `set_count` under an `open_schedule` of its schedule.
+`Unprotected`.
+
+Four cases have a second order that asserts a wait:
+
+| Case | Its second order |
+|---|---|
+| `whole_lock` | holds the raise inside its commit, its lock on every guest taken, and asserts that `move_guest` is seen waiting in `pg_locks` before the raise is let go |
+| `count_own_writes` | does the same for `add_seat` under a `take_lines` of its course, and shows a seat of another course does not wait |
+| `name_per_owner` | the same for `delete_label` under an `add_label` of its owner |
+| `insert_from_selection` | the same for `set_count` under an `open_schedule` of its schedule |
 
 `tests/features/tests/parent_lock_children.rs` does the same for the case `parent_lock_children`
-(the owner's record locked first, the region declared by the planner): `add_note` of "b" held
-before its commit while `replace_note` of "a" to "b" commits leaves one "b" under `Planned` and
-two under `Unprotected`; held inside its commit, `add_note` makes `replace_note` and `delete_note`
-of the same holder wait (seen in `pg_locks`) and not one of another holder, and orders two
-`add_note` of a holder with no record. Its checker tests assert the export declares the region
-and takes no lock on a note, refuse the export with a writer's holder lock taken away or made
-shared, and show that a writer outside the holder's lock (none, shared, or moving a note) makes
-the planner declare no region.
+(the owner's record locked first, the region declared by the planner).
+
+- **Held before its commit:** `add_note` of "b" held before its commit while `replace_note` of "a"
+  to "b" commits leaves one "b" under `Planned` and two under `Unprotected`.
+- **Held inside its commit:** `add_note` makes `replace_note` and `delete_note` of the same holder
+  wait (seen in `pg_locks`) and not one of another holder, and orders two `add_note` of a holder
+  with no record.
+- **Its checker tests:**
+  - assert the export declares the region and takes no lock on a note;
+  - refuse the export with a writer's holder lock taken away or made shared;
+  - show that a writer outside the holder's lock (none, shared, or moving a note) makes the
+    planner declare no region.
 
 Two forced orders keep their rule under **both** strategies, and the test says why instead of
-pretending a difference. `list_compare_delete`: notices 1 (mark 5) and 2 (mark 7) are listed, the
-round is held before its commit while notice 2 is marked 9, and the round deletes notice 1 only;
-the comparison is the delete's own condition, which the store evaluates on the row at the commit.
-The tolerated copies of `copied_value` (`hold_price`, `hold_by_name`): the order keeps the price
-it read (1000 while the venue now costs 12), which is what its deed declares.
-`hold_locked`, the same copy in a deed that holds a customer: the order keeps the price it read,
-and two requests of one customer count their orders one after the other (2, not 1), held before
-the commit and held after the last statement with the lock taken.
+pretending a difference.
+
+- **`list_compare_delete`:** notices 1 (mark 5) and 2 (mark 7) are listed, the round is held
+  before its commit while notice 2 is marked 9, and the round deletes notice 1 only; the comparison
+  is the delete's own condition, which the store evaluates on the row at the commit.
+- **The tolerated copies of `copied_value`** (`hold_price`, `hold_by_name`): the order keeps the
+  price it read (1000 while the venue now costs 12), which is what its deed declares.
+- **`hold_locked`,** the same copy in a deed that holds a customer: the order keeps the price it
+  read, and two requests of one customer count their orders one after the other (2, not 1), held
+  before the commit and held after the last statement with the lock taken.
 
 ### The lock matrix
 
 `tests/features/tests/lock_matrix.rs` guards the planner's writer locks, the ones nobody writes
 and a regression drops silently.
 
-- **The matrix.** Four deeds hold the kind `Article` at four levels (every article; one owner's,
-  through `#[group]`; one by key; the articles with one code, a selection pinned by `==`); four
-  deeds write it in four forms (an insert, a set by key, a delete by key, a `delete_where`). Each
-  of the 16 pairs is a whole design of two deeds, each deed judged by the refusals placed at it.
-  *Example of a cell:*
-  `hold_group` beside `drop_article` passes because the deed that deletes takes the owner's group
-  in its commit; if the planner stopped giving it that lock, the cell would be refused with
-  `writerNotLocked` and the failure would name the pair.
+- **The matrix.**
+  - Four deeds hold the kind `Article` at four levels (every article; one owner's, through
+    `#[group]`; one by key; the articles with one code, a selection pinned by `==`).
+  - Four deeds write it in four forms (an insert, a set by key, a delete by key, a
+    `delete_where`).
+  - Each of the 16 pairs is a whole design of two deeds, each deed judged by the refusals placed
+    at it.
+
+  *Example of a cell:* `hold_group` beside `drop_article` passes because the deed that deletes
+  takes the owner's group in its commit; if the planner stopped giving it that lock, the cell
+  would be refused with `writerNotLocked` and the failure would name the pair.
 
   | holder \ writer | `put_article` (insert) | `set_article` (set by key) | `drop_article` (delete by key) | `clear_article` (`delete_where`) |
   |---|---|---|---|---|
@@ -234,62 +295,89 @@ and a regression drops silently.
   | `hold_key` | passes | passes | passes | passes |
   | `hold_code` | passes | passes | passes | passes |
 
-  All 16 pass (`OPEN`, the list of cells recorded with their exact refusal, is empty). The last
-  two, `hold_code` beside `drop_article` and beside `clear_article`, pass with no lock: a delete
-  cannot make "none found" false, which the checker credits under the named assumption
-  `FiniteStore` (`docs/ASSUMPTIONS.md`). A cell that stops passing fails the test until it is
-  recorded in `OPEN`, so the table cannot drift.
+  - **All 16 pass** (`OPEN`, the list of cells recorded with their exact refusal, is empty).
+  - **The last two pass with no lock:** `hold_code` beside `drop_article` and beside
+    `clear_article`. A delete cannot make "none found" false, which the checker credits under the
+    named assumption `FiniteStore` (`docs/ASSUMPTIONS.md`).
+  - **The table cannot drift:** a cell that stops passing fails the test until it is recorded in
+    `OPEN`.
 
-  The eight deeds in **one** design pass too, every deed and the design
-  (`the_eight_deeds_together`). With the insert present `hold_code` takes its lock on the code's
-  group; the checker takes it as a delete-sparing lock (`docs/GLOSSARY.md`), so `put_article` waits
-  for it and the two deeds that only delete owe it nothing. The test also asserts that the pass
-  names `FiniteStore`. The designs are written to `target/lock-matrix/<holder>-<writer>` (and
-  `target/lock-matrix/lock_matrix`) for `miq check`.
+- **The eight deeds in one design** pass too, every deed and the design
+  (`the_eight_deeds_together`).
+  - With the insert present `hold_code` takes its lock on the code's group; the checker takes it
+    as a delete-sparing lock (`docs/GLOSSARY.md`), so `put_article` waits for it and the two deeds
+    that only delete owe it nothing.
+  - The test also asserts that the pass names `FiniteStore`.
+  - The designs are written to `target/lock-matrix/<holder>-<writer>` (and
+    `target/lock-matrix/lock_matrix`) for `miq check`.
 
 ### Unified lock plan tests
 
 These suites guard the unified lock plan (`crates/mithaq-planner/src/lockplan/`) end to end:
 
-- **Store/IR parity & allowlists** (`crates/mithaq-pg/tests/lockplan_shadow.rs`): verifies that every
-  Postgres landing matches its planned lock set, checks `wf_check` (`0` violations) and `mithaq-check`
-  acceptance on all 16 whole designs, and fails if any lock is omitted from the IR for an undocumented
-  reason.
-- **Live Postgres `pg_locks` contracts** (`crates/mithaq-pg/tests/lock_contract.rs`): starts isolated
-  Postgres clusters and inspects `pg_locks` to verify advisory key conflicts, null-part sentinels,
-  region-owner locks while absent, `whole_shared` blocking writers, and `WholeShared` on row holds.
+- **Store/IR parity & allowlists** (`crates/mithaq-pg/tests/lockplan_shadow.rs`):
+  - verifies that every Postgres landing matches its planned lock set;
+  - checks `wf_check` (`0` violations) and `mithaq-check` acceptance on all 16 whole designs;
+  - fails if any lock is omitted from the IR for an undocumented reason.
+- **Live Postgres `pg_locks` contracts** (`crates/mithaq-pg/tests/lock_contract.rs`): starts
+  isolated Postgres clusters and inspects `pg_locks` to verify:
+  - advisory key conflicts;
+  - null-part sentinels;
+  - region-owner locks while absent;
+  - `whole_shared` blocking writers;
+  - `WholeShared` on row holds.
 - **Sharded hard cap** (`crates/mithaq-pg/tests/pool_cap.rs`, catalog `crates/mithaq-cli/tests/sharded_pool/mod.rs`):
   `hooks::Pool` take, give-back and cap changes in memory and on a live Postgres (started through
-  a relative root): a cap of 5 over 4 parts, 24 concurrent takes land exactly 5, a refund frees a
-  use, a cap under the uses taken is refused `BelowUsed`.
+  a relative root). With a cap of 5 over 4 parts:
+  - 24 concurrent takes land exactly 5;
+  - a refund frees a use;
+  - a cap under the uses taken is refused `BelowUsed`.
 - **Automatic Postgres column casts** (`crates/mithaq-pg/tests/pg_casts.rs`): verifies that
-  `Store::connect` detects `date` / `jsonb` columns from `pg_catalog` and round-trips inserts,
-  `world.put` upserts, `NULL` updates, key reads, and predicates with zero manual `CAST_COLUMNS`.
+  `Store::connect` detects `date` / `jsonb` columns from `pg_catalog`, and round-trips these with
+  zero manual `CAST_COLUMNS`:
+  - inserts;
+  - `world.put` upserts;
+  - `NULL` updates;
+  - key reads;
+  - predicates.
 - **15-cell `Holder × Writer × KeyShape` matrix** (`crates/mithaq-cli/tests/lock_grid.rs`): tests
-  per-item intent locks, unique-lookup branch-mixed writes, composite natural primary keys (`BinOp.pair`),
-  `groupOfWhere`, `wholeKind` exclusive/shared holders, top-down `coarseCredit` for bulk `K::all()`
-  writers beside every finer holder shape, distinct-record read+write (`hasSharedWriter`),
-  `.first()`-carried dependent child group locks, lock-free mixed-record `world.snapshot` soft caps
-  (verified with `--deny-anomalies`), write-only `world.lock(K::group(v))` without idle warnings,
-  a `hooks::Pool` take beside group holders of its parts and of its taken records (Cell 12),
-  group values computed from a read parent (`next_ver(d.ver)`, `d.ver + 1`; Cell 13),
-  `insert_each_joined` / `for_each` child-group writer locks + lock-free `world.snapshot` counts &
-  `.any(..)` inside loops (Cell 14), and `for`-loop by-key lookups on one-part and composite keys
-  (`perItem(.., [0])` and `perItem(.., [0, 1])`; Cell 15),
-  asserting `0 M0100`, `0 wf_check` violations, `0` undocumented omitted locks, and refused negative
-  controls.
+  - per-item intent locks;
+  - unique-lookup branch-mixed writes;
+  - composite natural primary keys (`BinOp.pair`);
+  - `groupOfWhere`;
+  - `wholeKind` exclusive/shared holders;
+  - top-down `coarseCredit` for bulk `K::all()` writers beside every finer holder shape;
+  - distinct-record read+write (`hasSharedWriter`);
+  - `.first()`-carried dependent child group locks;
+  - lock-free mixed-record `world.snapshot` soft caps (verified with `--deny-anomalies`);
+  - write-only `world.lock(K::group(v))` without idle warnings;
+  - a `hooks::Pool` take beside group holders of its parts and of its taken records (Cell 12);
+  - group values computed from a read parent (`next_ver(d.ver)`, `d.ver + 1`; Cell 13);
+  - `insert_each_joined` / `for_each` child-group writer locks + lock-free `world.snapshot` counts
+    & `.any(..)` inside loops (Cell 14);
+  - `for`-loop by-key lookups on one-part and composite keys (`perItem(.., [0])` and
+    `perItem(.., [0, 1])`; Cell 15).
+
+  It asserts `0 M0100`, `0 wf_check` violations, `0` undocumented omitted locks, and refused
+  negative controls.
 - **Two spellings, one verdict** (`crates/mithaq-cli/tests/api_equivalence.rs`): eight pairs of
   equivalent spellings, each exported in twin catalogs that differ in that one deed, must get the
   same answer from `mithaq-check` deed by deed and control by control (`0 M0100`, `0` undocumented
-  omitted locks): `world.delete(sel)` and `sel.for_each(|r| world.delete(r))`, `world.insert_each`
-  and a loop of inserts, a group lock with and without a read, a per-item lookup by a one-part and
-  a composite key (compared, and copied into a write), a `world.snapshot` decided on, written and
-  asked per item, the first two beside a whole-kind holder, a per-item lookup on a kind the other
-  deeds only insert (no lock, by either key), and an exclusive group beside a delete of another
-  group of the same kind. A pair that cannot agree yet is a `KNOWN LIMIT` at its test, asserted as
-  it is today (one: the loop of deletes, `M0301`), so lifting the limit fails the test until it is
-  tightened. To add a pair: two modules
-  with the deed under one name, one `verdict(..)` each, `assert_eq!`.
+  omitted locks). The pairs:
+  1. `world.delete(sel)` and `sel.for_each(|r| world.delete(r))`;
+  2. `world.insert_each` and a loop of inserts;
+  3. a group lock with and without a read;
+  4. a per-item lookup by a one-part and a composite key (compared, and copied into a write);
+  5. a `world.snapshot` decided on, written and asked per item;
+  6. the first two beside a whole-kind holder;
+  7. a per-item lookup on a kind the other deeds only insert (no lock, by either key);
+  8. an exclusive group beside a delete of another group of the same kind.
+
+  **A pair that cannot agree yet is a `KNOWN LIMIT` at its test,** asserted as it is today (one:
+  the loop of deletes, `M0301`), so lifting the limit fails the test until it is tightened.
+
+  **To add a pair:** two modules with the deed under one name, one `verdict(..)` each,
+  `assert_eq!`.
 
 ## Gates before a push
 

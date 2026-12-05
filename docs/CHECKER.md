@@ -26,10 +26,11 @@ installed and logged in, and `curl` otherwise.
 
 ### Other platforms
 
-The kit is Rust; only the checker is a prebuilt binary, for Linux x86_64. `miq check` and `miq test`
-run it, so they need a Linux x86_64 machine for now. Until other binaries ship, the workaround is
-to run those two commands in a Linux container or in a CI job. We have not tested that workaround
-ourselves; if it fails for you, please open an issue.
+- **The kit is Rust;** only the checker is a prebuilt binary, for Linux x86_64.
+- **`miq check` and `miq test` run it,** so they need a Linux x86_64 machine for now.
+- **The workaround,** until other binaries ship, is to run those two commands in a Linux container
+  or in a CI job.
+- **We have not tested that workaround ourselves;** if it fails for you, please open an issue.
 
 ## How `miq` finds it
 

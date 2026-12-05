@@ -14,10 +14,11 @@ One small application, written twice, under the same load:
 The port was not written by the authors of Mithaq: see [the dogfood note](#who-wrote-the-port).
 
 A third scenario, [`hot-cap`](#hot-cap-one-promotion-64-buyers-1-ms-to-the-database), is a second,
-smaller application: one promotion of a fixed number of uses that every buyer wants. The reference
-([`ref-sql/src/promo.rs`](ref-sql/src/promo.rs)) keeps it on one row; the deeds
-([`mithaq-app/src/promo.rs`](mithaq-app/src/promo.rs)) keep it on one record, and again split over
-the parts of a `hooks::Pool`.
+smaller application: one promotion of a fixed number of uses that every buyer wants.
+
+- **The reference** ([`ref-sql/src/promo.rs`](ref-sql/src/promo.rs)) keeps it on one row.
+- **The deeds** ([`mithaq-app/src/promo.rs`](mithaq-app/src/promo.rs)) keep it on one record, and
+  again split over the parts of a `hooks::Pool`.
 
 ## Reproduce
 
@@ -27,13 +28,23 @@ bench/run.sh --scenario flash-sale     # scenario flash-sale: a rush on four roo
 bench/run.sh --scenario hot-cap        # scenario hot-cap: 64 buyers on one promotion of 5,000 uses
 ```
 
-`run.sh` needs PostgreSQL's `initdb`, `pg_ctl` and `psql` on `PATH`. It creates a private cluster
-under `target/bench-pgdata` with Postgres's durable defaults (`fsync = on`, synchronous commit),
-runs one unmeasured priming pass, then each mode for 10 s after a 2 s warm-up on a fresh database,
-and deletes the cluster. With `DATABASE_URL` set it uses that server instead and **drops the venue
-desk's tables there first**. Other flags: `--workers`, `--rtt-us` (both change a scenario's own
-value), `--seconds`, `--warmup`, `--modes a,b`, `--port`; for `hot-cap` also `--cap` and `--parts`
-(it runs until the promotion sells out, so `--seconds` and `--warmup` do not apply).
+`run.sh` needs PostgreSQL's `initdb`, `pg_ctl` and `psql` on `PATH`. What it does:
+
+1. creates a private cluster under `target/bench-pgdata` with Postgres's durable defaults
+   (`fsync = on`, synchronous commit);
+2. runs one unmeasured priming pass;
+3. runs each mode for 10 s after a 2 s warm-up on a fresh database;
+4. deletes the cluster.
+
+With `DATABASE_URL` set it uses that server instead and **drops the venue desk's tables there
+first**.
+
+Other flags:
+
+- `--workers`, `--rtt-us` (both change a scenario's own value);
+- `--seconds`, `--warmup`, `--modes a,b`, `--port`;
+- for `hot-cap` also `--cap` and `--parts` (it runs until the promotion sells out, so `--seconds`
+  and `--warmup` do not apply).
 
 ## The application and what is audited
 
@@ -55,10 +66,12 @@ aborts (serialization failure, deadlock) is retried, up to 50 times; `failed` co
 ended in a database error or ran out of retries.
 
 `--rtt-us` is the network between the application and its database: both applications wait that
-long before every round trip. A hand-written transaction makes one round trip per statement: nine
-for a booking that brings a coupon (`BEGIN`, four reads, three writes, `COMMIT`), three for a
-top-up. `mithaq-planned` makes two for every command: one that reads, and one commit statement
-that takes the derived locks, re-checks what the decision depended on, and writes.
+long before every round trip.
+
+| | Round trips |
+|---|---|
+| a hand-written transaction | one per statement: nine for a booking that brings a coupon (`BEGIN`, four reads, three writes, `COMMIT`), three for a top-up |
+| `mithaq-planned` | two for every command: one that reads, and one commit statement that takes the derived locks, re-checks what the decision depended on, and writes |
 
 ## The two venue desk scenarios
 
@@ -81,10 +94,13 @@ another and every mode sat at the disk's flush rate. It showed nothing and was r
 | what it shows | what a round trip costs, and what holding a row lock across round trips costs | how wide each lock is, how long a hot row is held, and whether the caps hold under a flood |
 
 A cancellation cancels one of the worker's own earlier bookings (it books instead where the worker
-has none yet). In `flash-sale` that is what keeps the caps under test for ten seconds: the
-doorbuster is spent at once, each cancellation of a booking that holds it frees one use, and every
-buyer who asks races for that use. The column `coupon spent` counts the bookings refused because
-the coupon had no use left: where it is above zero, the cap was reached and decided requests.
+has none yet).
+
+- **In `flash-sale`** that is what keeps the caps under test for ten seconds: the doorbuster is
+  spent at once, each cancellation of a booking that holds it frees one use, and every buyer who
+  asks races for that use.
+- **The column `coupon spent`** counts the bookings refused because the coupon had no use left:
+  where it is above zero, the cap was reached and decided requests.
 
 ## Results
 
@@ -200,12 +216,16 @@ is the hot counter row of every flash promotion. A run has two parts:
 The audit counts the uses every 20 ms throughout and at the end: **P1** is the most uses seen
 beyond the cap, **P2** counts counters that disagree with the uses there are.
 
-Three designs are compared. The reference keeps `cap` and `used` on one row and redeems with
-`SELECT`, check, `UPDATE`, `INSERT`, in its three modes. `mithaq-planned` is the same design as a
-deed: one record, three lines, no lock written. `mithaq-pool` is the cap split over 16 part
-records with `hooks::Pool`: a take increments one part that has room, and the store picks one no
-other buyer is using (`FOR UPDATE SKIP LOCKED`). Both deed catalogs pass `mithaq-check`
-([`mithaq-app/tests/promo.rs`](mithaq-app/tests/promo.rs)).
+Three designs are compared:
+
+- **The reference** keeps `cap` and `used` on one row and redeems with `SELECT`, check, `UPDATE`,
+  `INSERT`, in its three modes.
+- **`mithaq-planned`** is the same design as a deed: one record, three lines, no lock written.
+- **`mithaq-pool`** is the cap split over 16 part records with `hooks::Pool`: a take increments
+  one part that has room, and the store picks one no other buyer is using
+  (`FOR UPDATE SKIP LOCKED`).
+
+Both deed catalogs pass `mithaq-check` ([`mithaq-app/tests/promo.rs`](mithaq-app/tests/promo.rs)).
 
 | mode | sold out in | takes/s | take p50 ms | take p99 ms | slowest take ms | at the cap: req/s | retries | failed | most uses seen | P1 past the cap | P2 counter off |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -253,12 +273,15 @@ Reading it:
 ### `mithaq-locking` and `mithaq-serializable`
 
 These are baselines the adapter offers so that the planned protection can be compared with
-something on the same runtime. `mithaq-locking` locks every row a request reads, in the order
-read; requests then wait on each other's row locks until the adapter's 2 s lock timeout ends the
-wait and the request starts again (34 and 19 requests/s). The cause was not investigated further
-for this release; the port's report traces one pair of commands that take a coupon and a wallet in
-opposite orders. It is kept as the baseline that shows why the planner derives narrow locks
-instead of locking everything read.
+something on the same runtime.
+
+- **What `mithaq-locking` does:** it locks every row a request reads, in the order read; requests
+  then wait on each other's row locks until the adapter's 2 s lock timeout ends the wait and the
+  request starts again (34 and 19 requests/s).
+- **What is not known:** the cause was not investigated further for this release; the port's
+  report traces one pair of commands that take a coupon and a wallet in opposite orders.
+- **Why it is kept:** as the baseline that shows why the planner derives narrow locks instead of
+  locking everything read.
 
 ### What these numbers do not say
 
@@ -282,15 +305,19 @@ instead of locking everything read.
 
 ## Who wrote the port
 
-`mithaq-app/` was written by a coding agent (Claude Sonnet 5.5) that was given only `ref-sql/`, the
-guide [docs/PORTING-AND-GAP-REPORT.md](../docs/PORTING-AND-GAP-REPORT.md), the rustdoc of the kit and
-the checker binary, and was told not to read the planner, the runtime, the adapter or the proofs.
-Its unedited report is [mithaq-app/FRICTION.md](mithaq-app/FRICTION.md): seven of seven commands
-ported, one of them with a changed shape, fifteen places where the guide or the tools got in its
-way, and one gap filed with a reproduction
-([mithaq-app/gaps/gap-nullable-dependent-lock](mithaq-app/gaps/gap-nullable-dependent-lock/REPORT.md)).
-The guide and the tools were then fixed for each point; the report keeps the names the tools had
-when it was written.
+`mithaq-app/` was written by a coding agent (Claude Sonnet 5.5).
+
+- **What it was given:** only `ref-sql/`, the guide
+  [docs/PORTING-AND-GAP-REPORT.md](../docs/PORTING-AND-GAP-REPORT.md), the rustdoc of the kit and
+  the checker binary.
+- **What it was told:** not to read the planner, the runtime, the adapter or the proofs.
+- **Its unedited report** is [mithaq-app/FRICTION.md](mithaq-app/FRICTION.md):
+  - seven of seven commands ported, one of them with a changed shape;
+  - fifteen places where the guide or the tools got in its way;
+  - one gap filed with a reproduction
+    ([mithaq-app/gaps/gap-nullable-dependent-lock](mithaq-app/gaps/gap-nullable-dependent-lock/REPORT.md)).
+- **Afterwards** the guide and the tools were fixed for each point; the report keeps the names the
+  tools had when it was written.
 
 The deeds of the `hot-cap` scenario (`mithaq-app/src/promo.rs`) were added afterwards, modelled on
 the kit's own pool test, and are not part of that experiment.

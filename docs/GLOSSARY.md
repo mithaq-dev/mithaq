@@ -32,9 +32,10 @@ table.
 
 **granule**: the unit a lock covers. A kind declares its granularities: one record by key, a
 **group** (all records sharing the values of chosen fields, present or future), or the whole kind.
-*Example:* the group of bookings with `room = 10, day = 3`; locking it also stops an insert of a
-new booking for that room and day. *Nearest term:* a lock's resource; a group does the job of a
-predicate lock on an equality.
+
+- *Example:* the group of bookings with `room = 10, day = 3`; locking it also stops an insert of a
+  new booking for that room and day.
+- *Nearest term:* a lock's resource; a group does the job of a predicate lock on an equality.
 
 **reference**: a field holding the key of a record of another kind. *Nearest term:* a foreign key.
 
@@ -46,9 +47,10 @@ running a deed: a relay delivering owed work, a scheduled job, or an unported le
 was declared. The checker considers their writes too.
 
 **offer**: what a store can do: which lock forms, which constraints, at what relative cost. The
-planner picks protections only from the offer, and no store is named anywhere else. *Example:*
-Postgres offers key locks, group locks, whole-kind locks and unique keys; SQLite offers the same
-lock forms, each met by its one write lock, and no version checks.
+planner picks protections only from the offer, and no store is named anywhere else.
+
+- *Example:* Postgres offers key locks, group locks, whole-kind locks and unique keys; SQLite
+  offers the same lock forms, each met by its one write lock, and no version checks.
 
 **deployment**: the mapping from kinds to stores, with each store's offer and its declared unique
 keys.
@@ -73,10 +75,12 @@ rejections. *Example:* `Taken`, when the room is already booked.
 
 **protection**: what keeps a precondition true from the read to the commit. Three families:
 
-- **pessimistic**: a **lock** taken before reading. **Shared** locks admit each other and exclude
-  exclusive ones. An **intent** lock is the mark a writer of one record takes on the enclosing group
-  or kind, so that a lock on the whole group conflicts with it. An **advisory** lock stops only
-  requests that ask for it, and is sound only when every writer of its granule does.
+- **pessimistic**: a **lock** taken before reading.
+  - **Shared** locks admit each other and exclude exclusive ones.
+  - An **intent** lock is the mark a writer of one record takes on the enclosing group or kind, so
+    that a lock on the whole group conflicts with it.
+  - An **advisory** lock stops only requests that ask for it, and is sound only when every writer
+    of its granule does.
 - **optimistic**: a **validation** at commit: re-read what the decision depended on and refuse or
   retry if it changed. A **read-set validation** re-checks a scan.
 - **structural**: no lock and no validation, because no writer can break the precondition.
@@ -86,19 +90,24 @@ rejections. *Example:* `Taken`, when the room is already booked.
 *Example:* TPC-C `payment` finds a customer by last name, then locks that customer.
 
 **delete-sparing lock**: a lock on a group taken so that it stops what could bring a record into
-the group (an insert, a set of a field the group is named by) and lets a delete through. The design
-does not ask for it; the checker derives it for a lock whose every read is only asked "none found"
-(`sel.is_empty()`), where some deed only deletes records of the kind and holds no lock of that
-grouping. A deed that only deletes then owes the lock nothing. *Example:* `hold_code` holds the
-articles of code `c` and asks that there is none; `put_article` (an insert of code `c`) waits for
-the lock, `drop_article` (a delete) does not ask it, and "none found" stays true either way.
-*Nearest term:* a gap lock, which stops inserts into a range and not deletes. A pass that uses it
-names the assumption `FiniteStore`.
+the group (an insert, a set of a field the group is named by) and lets a delete through.
 
-**FiniteStore**: the named assumption that the store holds finitely many records of a kind. The
-model's state is a map over every possible key, so it must be said; every database meets it. It is
-reported only where a "none found" check is kept against deletes
-([ASSUMPTIONS.md](ASSUMPTIONS.md) shows the history it rules out).
+- **Who asks for it:** the design does not ask for it; the checker derives it for a lock whose
+  every read is only asked "none found" (`sel.is_empty()`), where some deed only deletes records
+  of the kind and holds no lock of that grouping.
+- **What a deleter owes:** a deed that only deletes then owes the lock nothing.
+- *Example:* `hold_code` holds the articles of code `c` and asks that there is none; `put_article`
+  (an insert of code `c`) waits for the lock, `drop_article` (a delete) does not ask it, and "none
+  found" stays true either way.
+- *Nearest term:* a gap lock, which stops inserts into a range and not deletes.
+- **What it rests on:** a pass that uses it names the assumption `FiniteStore`.
+
+**FiniteStore**: the named assumption that the store holds finitely many records of a kind.
+
+- **Why it is said:** the model's state is a map over every possible key, so it must be said; every
+  database meets it.
+- **When it is reported:** only where a "none found" check is kept against deletes
+  ([ASSUMPTIONS.md](ASSUMPTIONS.md) shows the history it rules out).
 
 **strategy**: one proved way of keeping a precondition, combining the above. The checker's refusal
 names the closest strategy that almost applied.
@@ -120,10 +129,13 @@ the **lack**: the missing thing. *Example:* `Isolation` / `notByKey` on read 2.
 
 **control**: a design with one protection deliberately removed, which must be refused.
 
-**guarantee**: what a passing design keeps on every valid history: each committed decision is the
-one its deed would make on the state at its commit, so the commit order is a serial order
-(serializability), up to declared tolerances; every declared constraint holds; retries are answered
-once; sagas end.
+**guarantee**: what a passing design keeps on every valid history:
+
+- each committed decision is the one its deed would make on the state at its commit, so the commit
+  order is a serial order (serializability), up to declared tolerances;
+- every declared constraint holds;
+- retries are answered once;
+- sagas end.
 
 **tolerance** (`world.snapshot`, in the IR `anomaly`): a declared, visible exception: a named read that
 may be stale.

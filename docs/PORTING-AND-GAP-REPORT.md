@@ -91,9 +91,11 @@ differ.
 | **your own adapter** | your crate | `#[store(keeper = my_store)]` | your extension trait's deployment | your constructor | any other store (object storage, a key-value store, …): see [Your own adapter](#your-own-adapter) |
 
 The checker judges the same deeds against **each keeper's own offer**: the locks, validations and
-constraints it declares. A deed can pass on one keeper and be refused on a weaker one.
-[ONBOARDING.md](ONBOARDING.md#10-keepers-offers-and-a-new-store-adapter) compares the keepers that
-ship.
+constraints it declares.
+
+- A deed can pass on one keeper and be refused on a weaker one.
+- [ONBOARDING.md](ONBOARDING.md#10-keepers-offers-and-a-new-store-adapter) compares the keepers
+  that ship.
 
 ```toml
 # Cargo.toml of the port. <mithaq> is the path from this file's directory to the Mithaq checkout
@@ -159,10 +161,14 @@ pub struct School;
 The examples in this guide use Postgres where a keeper must be named; the deeds themselves are the
 same on every keeper.
 
-`#[store(..)]` and `app! { pub School { kinds: [..], deeds: [..] } }` (step 3) derive
-`School::catalog()`, and the keeper's deployment (`School::deployment()` on Postgres,
-`School::deployment_sqlite()` on SQLite), from the `#[kind]` definitions. There is no separate list
-of tables, unique keys or foreign keys to keep in sync.
+`#[store(..)]` and `app! { pub School { kinds: [..], deeds: [..] } }` (step 3) derive two things
+from the `#[kind]` definitions:
+
+- `School::catalog()`;
+- the keeper's deployment (`School::deployment()` on Postgres, `School::deployment_sqlite()` on
+  SQLite).
+
+There is no separate list of tables, unique keys or foreign keys to keep in sync.
 
 **Done when** `cargo build -p my-app` succeeds.
 
@@ -478,10 +484,13 @@ Where an operator picks a value, don't branch: write `total.max(0)`, not
 
 #### The 4 handles and 5 verbs
 
-**The handles.** A **`Query<K, _>`** describes records and reads nothing: `K::key(k)`,
-`K::by_<unique>(v)`, `K::group(v)`, `K::filter(|r| ..)`, `K::all()`. Before it runs, a query takes
-`.order_by(K::f)`, `.desc()`, `.limit(n)` and `.first()`. A **`Rec<K>`** is one record read, with
-its fields as plain members (`room.price`). The other four hold several records:
+**The handles.**
+
+- **A `Query<K, _>`** describes records and reads nothing: `K::key(k)`, `K::by_<unique>(v)`,
+  `K::group(v)`, `K::filter(|r| ..)`, `K::all()`. Before it runs, a query takes `.order_by(K::f)`,
+  `.desc()`, `.limit(n)` and `.first()`.
+- **A `Rec<K>`** is one record read, with its fields as plain members (`room.price`).
+- **The other four** hold several records:
 
 | | `Sel<K>` | `OwnedSel<K>` | `Group<K>` | `Whole<K>` |
 |---|---|---|---|---|
@@ -581,11 +590,13 @@ for item in req.items {
 - **The store** holds each listed upload's `Upload#row` shared until the commit; every writer of an
   upload takes it exclusively.
 - **A presence-only `require`** is written `all [?s0.key]`.
-- **No lock where the kind is only ever inserted.** If no deed updates a field the loop reads and no
-  deed deletes the kind (e.g. a table of versions, `SpecVersion::key(item.spec, item.ver)`), the
-  record stays at its key as read, and the design holds no lock on it, whether the key is one field
-  or several. A deed that updates the copied field, or deletes the kind, brings the per-item shared
-  lock back. Both designs pass.
+- **No lock where the kind is only ever inserted.**
+  - If no deed updates a field the loop reads and no deed deletes the kind (e.g. a table of
+    versions, `SpecVersion::key(item.spec, item.ver)`), the record stays at its key as read, and
+    the design holds no lock on it, whether the key is one field or several.
+  - A deed that updates the copied field, or deletes the kind, brings the per-item shared lock
+    back.
+  - Both designs pass.
 
 ##### Check a record per item, by a call value and an item part
 
@@ -656,11 +667,16 @@ Add `.desc()` after `.order_by(K::f)` for descending order.
 
 #### What a read sees, optional values, and loops that have a one-call form
 
-**1. Every read sees the state from before the deed's writes.** `world.get`, `world.require` and a
-deed's selections read the stored state as it was when the deed started. The deed's own inserts,
-updates and deletes are applied together at the commit, and no later read of the same deed sees
-them. The in-memory runner and every keeper behave the same. So keep a running total of what the deed writes in a
-local value, and don't read back records it just inserted:
+**1. Every read sees the state from before the deed's writes.**
+
+- `world.get`, `world.require` and a deed's selections read the stored state as it was when the
+  deed started.
+- The deed's own inserts, updates and deletes are applied together at the commit, and no later
+  read of the same deed sees them.
+- The in-memory runner and every keeper behave the same.
+
+So keep a running total of what the deed writes in a local value, and don't read back records it
+just inserted:
 
 ```rust
 let mut added: Val<i64> = lit(0);
@@ -782,9 +798,11 @@ world.ensure(uses < coupon.max_uses, Refuse::Exhausted)?;                // soft
 ```
 
 **The sharded cap** keeps one part record per share of the cap, with the bound declared on the
-kind. The keeper picks a part that has room (`FOR UPDATE SKIP LOCKED` on Postgres), so concurrent
-takers spread over the parts. The complete catalog is `tests/sharded_pool/mod.rs` in
-`crates/mithaq-cli`:
+kind.
+
+- The keeper picks a part that has room (`FOR UPDATE SKIP LOCKED` on Postgres), so concurrent
+  takers spread over the parts.
+- The complete catalog is `tests/sharded_pool/mod.rs` in `crates/mithaq-cli`:
 
 ```rust
 use mithaq::hooks::Pool;
@@ -1100,10 +1118,10 @@ refusal's place (`-->`). Try, in order:
 
 - **A coarser lock, one rung at a time:**
   1. **One group:** `world.lock(Kind::group(v))`. A deed may hold one group exclusively and write
-     into another group of the same kind, with no whole-kind lock. Example:
-     `world.lock(RunItem::group(req.new_run))` beside
-     `world.delete(RunItem::filter(|r| r.run_id == req.prev_run))`; the delete is the writer's
-     intent lock on the old group.
+     into another group of the same kind, with no whole-kind lock.
+     - Example: `world.lock(RunItem::group(req.new_run))` beside
+       `world.delete(RunItem::filter(|r| r.run_id == req.prev_run))`; the delete is the writer's
+       intent lock on the old group.
   2. **The whole kind, shared:** `world.lock_shared(Kind::all())`, for a kind written rarely. Every
      writer of `Kind` then takes the whole kind too.
   3. **The whole kind, exclusive:** `world.lock(Kind::all())`. Every writer of `Kind` takes a shared
@@ -1118,10 +1136,12 @@ refusal's place (`-->`). Try, in order:
 
 #### Key idioms
 
-**1. Children locked through their owner (`#[owner]` + `world.hold` / `world.lock`).** When every
-command on child records (`Note`) goes through the parent (`Holder`), mark the parent's foreign key
-`#[owner] #[reference(to = Holder, enforced)]`. The type system then makes sure a `Note` can only be
-read or written through a held `Holder`:
+**1. Children locked through their owner (`#[owner]` + `world.hold` / `world.lock`).**
+
+- **When:** every command on child records (`Note`) goes through the parent (`Holder`).
+- **How:** mark the parent's foreign key `#[owner] #[reference(to = Holder, enforced)]`.
+- **What you get:** the type system then makes sure a `Note` can only be read or written through a
+  held `Holder`:
 
 ```rust
 #[kind(in = App, stored_as = "notes", ids = fresh)]
@@ -1150,10 +1170,14 @@ pub fn add_note(world: &World<App>, req: AddNote) -> Result<(), Refuse> {
   with child updates and deletes scoped by `WHERE id = .. AND holder = ..`; on SQLite the one
   write lock already covers it.
 
-**2. Named group locks (`#[group]` + `world.lock(K::group(v))`).** Use them when records are grouped
-by a key with no parent table of its own, or to lock a child group without locking the parent row.
-Mark the grouping field `#[group]`, lock `let g = world.lock(Label::group(req.owner));`, then query,
-insert, update and delete through `g`.
+**2. Named group locks (`#[group]` + `world.lock(K::group(v))`).**
+
+- **When:** records are grouped by a key with no parent table of its own, or to lock a child group
+  without locking the parent row.
+- **How:**
+  1. mark the grouping field `#[group]`;
+  2. lock `let g = world.lock(Label::group(req.owner));`;
+  3. query, insert, update and delete through `g`.
 
 **3. One-record bounds (`#[check(..)]`):**
 
@@ -1249,9 +1273,10 @@ let out: Result<Enrolled, Refuse> = app
 | the isolation guard for `serializable` deeds | `Fault::Isolation` |
 
 It also records Postgres column casts for `String` and `Option<String>` fields over non-text columns
-(`date`, `jsonb`, `numeric`, `inet`, `citext`, enums, …). Inserts, updates, upserts and comparisons
-then cast cleanly, with no `CAST_COLUMNS` setup. Tests built with `School::for_test` call
-`mithaq_pg::record_column_casts_pool(&dep, &pool)`.
+(`date`, `jsonb`, `numeric`, `inet`, `citext`, enums, …).
+
+- Inserts, updates, upserts and comparisons then cast cleanly, with no `CAST_COLUMNS` setup.
+- Tests built with `School::for_test` call `mithaq_pg::record_column_casts_pool(&dep, &pool)`.
 
 **A private test cluster:**
 
@@ -1312,10 +1337,10 @@ know of a store is what its keeper declares. An adapter is done when it:
 6. **is proved by tests:** a small catalog passes `mithaq-check` on *its* offer, its broken
    controls are refused, and racing requests keep every invariant.
 
-[ONBOARDING.md](ONBOARDING.md#10-keepers-offers-and-a-new-store-adapter) is the full recipe, with
-what each declaration gives the design and the tests Postgres passes. `mithaq-sqlite` is the short
-adapter to read first. Open an issue with the offer you intend to declare before writing the
-runner.
+- [ONBOARDING.md](ONBOARDING.md#10-keepers-offers-and-a-new-store-adapter) is the full recipe,
+  with what each declaration gives the design and the tests Postgres passes.
+- `mithaq-sqlite` is the short adapter to read first.
+- Open an issue with the offer you intend to declare before writing the runner.
 
 **Done when,** for every command, the same inputs on the same stored state give the same answer or
 refusal as the original, and the original's invariants hold after a concurrent run.

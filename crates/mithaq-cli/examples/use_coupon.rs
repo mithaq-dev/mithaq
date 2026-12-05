@@ -37,10 +37,17 @@ pub struct UseCoupon {
     pub coupon: CouponId,
 }
 
-#[deed]
+#[deed] // a command Mithaq traces, protects and checks
 pub fn use_coupon(world: &World<Shop>, req: UseCoupon) -> Result<(), Refuse> {
+    // world: the data, as this command sees it. req: the request's fields.
+
+    // require: read the coupon by its key; if there is none, refuse with NoCoupon
     let c = world.require(Coupon::key(req.coupon), Refuse::NoCoupon)?;
+
+    // ensure: the decision; unless a use is left, refuse with CouponSpent
     world.ensure(c.used < c.cap, Refuse::CouponSpent)?;
+
+    // update: the write; it lands at commit, together with the protection Mithaq chose
     world.update(c, |c| c.used += 1);
     Ok(())
 }
