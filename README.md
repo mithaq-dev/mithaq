@@ -18,6 +18,13 @@ hand-written locking, and up to 15× faster.
 >
 > **Start here:** [docs/ONBOARDING.md](docs/ONBOARDING.md) takes you from zero to idiomatic deeds.
 > [docs/ROADMAP-0.3.md](docs/ROADMAP-0.3.md) says why 0.2 has the limits it has, and what 0.3 changes.
+>
+> **About the proofs:** the checker is proved sound in Lean 4, and its proofs are re-checked by
+> Lean's independent kernel checker on every release. During the alpha, the Lean source (kernel,
+> proofs, checker) is private; reviewers can get access on request. It will be published under the
+> Business Source License.
+>
+> **Contributions:** issues and ideas only, no pull requests; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## The 30-second version
 

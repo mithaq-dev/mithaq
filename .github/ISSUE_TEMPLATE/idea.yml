@@ -1,0 +1,29 @@
+name: Idea
+description: A feature, an API change, or a use case Mithaq should support
+title: "[idea] "
+labels: ["idea"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Open-ended ideas also fit **Discussions → Ideas**. Use neutral names only
+        (`docs/neutral-vocabulary.txt`), never your application's private ones.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you're trying to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What you'd like Mithaq to do. A sketch of the API or a snippet is welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: A concrete example
+      description: One small command (deed) or scenario where it matters.

@@ -1,0 +1,39 @@
+name: Bug
+description: A crash, a wrong message, or a command that doesn't do what its docs say
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a correct command Mithaq refuses, or a shape it can't express, use **Gap Report** instead.
+        Use neutral names only (`docs/neutral-vocabulary.txt`), never your application's private ones.
+  - type: textarea
+    id: what
+    attributes:
+      label: What you ran
+      description: The command or code, as small as you can make it.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: The exact output or error.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: "`miq --version`, `mithaq-check` version, OS, keeper (Postgres / SQLite / memory / custom)"
+    validations:
+      required: true

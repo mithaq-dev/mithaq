@@ -1,5 +1,8 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
 contact_links:
+  - name: Ideas and questions (Discussions)
+    url: https://github.com/mithaq-dev/mithaq/discussions
+    about: Open-ended ideas, use cases and questions. Mithaq takes issues and ideas, not pull requests (CONTRIBUTING.md).
   - name: Onboarding guide (start here)
     url: https://github.com/mithaq-dev/mithaq/blob/main/docs/ONBOARDING.md
     about: Mental model, lock ladder, lock-free playbook, and §7 "Write this, not that" idioms.
