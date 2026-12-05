@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Onboarding guide (start here)
+    url: https://github.com/mithaq-dev/mithaq/blob/main/docs/ONBOARDING.md
+    about: Mental model, lock ladder, lock-free playbook, and §7 "Write this, not that" idioms.
+  - name: Porting & gap guide
+    url: https://github.com/mithaq-dev/mithaq/blob/main/docs/PORTING-AND-GAP-REPORT.md
+    about: Refusal recipes, known 0.2 gaps, the five-rung ladder, and miq scrub instructions.
+  - name: Roadmap to 0.3
+    url: https://github.com/mithaq-dev/mithaq/blob/main/docs/ROADMAP-0.3.md
+    about: Why 0.2 refuses certain patterns and how 0.3 auto-coarsening & canonical lowering solve them.

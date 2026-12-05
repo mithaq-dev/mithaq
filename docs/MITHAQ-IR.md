@@ -1,0 +1,172 @@
+# The Mithaq IR
+
+`mithaq-ir 1.0` is the text format in which a design travels from the Rust kit to the Lean checker.
+A *design* is everything the checker needs to judge an application: its record kinds, its arenas
+(consistency boundaries), every deed (command) as the reads, preconditions, locks and writes that
+were traced from its Rust body, and what the stores offer.
+
+The format is line-oriented text, written to be read in a diff. A file has the extension `.miq`.
+
+```text
+mithaq-ir 1.0
+item "deposit_checking" design {
+ time: 999999
+ clock: 999999
+ kinds: %d6e96c1748
+ arenas: %16eb700442
+ deeds: [
+  deed {
+   permission: 2
+   locked: false
+   decidesIn: 0
+   protections: deedProtections()
+   reads: [
+    read k0 key in0
+   ]
+   cases: [
+    deedCase {
+     when: found r0
+     writes: [
+      set k1[r0.1].1 += in1
+     ]
+    }
+   ]
+  }
+ ]
+ ...
+}
+```
+
+Reading the sample (SmallBank's deposit, from `tests/bench`): read 0 (`r0`) fetches the record of
+kind 0 (`k0`, an account) whose key is the request's input 0 (`in0`). Where it is found, the deed
+adds input 1 to field 1 of the kind-1 record (the checking balance) keyed by the account's field 1.
+The deed declares no protection (`deedProtections()`), and the checker accepts it as it stands.
+`%d6e96c1748` is a *definition*: a value that appears at least twice is written once and referred
+to by name.
+
+## One normative source
+
+[`spec/mithaq-ir-1.0.ebnf`](../spec/mithaq-ir-1.0.ebnf) is the only definition of the format. Its
+header (sections 1 to 5) explains the notation; each record and union carries both the abstract
+syntax (fields and types) and the concrete syntax (a template).
+
+Everything else is generated from it by `lake exe gen-mithaq-ir`:
+
+| Generated file | What it is |
+|---|---|
+| `lean/MithaqCli/TextIrGen.lean` | the Lean reader and printer |
+| `spec/generated/text_ir_gen.rs` | the Rust printer |
+| `crates/mithaq-ir/src/text_ir/` | the same Rust printer, vendored for the crate |
+| `crates/mithaq-ir/schema/mithaq-ir-1.0.ebnf` | the grammar, vendored for the crate |
+
+Two gates keep the copies honest: `lake exe gen-mithaq-ir --check` (part of `lean/check.sh`) fails if
+a generated file differs from what the grammar generates, and a test of `mithaq-ir` fails if a
+vendored copy differs from `spec/`.
+
+The generator also proves two properties of the grammar before it writes anything: every template
+names each field of its construct exactly once, and a reader can always choose by the next token
+alone (the grammar is LL(1)). A grammar edit that breaks either is refused.
+
+## What a file holds
+
+A file is the header line, then definitions and items in any order. An item is one of three roots:
+
+| Root | Written as | Used for |
+|---|---|---|
+| a design | `design { ... }` | `mithaq-check check` |
+| a batch item | `item "id" design { ... } offers ...` | `mithaq-check batch`: many designs in one file |
+| an envelope | `envelope design { ... } offers ... debugNames ...` | a design with what its stores offer and, optionally, the names behind its numbers |
+
+The kit writes two batch files per application (see [TESTING.md](TESTING.md)):
+
+- `whole.miq`: one item per catalog, every deed of it in one design: the one check. `miq check`
+  prints a verdict per deed from it, by the deed each refusal is placed at;
+- `controls.miq`: deliberately broken variants of the whole design (one deed's lock or validation
+  removed, the other deeds as they are), which the checker must refuse. A control that passes
+  means the check is vacuous for that deed.
+
+## The checker's commands
+
+```text
+mithaq-check check [--all] [--json] [--no-locks] < design.miq
+mithaq-check batch [--all] [--no-locks] < batch.miq
+mithaq-check advisory < batch.miq
+mithaq-check eval < input.json
+mithaq-check incremental --cache <path> [--all] [--json] [--no-locks] < design.miq
+mithaq-check text-ir [--flat] [--deed <N>] < input.miq
+```
+
+`miq` (`crates/mithaq-cli`) is the command line over these for daily use: `miq check` takes a
+file, an exported directory or a Cargo package, and `miq inspect` prints a deed by name. `miq --help`
+lists its commands.
+
+- `check` judges one design. It exits 0 on a pass. Without `--all` it stops at the first refusal;
+  with `--all` it lists every one.
+- `batch` judges every item and prints one JSON line per item.
+- `advisory` lists, per item, every lock that other writers owe, and whether a store may bind it
+  as an advisory lock (a lock that stops only the requests that ask for it).
+- `incremental` is `check` with a cache file holding the last design that passed. Where the new
+  design is the cached one with exactly one deed replaced, only that edit is checked (a proved
+  shortcut: the theorem `incrementalPass_sound`); otherwise it runs the full check. A refusal always
+  comes from the full check.
+- `text-ir` reads a file and prints it again in canonical form; `--flat` expands every definition,
+  `--deed N` keeps one deed. Printing what it read byte for byte is the round-trip test.
+- `eval` runs a body on given records; it is a test oracle, not part of a service.
+
+A batch answer for a passing item names the assumptions the proof rests on and which locks each
+conclusion relied on:
+
+```json
+{"id":"enroll","ok":true,"refusals":[],
+ "assumptions":["valid","runsTheData","ReadsAfterLocks", "..."],
+ "locks":[{"deed":0,"lock":0,"reliedOnBy":["readLockedBy read 2 (case 0.when)"]}]}
+```
+
+and for a refused item says where, under which rule family, and what is lacking:
+
+```json
+{"id":"enroll: without its locks","ok":false,
+ "refusal":{"rule":"Isolation","place":{"tag":"deed","idx":0},
+            "item":{"tag":"case","idx":0},
+            "lack":{"name":"notByKey","detail":"read 2"},
+            "closestStrategy":"validated"}}
+```
+
+Read it as: in deed 0, case 0 depends on read 2; that read selects records by something other than
+their key, nothing protects it, and the nearest strategy that would have covered it is a validation
+at commit. [PORTING-AND-GAP-REPORT.md](PORTING-AND-GAP-REPORT.md) maps each `lack` to the Rust idiom
+that clears it.
+
+## Site paths
+
+A few constructs point at a place inside a design, for example the entry of a read-set validation
+that names the scan it re-checks. They do so with a slash-separated path such as
+`/reads/2/spec/q`, carried as a string (`ScanEntry.at`). The checker resolves the path against the
+design and refuses a file whose path leads nowhere. The path is a string rather than a typed
+reference in 1.0; a typed form is a candidate for a later version of the format.
+
+## Numbers, not names
+
+Kinds, fields, inputs and reads are numbers in the IR (`k1`, `.1`, `in1`, `r2`). The kit assigns
+them; the checker needs no names. An envelope may carry `debugNames` (deed, kind and field names) for
+tools; a batch item's `id` is the whole design's (`whole`, or `whole_<catalog>`) or a control's
+(`book_room: without its locks`). An export also writes `names.txt` beside its files, one part per
+whole design (`# whole`), each with its lines `deed 2 = book_room` and `k4 = Coupon: .0 id, .1
+cap`; a control is numbered as its deed's whole design. `miq check` reads it to print
+`deed 2 (book_room)` and `kind 4 (Coupon)` in a refusal, and `miq inspect DIR --deed book_room` to
+find a deed by its name. The export's `spans.json` holds, per design, the Rust source line of each
+read, lock, precondition and write of each deed, and each deed's traced paths: `miq check` draws a
+refusal on those lines and `miq show` prints the paths. Neither file is part of a design, and
+`mithaq-check` reads neither.
+
+## Changing the format
+
+1. Edit `spec/mithaq-ir-1.0.ebnf`.
+2. `cd lean && lake exe gen-mithaq-ir` regenerates the Lean and Rust codecs.
+3. Copy `spec/generated/*.rs` and the grammar into `crates/mithaq-ir/` (the drift test names the
+   files that differ).
+4. Run `lean/check.sh` and `cargo test -p mithaq-ir`.
+
+A change that an existing reader would reject, or that changes the meaning of existing text, needs a
+new version line. A reader refuses any other header (`mithaq-check` exits 2 with
+`in the header: expected ...`).

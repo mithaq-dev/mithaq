@@ -1,0 +1,20 @@
+error[E0277]: reference field type `UserId` does not match `Room`'s key type
+  --> tests/ui/reference_wrong_key_type.rs:28:22
+   |
+28 |     #[reference(to = Room, enforced)]
+   |                      ^^^^ expected `Room`'s `#[key]` type, found `UserId`
+   |
+   = note: a `#[reference(to = Room)]` field must have the same type as `Room`'s `#[key]` field (or `Option<..>` of it)
+help: the trait `ReferenceTarget<UserId>` is not implemented for `Room`
+      but trait `ReferenceTarget<RoomId>` is implemented for it
+  --> tests/ui/reference_wrong_key_type.rs:17:1
+   |
+17 | #[kind(in = Venue, stored_as = "rooms")]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `RoomId`, found `UserId`
+note: required by a bound in `check_reference`
+  --> tests/ui/reference_wrong_key_type.rs:29:18
+   |
+29 |     pub room_id: UserId,
+   |                  ^^^^^^ required by this bound in `check_reference`
+   = note: this error originates in the attribute macro `kind` (in Nightly builds, run with -Z macro-backtrace for more info)

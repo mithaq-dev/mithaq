@@ -1,0 +1,25 @@
+[package]
+name = "mithaq-cli"
+description = "miq, Mithaq's command line: export a catalog of deeds, check it, read its text IR, run the conformance suites"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "miq"
+path = "src/main.rs"
+
+[dependencies]
+mithaq = { workspace = true }
+mithaq-ir = { workspace = true }
+mithaq-planner = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+mithaq-pg = { workspace = true }   # the deployment of examples/use_coupon.rs
+tokio = { workspace = true }       # tests/wf_snapshot.rs: forced orders on Postgres
+tokio-postgres = { workspace = true }

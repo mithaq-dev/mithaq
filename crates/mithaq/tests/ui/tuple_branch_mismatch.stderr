@@ -1,0 +1,73 @@
+error[E0277]: branches have incompatible types `Val<i64>` and `&str`
+  --> tests/ui/tuple_branch_mismatch.rs:40:20
+   |
+40 |     let (_x, _y) = if req.flag { (acct.limit, acct.label) } else { ("wrong", "ok") };
+   |                    --^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |                    |
+   |                    expected matching types (or a `Val<T>` paired with a plain `T`)
+   |                    required by a bound introduced by this call
+   |
+   = help: the trait `Unify<&str>` is not implemented for `Val<i64>`
+help: the following other types implement trait `Unify<Rhs>`
+  --> src/ops.rs
+   |
+   | impl<T: Stored<Owned = T> + 'static> Unify<T> for Val<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<T>` implements `Unify<T>`
+...
+   | impl Unify<&str> for Val<String> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<String>` implements `Unify<&str>`
+...
+   | impl<T: Stored<Owned = T> + 'static> Unify<Val<T>> for Val<Option<T>> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<Option<T>>` implements `Unify<Val<T>>`
+...
+   | impl<T: Stored<Owned = T> + 'static> Unify<Val<Option<T>>> for Val<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<T>` implements `Unify<Val<Option<T>>>`
+   = note: required for `(Val<i64>, Val<String>)` to implement `UnifyTuple<(&str, &str)>`
+note: required by a bound in `branch_tuple`
+  --> src/ops.rs
+   |
+   | pub fn branch_tuple<A: UnifyTuple<B>, B>(v: Branch<A, B>) -> A::Output {
+   |                        ^^^^^^^^^^^^^ required by this bound in `branch_tuple`
+
+error[E0277]: branches have incompatible types `Val<i64>` and `&str`
+  --> tests/ui/tuple_branch_mismatch.rs:40:20
+   |
+40 |     let (_x, _y) = if req.flag { (acct.limit, acct.label) } else { ("wrong", "ok") };
+   |                    ^^ expected matching types (or a `Val<T>` paired with a plain `T`)
+   |
+   = help: the trait `Unify<&str>` is not implemented for `Val<i64>`
+help: the following other types implement trait `Unify<Rhs>`
+  --> src/ops.rs
+   |
+   | impl<T: Stored<Owned = T> + 'static> Unify<T> for Val<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<T>` implements `Unify<T>`
+...
+   | impl Unify<&str> for Val<String> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<String>` implements `Unify<&str>`
+...
+   | impl<T: Stored<Owned = T> + 'static> Unify<Val<T>> for Val<Option<T>> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<Option<T>>` implements `Unify<Val<T>>`
+...
+   | impl<T: Stored<Owned = T> + 'static> Unify<Val<Option<T>>> for Val<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<T>` implements `Unify<Val<Option<T>>>`
+   = note: required for `(Val<i64>, Val<String>)` to implement `UnifyTuple<(&str, &str)>`
+
+error[E0277]: `i64` cannot be converted into a `Val<String>`
+  --> tests/ui/tuple_branch_mismatch.rs:46:40
+   |
+46 |     rename_account(world, req.account, 123i64)?;
+   |     --------------                     ^^^^^^ expected a `String` or `Val<String>` (note: `None` can only be passed to `Option<..>` fields)
+   |     |
+   |     required by a bound introduced by this call
+   |
+   = help: the trait `IntoVal<String>` is not implemented for `i64`
+help: the trait `IntoVal<String>` is implemented for `&str`
+  --> src/val.rs
+   |
+   | impl IntoVal<String> for &str {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `rename_account`
+  --> tests/ui/tuple_branch_mismatch.rs:31:75
+   |
+31 | pub fn rename_account(world: &World<Accounts>, id: Val<AccountId>, label: Val<String>) -> Result<(), Refuse> {
+   |                                                                           ^^^ required by this bound in `rename_account`

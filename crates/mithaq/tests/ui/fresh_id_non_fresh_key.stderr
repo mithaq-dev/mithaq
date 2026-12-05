@@ -1,0 +1,16 @@
+error[E0277]: `UserId` is not a fresh id
+  --> tests/ui/fresh_id_non_fresh_key.rs:13:18
+   |
+13 |     pub user_id: UserId,
+   |                  ^^^^^^ mark the key type `#[stored(fresh)]` if callers mint it fresh and never reuse it
+   |
+help: the trait `FreshId` is not implemented for `UserId`
+  --> tests/ui/fresh_id_non_fresh_key.rs:8:1
+   |
+ 8 | pub struct UserId(pub i64);
+   | ^^^^^^^^^^^^^^^^^
+note: required by a bound in `require_fresh_id`
+  --> tests/ui/fresh_id_non_fresh_key.rs:13:18
+   |
+13 |     pub user_id: UserId,
+   |                  ^^^^^^ required by this bound in `require_fresh_id`

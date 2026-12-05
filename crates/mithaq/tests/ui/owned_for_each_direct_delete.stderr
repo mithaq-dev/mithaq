@@ -1,0 +1,26 @@
+error[E0277]: `Note` is owned by `Holder` and cannot be written directly; write it through `holder.owned::<Note>()`
+  --> tests/ui/owned_for_each_direct_delete.rs:44:54
+   |
+44 |     world.get(Note::all()).for_each(|n| world.delete(n));
+   |                                               ------ ^ an owned kind, written here without its owner
+   |                                               |
+   |                                               required by a bound introduced by this call
+   |
+help: the trait `FreeTarget<Holder, holder>` is not implemented for `Note`
+  --> tests/ui/owned_for_each_direct_delete.rs:27:1
+   |
+27 | #[kind(in = Desk, stored_as = "notes", ids = fresh)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: hold the owner first: `let holder = world.hold(Holder::key(..));` or `world.lock(Holder::key(..))`, then `holder.owned::<Note>()` gives its records
+help: the trait `FreeTarget` is implemented for `Holder`
+  --> tests/ui/owned_for_each_direct_delete.rs:21:1
+   |
+21 | #[kind(in = Desk, stored_as = "holders")]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: required for `mithaq::Rec<Note>` to implement `Target<Note>`
+note: required by a bound in `mithaq::handles::<impl World<D>>::delete`
+  --> src/handles.rs
+   |
+   |     pub fn delete<K: Kind + CommitsIn<D::In> + KindView>(&self, target: impl Target<K>)
+   |                                                                              ^^^^^^^^^ required by this bound in `mithaq::handles::<impl World<D>>::delete`
+   = note: this error originates in the attribute macro `kind` (in Nightly builds, run with -Z macro-backtrace for more info)

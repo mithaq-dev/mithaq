@@ -1,0 +1,384 @@
+//! The two outside keepers as in-memory fakes that fail on purpose, by seed.
+//!
+//! - `Gateway` (the `Payments` arena): charges keyed by an idempotency key (our payment id).
+//! - `ObjectStore` (the `Media` arena): files written once. It can delay a delete (the file is
+//!   still served meanwhile), fail it, or lose the response of a delete that succeeded.
+
+use crate::{rec, Memory};
+use mithaq::inspect::Value;
+use std::collections::BTreeMap;
+
+/// A small seeded generator (xorshift64*).
+#[derive(Clone)]
+pub struct Rng(pub u64);
+impl Rng {
+    pub fn new(seed: u64) -> Rng {
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+    pub fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    pub fn chance(&mut self, p: f64) -> bool {
+        ((self.next() >> 11) as f64 / ((1u64 << 53) as f64)) < p
+    }
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+}
+
+pub const MIN: i64 = 60_000_000;
+
+/// The gateway's failure modes.
+#[derive(Clone, Debug)]
+pub struct GatewayFaults {
+    pub lose_response: f64,
+    pub dup_callback: f64,
+    pub late_callback: f64,
+    pub pending: f64,
+    pub decline: f64,
+    pub lose_refund_response: f64,
+}
+
+impl Default for GatewayFaults {
+    fn default() -> Self {
+        GatewayFaults { lose_response: 0.15, dup_callback: 0.2, late_callback: 0.15, pending: 0.15, decline: 0.1, lose_refund_response: 0.2 }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ChargeState {
+    pub amount: i64,
+    pub status: &'static str,
+    pub ripe_at: Option<i64>,
+    pub refunds_applied: u32,
+    pub early: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Callback {
+    pub payment: String,
+    pub word: &'static str,
+    pub amount: i64,
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct GatewayCounts {
+    pub charges: u32,
+    pub lost_responses: u32,
+    pub dup_callbacks: u32,
+    pub late_callbacks: u32,
+    pub early_callbacks: u32,
+    pub pendings: u32,
+    pub declines: u32,
+    pub refunds: u32,
+    pub refund_repeats: u32,
+    pub refused_unpaid: u32,
+    pub lost_refund_responses: u32,
+    pub callbacks_sent: u32,
+}
+
+/// (store conformance) Cloned to restore a test world's provider as it stood.
+#[derive(Clone)]
+pub struct Gateway {
+    pub rng: Rng,
+    pub faults: GatewayFaults,
+    pub charges: BTreeMap<String, ChargeState>,
+    pub queue: Vec<(i64, Callback)>,
+    pub n: GatewayCounts,
+}
+
+impl Gateway {
+    pub fn new(seed: u64, faults: GatewayFaults) -> Gateway {
+        Gateway { rng: Rng::new(seed ^ 0x6a7e), faults, charges: BTreeMap::new(), queue: vec![], n: GatewayCounts::default() }
+    }
+
+    fn send(&mut self, now: i64, payment: &str, word: &'static str, amount: i64, early: bool) {
+        let cb = Callback { payment: payment.into(), word, amount };
+        let late = self.rng.chance(self.faults.late_callback);
+        if early {
+            self.n.early_callbacks += 1;
+            self.queue.push((now, cb.clone()));
+        }
+        if late {
+            self.n.late_callbacks += 1;
+        }
+        let due = if late { now + 90 * MIN } else { now };
+        self.queue.push((due, cb.clone()));
+        if self.rng.chance(self.faults.dup_callback) {
+            self.n.dup_callbacks += 1;
+            self.queue.push((due + MIN, cb));
+        }
+    }
+
+    /// The client pays (a charge under the payment id). `early`: before our record landed.
+    pub fn pay(&mut self, payment: &str, amount: i64, now: i64, early: bool) -> Result<&'static str, &'static str> {
+        self.ripen(now);
+        if let Some(c) = self.charges.get(payment) {
+            return Ok(c.status);
+        }
+        self.n.charges += 1;
+        let status = if self.rng.chance(self.faults.decline) {
+            self.n.declines += 1;
+            "failed"
+        } else if self.rng.chance(self.faults.pending) {
+            self.n.pendings += 1;
+            "pending"
+        } else {
+            "paid"
+        };
+        let ripe_at = (status == "pending").then(|| now + (5 + self.rng.below(15) as i64) * MIN);
+        self.charges.insert(payment.into(), ChargeState { amount, status, ripe_at, refunds_applied: 0, early });
+        if status != "pending" {
+            self.send(now, payment, status, amount, early);
+        }
+        if self.rng.chance(self.faults.lose_response) {
+            self.n.lost_responses += 1;
+            return Err("lost");
+        }
+        Ok(status)
+    }
+
+    /// Pending charges whose time came are paid (and their callbacks sent).
+    pub fn ripen(&mut self, now: i64) {
+        let ripe: Vec<String> = self.charges.iter().filter(|(_, c)| c.status == "pending" && c.ripe_at.is_some_and(|t| t <= now)).map(|(k, _)| k.clone()).collect();
+        for k in ripe {
+            let c = self.charges.get_mut(&k).unwrap();
+            c.status = "paid";
+            let amount = c.amount;
+            self.send(now, &k, "paid", amount, false);
+        }
+    }
+
+    pub fn due(&mut self, now: i64) -> Vec<Callback> {
+        self.ripen(now);
+        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.queue).into_iter().partition(|(t, _)| *t <= now);
+        self.queue = rest;
+        self.n.callbacks_sent += due.len() as u32;
+        due.into_iter().map(|(_, c)| c).collect()
+    }
+
+    pub fn idle(&self) -> bool {
+        self.queue.is_empty() && !self.charges.values().any(|c| c.status == "pending")
+    }
+
+    /// Refund a charge, once per key; a charge not paid is refused.
+    pub fn refund(&mut self, payment: &str, now: i64) -> Result<(), &'static str> {
+        self.ripen(now);
+        let lose = self.rng.chance(self.faults.lose_refund_response);
+        let Some(c) = self.charges.get_mut(payment) else {
+            self.n.refused_unpaid += 1;
+            return Err("no such charge");
+        };
+        match c.status {
+            "refunded" => {
+                self.n.refund_repeats += 1;
+                Ok(())
+            }
+            "paid" => {
+                c.status = "refunded";
+                c.refunds_applied += 1;
+                self.n.refunds += 1;
+                if lose {
+                    self.n.lost_refund_responses += 1;
+                    Err("lost")
+                } else {
+                    Ok(())
+                }
+            }
+            _ => {
+                self.n.refused_unpaid += 1;
+                Err("not paid")
+            }
+        }
+    }
+
+    /// The charges, as the `Payments` arena's records (`Charge`).
+    pub fn records(&mut self, now: i64) -> Memory {
+        self.ripen(now);
+        let mut m = Memory::default();
+        for (k, c) in &self.charges {
+            m.put("Charge", rec(&[("payment", Value::Text(k.clone())), ("amount", Value::Int(c.amount)), ("status", Value::Text(c.status.into()))]));
+        }
+        m.recs.entry("Charge".into()).or_default();
+        m
+    }
+}
+
+/// The object store's failure modes (probabilities per delete).
+#[derive(Clone, Debug)]
+pub struct MediaFaults {
+    pub delay: f64,
+    pub fail: f64,
+    pub lose: f64,
+}
+
+impl Default for MediaFaults {
+    fn default() -> Self {
+        MediaFaults { delay: 0.25, fail: 0.2, lose: 0.15 }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Object {
+    pub size: i64,
+    pub head: String,
+    pub written_at: i64,
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct MediaCounts {
+    pub puts: u32,
+    pub overwrites_refused: u32,
+    pub overwritten: u32,
+    pub deletes: u32,
+    pub delayed: u32,
+    pub failed: u32,
+    pub lost: u32,
+    pub reads_while_deleting: u32,
+    /// reads served (a listing or a file by key, one per request round)
+    pub reads: u32,
+}
+
+/// (store conformance) Cloned to restore a test world's files as they stood.
+#[derive(Clone)]
+pub struct ObjectStore {
+    pub rng: Rng,
+    pub faults: MediaFaults,
+    pub files: BTreeMap<String, Object>,
+    pub deleting: BTreeMap<String, i64>,
+    pub n: MediaCounts,
+}
+
+impl ObjectStore {
+    pub fn new(seed: u64, faults: MediaFaults) -> ObjectStore {
+        ObjectStore { rng: Rng::new(seed ^ 0x3ed1a), faults, files: BTreeMap::new(), deleting: BTreeMap::new(), n: MediaCounts::default() }
+    }
+
+    pub fn tick(&mut self, now: i64) {
+        let due: Vec<String> = self.deleting.iter().filter(|(_, t)| **t <= now).map(|(k, _)| k.clone()).collect();
+        for k in due {
+            self.deleting.remove(&k);
+            self.files.remove(&k);
+        }
+    }
+
+    /// Written once: a put over an existing key is refused.
+    pub fn put(&mut self, key: &str, size: i64, head: &str, now: i64) -> Result<(), &'static str> {
+        self.tick(now);
+        if self.files.contains_key(key) {
+            self.n.overwrites_refused += 1;
+            return Err("exists");
+        }
+        self.n.puts += 1;
+        self.files.insert(key.into(), Object { size, head: head.into(), written_at: now });
+        Ok(())
+    }
+
+    pub fn delete(&mut self, key: &str, now: i64) -> Result<(), &'static str> {
+        self.tick(now);
+        if self.rng.chance(self.faults.fail) {
+            self.n.failed += 1;
+            return Err("delete failed");
+        }
+        self.n.deletes += 1;
+        if self.rng.chance(self.faults.delay) && self.files.contains_key(key) {
+            self.n.delayed += 1;
+            self.deleting.entry(key.into()).or_insert(now + 3 * MIN);
+            return Ok(());
+        }
+        self.files.remove(key);
+        self.deleting.remove(key);
+        if self.rng.chance(self.faults.lose) {
+            self.n.lost += 1;
+            return Err("response lost");
+        }
+        Ok(())
+    }
+
+    /// The files, as the `Media` arena's records (`File`); a file being deleted is still served.
+    pub fn records(&mut self, now: i64) -> Memory {
+        self.tick(now);
+        self.n.reads += 1;
+        let mut m = Memory::default();
+        for (k, o) in &self.files {
+            m.put("File", rec(&[("key", Value::Text(k.clone())), ("size", Value::Int(o.size)), ("head", Value::Text(o.head.clone())), ("written_at", Value::Int(o.written_at))]));
+        }
+        m.recs.entry("File".into()).or_default();
+        m
+    }
+}
+
+impl ObjectStore {
+    /// The object store's profile: its requests counted by kind, no plans.
+    pub fn profile(&self) -> crate::store::Profiled {
+        let n = &self.n;
+        let requests = [("put", n.puts), ("put refused (exists)", n.overwrites_refused), ("delete", n.deletes), ("delete failed", n.failed), ("read", n.reads)];
+        crate::store::Profiled { store: "Media (object store fake)".into(), can: crate::store::Profiling::Counts, statements: vec![], requests: requests.iter().map(|(k, v)| (k.to_string(), *v as u64)).collect(), notes: vec![] }
+    }
+}
+
+impl Gateway {
+    /// The gateway fake reports nothing.
+    pub fn profile(&self) -> crate::store::Profiled {
+        crate::store::Profiled::none("Payments (gateway fake)")
+    }
+}
+
+// ---------------------------------------------------------------- the fakes' offers
+
+use mithaq_planner::{Clause, Keeper, Need, Offer};
+
+/// An object store: one write per message; an object is written once (a put over an existing key
+/// is refused) and a delete may name the version it read (`If-Match`); a listing is readable.
+pub fn objects() -> Keeper {
+    Keeper {
+        name: "objects (in memory)",
+        offer: Offer {
+            width: 1,
+            clauses: vec![
+                Clause { test: "written once: a put over an existing key".into(), after: false, defers: false, code: "ObjectExists".into() },
+                Clause { test: "version match: the version a write names is the stored one".into(), after: false, defers: false, code: "VersionMismatch".into() },
+            ],
+            readable: true,
+            owed: None,
+            answers: None,
+            realizes: BTreeMap::from([(Need::ConditionalLanding, "version match (If-Match) on the one record"), (Need::Uniqueness, "written once, by key")]),
+            uniques: BTreeMap::new(),
+            nullable: BTreeMap::new(),
+            foreign_keys: vec![],
+            bounds: vec![],
+            mechanisms: Default::default(),
+        },
+        tables: BTreeMap::new(),
+        view: None,
+    }
+}
+
+/// The payment gateway: one write per message, made idempotent by its key; no locks; a charge's
+/// status is readable.
+pub fn gateway() -> Keeper {
+    Keeper {
+        name: "gateway (in memory)",
+        offer: Offer {
+            width: 1,
+            clauses: vec![Clause { test: "idempotency key: a second create with the key returns the first".into(), after: false, defers: false, code: "Duplicate".into() }],
+            readable: true,
+            owed: None,
+            answers: Some("Charge"),
+            realizes: BTreeMap::from([(Need::Uniqueness, "idempotency key")]),
+            uniques: BTreeMap::new(),
+            nullable: BTreeMap::new(),
+            foreign_keys: vec![],
+            bounds: vec![],
+            mechanisms: Default::default(),
+        },
+        tables: BTreeMap::new(),
+        view: None,
+    }
+}
+

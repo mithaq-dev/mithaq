@@ -1,0 +1,32 @@
+error[E0277]: `Query<Item>` cannot be locked shared directly
+  --> tests/ui/lock_shared_filter.rs:31:34
+   |
+31 |     let _sel = world.lock_shared(Item::filter(|i| i.active));
+   |                      ----------- ^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a key (`K::key(..)`), a group (`K::group(..)`), or a whole kind (`K::all()`)
+   |                      |
+   |                      required by a bound introduced by this call
+   |
+   = help: the trait `LockShared` is not implemented for `Query<Item>`
+   = note: to read a filtered selection under a shared lock, lock the group or whole kind first (`world.lock_shared(K::group(v))` or `world.lock_shared(K::all())`) and then call `.filter(..)` on the returned handle
+help: the following other types implement trait `LockShared`
+  --> src/handles.rs
+   |
+   | / impl<K: KindView> LockShared for Query<K, One>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `Query<K, mithaq::One>`
+...
+   | / impl<K: KindView> LockShared for Query<K, All>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `Query<K, All>`
+...
+   | / impl<K: KindView> LockShared for Query<K, Grouped>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `Query<K, Grouped>`
+note: required by a bound in `mithaq::handles::<impl World<D>>::lock_shared`
+  --> src/handles.rs
+   |
+   |     pub fn lock_shared<L: LockShared>(&self, q: L) -> L::Held {
+   |                           ^^^^^^^^^^ required by this bound in `mithaq::handles::<impl World<D>>::lock_shared`

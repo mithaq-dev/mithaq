@@ -1,0 +1,17 @@
+error[E0277]: `mithaq::Sel<Entry>` is not an iterator
+  --> tests/ui/selection_not_iterated.rs:30:14
+   |
+30 |     for r in sel {
+   |              ^^^ `mithaq::Sel<Entry>` is not an iterator
+   |
+   = help: the trait `IntoIterator` is not implemented for `mithaq::Sel<Entry>`
+help: the trait `IntoIterator` is conditionally implemented for `mithaq::Sel<K>`
+  --> src/handles.rs
+   |
+   | / impl<K: KindView> IntoIterator for Sel<K>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |     Sel<K>: WrittenAsAWhole,
+   | |_____________---------------^
+   |               |
+   |               unsatisfied requirement introduced here: `mithaq::Sel<Entry>: WrittenAsAWhole`

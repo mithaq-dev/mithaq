@@ -1,0 +1,27 @@
+[package]
+name = "mithaq-classics"
+description = "SmallBank, Courseware and TPC-C written as deeds"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+mithaq.workspace = true
+mithaq-pg.workspace = true
+mithaq-planner.workspace = true
+mithaq-cli = { path = "../../crates/mithaq-cli" }
+
+[dev-dependencies]
+mithaq-ir.workspace = true
+mithaq-planner.workspace = true
+mithaq-runtime.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[[bin]]
+name = "mithaq-classics-export"
+path = "src/bin/export.rs"

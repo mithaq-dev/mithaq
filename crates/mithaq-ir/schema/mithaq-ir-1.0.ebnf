@@ -1,0 +1,641 @@
+(* SPDX-License-Identifier: MIT
+   Copyright (c) 2026 Ahmed Salah (bnnazer)
+
+   mithaq-ir 1.0 — the text IR of a Mithaq design: its grammar and its typed bindings.
+
+   This file is the one normative source of the text IR. `lake exe gen-mithaq-ir` (lean/tools/GenTextIr)
+   reads only this file and writes the Lean reader and printer (lean/MithaqCli/TextIrGen.lean) and the
+   Rust printer (spec/generated/text_ir_gen.rs, with its runtime text_ir_core.rs). It first checks that
+   every template names each field of its construct exactly once, and that a reader can always choose
+   by the next token alone (the grammar is LL(1), section 4). `--emit-plain-ebnf` writes the same
+   grammar with every rule below expanded into plain EBNF.
+
+   1. NOTATION OF THIS FILE
+
+   enum E := "text" @name | ... ;
+       An enumeration. Each value is written as its text; `@name` is its name in the IR where that
+       is not the text itself (`"+" @add`).
+
+   record R(field: Type, field: Type = default, ...) := template ;
+   union U { arm(field: Type, ...) := template ;  arm ;  arm(Type) ;  ... }
+       A record, or a sum of arms. The signature in parentheses is the abstract syntax: the fields in
+       wire order, each with its type. A field with a default (`= none`, `= []`, `= false`, or an
+       enumeration value) is optional; optional fields come last. `arm(Type)` is an arm that is a
+       value of another type, written as that value. The template after `:=` is the concrete syntax;
+       a record or arm without one is written in the generic form (section 3).
+
+   Types:  int   nat   bool   string   Name   [T] list   T? T or absent   (A, B)   (A, B, C)
+           {T} map from strings.
+
+   A template is a sequence of:
+       "text"         literal text. It is canonical: the printer writes it byte for byte, white space
+                      included, and the reader takes its tokens and ignores white space. `"set k"` is
+                      the two tokens `set` and `k`, printed with one space; `"]."` is `]` then `.`.
+       field          the field's value, in the form of its type (section 2).
+       field:codec    an integer field written through a codec: a listed integer as its word.
+       ( ... field ... )?     written only where the field is not its default; inside, an optional
+                              field of type `T?` is written as a `T`.
+       (field: "text")?       a flag: written only where the bool field is true.
+
+   @lean(...) and @rust(...) follow a type, an arm or a field only where the value in that language
+   is not the type of the same name with the same field names (section 5).
+
+   2. VALUES OF A TYPE
+
+   int, nat       a decimal integer, `-` directly before the digits for a negative one.
+   bool           `true` or `false`.
+   string         a double-quoted string, escaped as in JSON.
+   an enumeration one of its values' texts.
+   T?             `_` where absent, else the T.
+   [T]            `[a, b]`. Where T is a record or union that is not listed in `inlineListElems`:
+                  one element per line and no comma (a reader accepts the comma). Otherwise on one
+                  line; but where T is not a number, string or enumeration and that line would be
+                  longer than `wrapBytes` bytes, one element per line with the commas kept.
+   [(int, Val)]   the `assignPair` list: `{.3 = v, .4 = w}`.
+   (A, B)         `(a, b)`; likewise a triple.
+   {T}            `{"key": t, ...}`.
+   a record or union, or a list:  the value in place, or `%name`, a definition of that type.
+
+   3. THE GENERIC FORM (a record or arm with no template)
+
+   Its word is the arm's name, or the record's name with the first letter in lower case.
+   - An arm with no field: the word alone.                                   `count`
+   - A record with at least `blockMinFields` fields: a block, one row `field: value` per line,
+     required rows first, an optional row only where the field is not its default.   `design { ... }`
+   - Otherwise a call: the required fields in order, then each optional field that is not its
+     default as `field=value`, in order.                    `orderStatistic(r5, nth(0), field=2)`
+
+   4. A FILE, DEFINITIONS, AND THE ONE-TOKEN CHOICE
+
+   A file is `mithaq-ir 1.0`, then definitions and items in any order. An item is a value of one of the
+   `roots`. A definition is `%name: Type = value`, written before its first use; Type is a record, a
+   union or a list type. The printer makes a definition of every such value that appears at least
+   `minUses` times and whose flat text (every `%name` expanded, a line break one space) is at least
+   `minBytes` bytes long. Its name is 10 hexadecimal digits of a hash of `Type = flat text`; a name
+   already taken gets `_2`, `_3`, ... Definitions are ordered by height, then hash, then flat text.
+
+   Every choice a reader makes is by the next token: which arm of a union, whether an optional group
+   or field is there, whether a list goes on. A `%name` token counts as its type. The generator
+   computes the FIRST and FOLLOW sets of the whole grammar and refuses the file on any overlap. The
+   only exceptions are the `lookahead` rules stated below: arms of one union that start with the same
+   fixed tokens are told apart by the first token after them. *)
+
+format "mithaq-ir" version 1.0 ;
+
+sharing minUses = 2, minBytes = 48, nameHexDigits = 10 ;
+
+layout blockMinFields = 5, wrapBytes = 160 ;
+layout assignPair = (int, Val) ;
+layout inlineListElems = Atom, Val, Pred, ReadSource, Query, ListSpec, OrderSpec, DiffTerm, DiffRel,
+    StepBound, GranularitySpec, LockFormOffer, Join ;
+
+(* An item of a file: `item "id" design {…}`, `envelope design {…}`, or a bare `design {…}`. *)
+roots BatchItem, Envelope, Design ;
+
+(* A slot's field: -1 the key, -2 the matched flag, -3 the rank. *)
+codec slotField := -1 "key" | -2 "matched" | -3 "rank" ;
+
+(* `r0.2` (a fact) against `r0.key` (a key): both start `r <int> .`; the token after decides. *)
+lookahead Atom := "r" int "." ;
+
+(* 5. THE TYPES
+
+   Bindings. @lean: `type` the Lean type; `ctor` a single-constructor inductive; `name` the Lean
+   field; `get` the field's value from the Lean value `x`; `set` the Lean field from the parsed
+   `f_<field>`; `extra` Lean fields the text does not carry; `build` the whole value as an `Except
+   String` (`$struct` the default structure literal); on an arm, `pat` its match pattern on `x` and
+   `build` its value. Default: `Deed.IR.<Name>`, fields and constructors of the same names.
+   @rust (the Rust crate `mithaq_ir`, as `ir`): `type` the Rust type; `name` the Rust field;
+   `get` the field's value from `x` (a reference is taken); `variant` the enum variant; `pat` an arm's
+   whole match pattern, binding each field as `f_<field>`; `absent` the crate has no such type, arm
+   or field (the printer then never writes it). Default: `ir::<Name>`, fields in snake_case, variants
+   in PascalCase. *)
+
+enum BinOp := "+" @add | "-" @sub | "*" @mul | "/" @div | "min" | "max" | "pair" ;
+
+enum CmpOp := "==" @eq | "!=" @ne | "<" @lt | "<=" @le | ">" @gt | ">=" @ge ;
+
+enum SetOp := "=" @assign | "+=" @add | "-=" @sub ;
+
+enum Rest := "atCommit" @rust(variant = "AtLanding") | "anomaly" @rust(variant = "Gap") ;
+
+enum ScanCheck @rust(type = "ir::ScanAs") := "set" | "value" | "found" ;
+
+enum Unreached := "forwardRecovery" | "none" ;
+
+enum OnRejection := "compensate" | "none" ;
+
+enum EndsAs := "completion" | "compensation" | "undetermined" ;
+
+enum LockBinding := "everyWriter" | "lockersOnly" ;
+
+record ListSpec(count: int, base: int, width: int) ;
+
+record OrderSpec(field: int, desc: bool) ;
+
+record DiffRel(x: nat, y: nat, c: int)
+    @lean(ctor = "mk") ;
+
+record Join(source: ReadSource, on: [(int, Val)])
+    @lean(ctor = "mk") ;
+
+record PickInto(kind: int, key: Val, field: int) ;
+
+record PessimisticLock(
+    arena: int,
+    kind: int,
+    granularity: nat @rust(name = "grouping"),
+    granule: LockGranule @rust(name = "owner"),
+    shared: bool = false,
+    fields: [int]? = none,
+    intent: bool = false )
+    @rust(type = "ir::Claim")
+    := "lock a" arena " k" kind " g" granularity " " granule (shared: " shared")? (" fields " fields)? (intent: " intent")? ;
+
+record ScanEntry(
+    at: string @lean(get = "x.1"),
+    as: ScanCheck @lean(get = "x.2.1") @rust(name = "as_"),
+    when: Pred? = none @lean(get = "x.2.2") )
+    @lean(type = "RawScan", build = "pure (f_at, f_as, f_when)") ;
+
+record DeedProtections(
+    pessimistic: [PessimisticLock] = [] @lean(get = "x.1"),
+    optimistic: [OptimisticCheck] = [] @lean(get = "x.2") )
+    @lean(type = "RawProt", build = "pure (f_pessimistic, f_optimistic)") ;
+
+record Read(kind: int, spec: ReadKind, proposal: bool = false)
+    := "read k" kind " " spec (proposal: " proposal")? ;
+
+record Precondition(holds: Pred, code: int)
+    @rust(type = "ir::Premise")
+    := "require " holds " else c" code ;
+
+record BeforeMsg(
+    arena: int,
+    writes: [Write] = [],
+    validations: [(int, Val)] = [] @rust(name = "notes") ) ;
+
+record MarkRule(
+    precondition: nat @rust(name = "premise"),
+    policy: Policy,
+    scope: [nat] = [] ) ;
+
+record SagaOpen(
+    absent: [int] @lean(get = "x") )
+    @lean(type = "(List Int)", build = "sagaOpenOf f_absent") ;
+
+record Saga(
+    outbox: nat,
+    name: int,
+    kind: int,
+    mark: bool,
+    lease: int,
+    unreached: Unreached,
+    onRejection: OnRejection,
+    open: SagaOpen? = none @lean(get = "(if x.«open».isEmpty then none else some x.«open»)", set = "f_open.getD []"),
+    endsWhenStepLands: bool = false ) ;
+
+record Ends(
+    saga: int,
+    as: EndsAs @rust(name = "as_") ) ;
+
+record DeedCase(
+    when: Pred,
+    writes: [Write] = [],
+    payload: [Val] = [],
+    compensatable: [BeforeMsg]? = none @rust(name = "before"),
+    outbox: [Write]? = none @rust(name = "owed"),
+    sagas: [Saga] = [],
+    ends: Ends? = none ) ;
+
+record Deed(
+    permission: int,
+    locked: bool @rust(name = "claimed"),
+    decidesIn: int,
+    protections: DeedProtections @lean(get = "(rawProtectionsOf x)", set = "{ pessimistic := f_protections.1, optimistic := f_protections.2.map Prod.fst }"),
+    reads: [Read] = [],
+    preconditions: [Precondition] = [] @rust(name = "premises"),
+    writes: [Write] = [],
+    payload: [Val] = [],
+    validations: [(int, Val)] = [] @rust(name = "notes"),
+    dependent: [Dependent] = [] @rust(name = "staged"),
+    cases: [DeedCase] = [],
+    compensatable: [BeforeMsg] = [] @rust(name = "before"),
+    outbox: [Write] = [] @rust(name = "owed"),
+    marks: [MarkRule] = [],
+    sagas: [Saga] = [],
+    ends: Ends? = none,
+    key: int? = none )
+    @lean(build = "finishDeed $struct f_protections") ;
+
+record Kind(
+    kind: int,
+    arena: int,
+    fields: [int],
+    arrive: bool,
+    leave: bool,
+    raise: [int] = [],
+    lower: [int] = [],
+    optional: [int] = [],
+    clear: [int] = [],
+    fill: [int] = [],
+    granularities: [GranularitySpec] = [] @rust(name = "groupings"),
+    message: bool = false,
+    ids: IdSource? = none,
+    uniques: [[int]] = [] ) ;
+
+record StepBound(field: int, delta: int) ;
+
+record Answers(kind: int, lifetime: int) ;
+
+record Arena(
+    arena: int,
+    readable: bool,
+    required: [Constraint] = [],
+    runs: [Constraint] = [],
+    outbox: int? = none @rust(name = "owed"),
+    answers: Answers? = none ) ;
+
+record BodyProtections(
+    pessimistic: [PessimisticLock] = [] @lean(get = "x") )
+    @lean(type = "(List Deed.IR.PessimisticLock)", build = "pure f_pessimistic") ;
+
+record Body(
+    arena: int,
+    writes: [Write] = [],
+    protections: BodyProtections? = none @lean(name = "pessimistic", get = "(if x.pessimistic.isEmpty then none else some x.pessimistic)", set = "f_protections.getD []") @rust(get = "if x.protections.is_empty() { None } else { Some(&x.protections) }"),
+    opens: int? = none,
+    ends: int? = none,
+    holds: [int] = [],
+    sends: [Write] = [] ) ;
+
+record WaitRank(arena: int, kind: int, rank: int) ;
+
+record Guard(
+    kind: int,
+    field: int,
+    arena: int,
+    lockKind: int @rust(name = "claim_kind") ) ;
+
+record WrittenDecl(perm: int, kind: int, field: int, value: Val) ;
+
+record PayloadDecl(perm: int, field: int, value: Val) ;
+
+record ReferenceDecl(
+    perm: int,
+    kind: int,
+    field: int,
+    value: Val,
+    target: int,
+    stored: TargetKind @rust(name = "keep") ) ;
+
+record Machine(
+    kind: int,
+    field: int?,
+    steps: [(int, int)] = [],
+    fieldAbsent: int? = none,
+    recordAbsent: int? = none ) ;
+
+record Tie(one: Machine, other: Machine, x: [int], y: [int]) ;
+
+record Deadline(machine: Machine, lasts: [(int, int, int)], entered: int? = none) ;
+
+record TimedTie(one: Deadline, other: Deadline, x: [int], y: [int]) ;
+
+record Ending(name: int, compensation: bool, bound: int) ;
+
+record Staleness(perm: int, sealed: int, rests: [Rest])
+    @rust(type = "ir::Window") ;
+
+record RegionDecl(
+    lockKind: int,
+    lockGranularity: nat,
+    targetKind: int,
+    targetKeyField: int? = none,
+    fields: [int]? = none ) ;
+
+record PessimisticPolicy(
+    materializers: [Guard] = [] @rust(name = "guards"),
+    waitRanks: [WaitRank] = [],
+    regions: [RegionDecl] = [] ) ;
+
+record RecordBound(kind: int, terms: [DiffTerm], rels: [DiffRel]) ;
+
+record GroupFold(kind: int, grouping: int, fold: AggregateOp, rel: CmpOp, other: FoldOther) ;
+
+record TombDecl(kind: int, tomb: int, exempt: [nat] = []) ;
+
+record ArenaPredicate(id: string, arena: int, kinds: [int], label: string, trust: PredicateTrust, code: int? = none) ;
+
+record Design(
+    time: int,
+    clock: int,
+    kinds: [Kind],
+    arenas: [Arena],
+    deeds: [Deed],
+    others: [Body],
+    pessimistic: PessimisticPolicy,
+    written: [WrittenDecl] = [],
+    payload: [PayloadDecl] = [],
+    references: [ReferenceDecl] = [],
+    machines: [Machine] = [],
+    ties: [Tie] = [],
+    deadlines: [Deadline] = [],
+    timedTies: [TimedTie] = [],
+    endings: [Ending] = [],
+    staleness: [Staleness]? = none @rust(name = "windows"),
+    compared: [int]? = none,
+    sagas: [Saga] = [],
+    recordBounds: [RecordBound] = [],
+    groupFolds: [GroupFold] = [],
+    tombs: [TombDecl] = [],
+    arenaPredicates: [ArenaPredicate] = [] ) ;
+
+record CostDefaults(
+    confluence: int @rust(name = "direction"),
+    structuralInvariant: int,
+    optimisticCas: int,
+    narrowLock: int @rust(name = "narrow_claim"),
+    fieldLock: int @rust(name = "field_claim"),
+    sharedFieldLock: int @rust(name = "shared_field_claim"),
+    wholeKindLock: int @rust(name = "whole_kind_claim") ) ;
+
+record LockFormOffer(
+    form: string,
+    binds: LockBinding = lockersOnly ) ;
+
+record ArenaOffer(
+    arena: int,
+    name: string,
+    pessimistic: [LockFormOffer],
+    optimistic: [string],
+    structural: [string],
+    schemaEvolutions: [string],
+    costDefaults: CostDefaults ) ;
+
+record DebugNames(deeds: {string} = [], kinds: {string} = [], fields: {[string]} = []) ;
+
+record Envelope(design: Design, offers: [ArenaOffer] = [], debugNames: DebugNames? = none)
+    @lean(extra = "«schemaVersion» := MithaqCli.TextIr.textIrVersion")
+    := "envelope " design (" offers " offers)? (" debugNames " debugNames)? ;
+
+record BatchItem(id: string, design: Design, offers: [ArenaOffer] = [])
+    := "item " id " " design (" offers " offers)? ;
+
+union Atom {
+  input(field: int) := "in" field ;
+  fact(read: nat, field: int) := "r" read "." field ;
+  keyOf(read: nat) := "r" read ".key" ;
+  slot(depth: nat, field: int) := "s" depth "." field:slotField ;
+  old := "old" ;
+}
+
+union Query {
+  scan(kind: int, when: Pred? = none) := "scan k" kind (" where " when)? ;
+  limit(inner: Query, order: [OrderSpec], n: Val) ;
+  filter(inner: Query, when: Pred) ;
+  asWritten(inner: Query, upTo: nat) ;
+}
+
+union ReadSource {
+  top(read: nat) := "r" read ;
+  query(q: Query) := "(" q ")" ;
+}
+
+union OrderStatisticOp {
+  nth(index: Val) ;
+}
+
+union AggregateOp {
+  count ;
+  sum(field: int) ;
+  max(field: int) ;
+  min(field: int) ;
+  sumJoined(joins: [Join], body: Val) ;
+}
+
+union Val {
+  const(n: int) := n ;
+  atom(a: Atom) := a ;
+  holds(a: Atom) := "held " a ;
+  bin(op: BinOp, l: Val, r: Val) := "(" l " " op " " r ")" ;
+  ite(cond: Pred, t: Val, f: Val) := "ite(" cond ", " t ", " f ")" ;
+  apply(
+      fn: nat @rust(name = "fn_id"),
+      args: [Val] )
+      := "fn" fn args ;
+  inList(v: Val, list: ListSpec) := "member(" v ", " list ")" ;
+  opaqueRead(
+      fn: nat @rust(name = "fn_id"),
+      reads: [nat],
+      inputs: [int],
+      list: ListSpec? = none ) ;
+  opaqueFold(
+      fn: nat @rust(name = "fn_id"),
+      sources: [ReadSource],
+      args: [Val],
+      fields: [int]? = none ) ;
+  orderStatistic(source: ReadSource, op: OrderStatisticOp, field: int? = none) ;
+  aggregate(source: ReadSource, op: AggregateOp, field: int? = none) ;
+  among(source: ReadSource, v: Val) ;
+  listFold(
+      list: ListSpec,
+      joins: [Join],
+      body: Val,
+      summary: nat? = none,
+      extra: [Val] = [] ) ;
+  carries(read: nat, field: int?, list: ListSpec, scope: [(nat, int)] = []) ;
+}
+
+union Pred {
+  cmp(l: Val, op: CmpOp, r: Val) := l " " op " " r ;
+  holds(a: Atom) := "?" a ;
+  inList(v: Val, list: ListSpec) ;
+  inTuple(pairs: [(Val, int)], list: ListSpec) ;
+  not(p: Pred) := "not(" p ")" ;
+  and(ps: [Pred]) := "all " ps ;
+  or(ps: [Pred]) := "any " ps ;
+  found(source: ReadSource) := "found " source ;
+  countAtLeast(source: ReadSource, n: Val) := "count " source " >= " n ;
+  follow(kind: int, key: Val, when: Pred) := "follow k" kind "[" key "] " when ;
+  diffs(read: nat, kind: int, key: Val, terms: [DiffTerm], rels: [DiffRel]) ;
+  unmarked(read: nat) ;
+  every(items: Items, joins: [Join], body: Pred) ;
+}
+
+union Items {
+  list(l: ListSpec) ;
+  source(s: ReadSource) ;
+  opaque(v: Val) ;
+}
+
+union DiffTerm {
+  field(f: int) ;
+  val(v: Val) ;
+}
+
+union UniqueFilter {
+  all ;
+  whereHeld ;
+  wherePred(when: Pred) ;
+}
+
+union InsertConflict {
+  abort @rust(variant = "Refuse") ;
+  same ;
+  nothing(uniqueFields: [int], byFn: nat?, filter: UniqueFilter) ;
+}
+
+union UpdateMode {
+  fixed(op: SetOp, val: Val) := op " " val ;
+  live(val: Val) := ":= " val ;
+  valueCas(guardField: int, guardVal: int, op: SetOp, val: Val)
+      := "cas ." guardField " == " guardVal " " op " " val ;
+}
+
+union WhereAction {
+  delete := "delete" ;
+  set(field: int, op: SetOp, val: Val) := "set ." field " " op " " val ;
+}
+
+union Write {
+  insert(kind: int, key: Val, fields: [(int, Val)], onConflict: InsertConflict)
+      := "insert k" kind "[" key "] " fields " " onConflict ;
+  set(kind: int, key: Val, field: int, mode: UpdateMode, ifAbsent: [(int, Val)]? = none)
+      := "set k" kind "[" key "]." field " " mode (" else " ifAbsent)? ;
+  delete(kind: int, key: Val, ifPresent: bool)
+      := "delete k" kind "[" key "]" (ifPresent: " if present")? ;
+  unset(kind: int, key: Val, field: int) := "unset k" kind "[" key "]." field ;
+  fill(kind: int, key: Val, field: int, val: Val) := "fill k" kind "[" key "]." field " = " val ;
+  whereOp(query: Query, action: WhereAction) := "where " query " " action ;
+  when(cond: Pred, body: [Write]) := "when " cond " " body ;
+  each(items: Items, joins: [Join], cond: Pred?, body: [Write]) ;
+  message(arena: int, kind: int, payload: [(int, Val)]) := "send a" arena " k" kind " " payload ;
+  setOneOf(kind: int, among: Pred, field: int, change: Val, pickInto: PickInto? = none) ;
+}
+
+union GranularitySpec @rust(type = "ir::GroupingSpec") {
+  byKey ;
+  wholeKind ;
+  byFields(fields: [int], byFn: nat? = none) ;
+  byJoin(field: int, target: int, targetField: int) ;
+}
+
+union LockGranule @rust(type = "ir::ClaimOwner") {
+  values(vals: [Val]) := vals ;
+  perItem(list: ListSpec, parts: [int]) ;
+  groupOf(kind: int, key: Val, grouping: nat, set: [(int, Val)] = []) ;
+  selected(write: nat) ;
+  groupOfWhere(write: nat, grouping: nat) ;
+  perRow(read: nat, vals: [Val]) ;
+  groupOfTarget(kind: int, write: nat, grouping: nat, set: [(int, Val)] = []) ;
+}
+
+union OptimisticCheck @lean(type = "RawOpt") {
+  versionCas(read: nat, field: int)
+        @lean(pat = "(.versionCas f_read f_field, _)", build = "pure (.versionCas f_read f_field, [])")
+        @rust(variant = "RowCas")
+      := "version r" read " ." field ;
+  granuleValidation(
+      arena: int,
+      kind: int,
+      granularity: nat,
+      granule: LockGranule,
+      shared: bool = false,
+      fields: [int]? = none )
+        @lean(pat = "(.granuleValidation f_arena f_kind f_granularity f_granule f_shared f_fields, _)", build = "pure (.granuleValidation f_arena f_kind f_granularity f_granule f_shared f_fields, [])")
+        @rust(pat = "ir::OptimisticCheck::LeaseCheck(ir::Claim { arena: f_arena, kind: f_kind, grouping: f_granularity, owner: f_granule, shared: f_shared, fields: f_fields, .. })") ;
+  readSetValidation(scans: [ScanEntry] = [])
+        @lean(pat = "(.readSetValidation _, f_scans)", build = "pure (.readSetValidation [], f_scans)")
+        @rust(variant = "ReadsSnapshot") ;
+}
+
+union ReadKind {
+  byKey(key: Val) := "key " key ;
+  select(q: Query) := q ;
+}
+
+union Policy {
+  reject @rust(variant = "Refuse") ;
+  wait(bound: int? = none) ;
+  proceed ;
+}
+
+union ValidationTarget @rust(type = "ir::RetestTarget") {
+  precondition(idx: nat) @rust(variant = "Premise") ;
+  case(idx: nat) @rust(variant = "Kase") ;
+  value(v: Val) ;
+  write(
+      case: nat? @rust(name = "kase"),
+      writePath: [nat] ) ;
+  outbox(
+      case: nat? @rust(name = "kase"),
+      writePath: [nat] ) ;
+}
+
+union OptimisticConstraint @rust(type = "ir::OptimisticClause") {
+  readValidation(code: int) @rust(variant = "Notes") ;
+  preconditionValidation(perm: int, target: ValidationTarget, code: int) @rust(variant = "PredicateCas") ;
+  parentVersionCas(childKind: int, parentKeyField: int, parentKind: int, versionField: int, code: int) ;
+}
+
+union StructuralConstraint @rust(type = "ir::StructuralClause") {
+  unique(kind: int, fields: [int], code: int, byFn: nat?, filter: UniqueFilter) ;
+  referenceIntegrity(kind: int, field: int, target: int, code: int) @rust(variant = "ForeignKey") ;
+  referenceOnWrite(kind: int, field: int, target: int, code: int) @rust(variant = "Pointer") ;
+  raises(kind: int, field: int, code: int) ;
+  rises(kind: int, field: int, code: int) ;
+  steps(kind: int, fields: [int], bounds: [[StepBound]], code: int) ;
+  count(
+      kind: int,
+      groupField: int,
+      cond: [(int, CmpOp, int)],
+      valueValidation: int @rust(name = "val_note"),
+      boundValidation: int @rust(name = "bound_note"),
+      code: int ) ;
+}
+
+union Constraint @rust(type = "ir::Clause") {
+  optimistic(mech: OptimisticConstraint) ;
+  structural(mech: StructuralConstraint) ;
+}
+
+union TargetKind @rust(type = "ir::KeepKind") {
+  mayBeGone ;
+  keeperRule(code: int) ;
+  validation(code: int) @rust(variant = "Recheck") ;
+}
+
+union FoldOther {
+  field(kind: int, field: int) ;
+  const(n: int) ;
+}
+
+union PredicateTrust {
+  smtChecked(solver: string, digest: string) ;
+  storeAssumed(mechanism: string) ;
+}
+
+union DependentOp @lean(type = "(Deed.IR.OrderStatisticOp ⊕ Deed.IR.AggregateOp)") @rust(type = "ir::PickOp") {
+  orderStatistic(OrderStatisticOp)
+        @lean(pat = ".inl f_inner", build = "pure (.inl f_inner)")
+        @rust(variant = "Order") ;
+  aggregate(AggregateOp)
+        @lean(pat = ".inr f_inner", build = "pure (.inr f_inner)") ;
+}
+
+union Dependent @rust(type = "ir::Staged") {
+  source(input: int, source: Val)
+        @lean(pat = "{ input := f_input, source := some f_source, .. }", build = "pure { input := f_input, read := 0, field := 0, op := none, source := some f_source }")
+        @rust(pat = "ir::Staged { input: f_input, source: Some(f_source), .. }") ;
+  field(input: int, read: nat, field: int, op: DependentOp? = none)
+        @lean(pat = "{ input := f_input, read := f_read, field := f_field, op := f_op, source := none }", build = "pure { input := f_input, read := f_read, field := f_field, op := f_op, source := none }")
+        @rust(pat = "ir::Staged { input: f_input, read: f_read, field: f_field, pick: f_op, source: None }") ;
+}
+
+union IdSource {
+  generated ;
+  callerSupplied ;
+  derived ;
+  counter(kind: int, field: int) ;
+}

@@ -1,0 +1,26 @@
+error[E0277]: missing required field `paid` on `Booking`
+  --> tests/ui/missing_required_field.rs:30:29
+   |
+30 |     let _ = Booking::insert(b);
+   |             --------------- ^ set the missing field on `Booking::new()` before finishing the record
+   |             |
+   |             required by a bound introduced by this call
+   |
+   = note: every non-`Option` field on `Booking` must be set; optional (`Option<T>`) fields may be omitted
+help: the trait `FieldProvided<Booking, paid, false>` is not implemented for `()`
+      but trait `FieldProvided<Booking, paid, true>` is implemented for it
+  --> src/schema.rs
+   |
+   | impl<Kind, Field> FieldProvided<Kind, Field, true> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required for `BookingBuilder<true, true, true, true>` to implement `IntoRecord<Booking>`
+  --> tests/ui/missing_required_field.rs:17:1
+   |
+17 | #[kind(in = Venue, stored_as = "bookings", ids = fresh)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `Booking::insert`
+  --> tests/ui/missing_required_field.rs:17:1
+   |
+17 | #[kind(in = Venue, stored_as = "bookings", ids = fresh)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Booking::insert`
+   = note: this error originates in the attribute macro `kind` (in Nightly builds, run with -Z macro-backtrace for more info)

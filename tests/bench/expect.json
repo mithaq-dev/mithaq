@@ -1,0 +1,610 @@
+{
+  "controls": {
+    "add_course: without its locks": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "ReadsAtOneInstant",
+        "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "FreshIdsUnheld",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "amalgamate: without its locks": {
+      "ok": false,
+      "refusals": [
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "amalgamate: without its locks and its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readsFact"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "amalgamate: without its shared lock": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "ReadsAtOneInstant",
+        "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "amalgamate: without its shared lock and its validation": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "ReadsAtOneInstant",
+        "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "amalgamate: without its validation": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "ReadsAtOneInstant",
+        "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "cancel_course: without its locks": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readsFact"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "delivery: without its locks": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "notByKey"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "delivery: without its locks and its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readsFact"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "delivery: without its shared lock": {
+      "ok": false,
+      "refusals": [
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "delivery: without its shared lock and its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readNotLocked"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "delivery: without its validated scans": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readNotLocked"
+        ]
+      ]
+    },
+    "delivery: without its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readNotLocked"
+        ]
+      ]
+    },
+    "deposit_checking: without its locks": {
+      "ok": false,
+      "refusals": [
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "deregister: without its locks": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readsFact"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "enroll: without its commit-time checks": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "ReadsAtOneInstant",
+        "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "FreshIdsUnheld",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "enroll: without its locks": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "notByKey"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "enroll: without its locks and its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readsFact"
+        ],
+        [
+          "Isolation",
+          "recordsLeave"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "enroll: without its shared lock": {
+      "ok": false,
+      "refusals": [
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "enroll: without its shared lock and its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readNotLocked"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "enroll: without its validation": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "ReadsAtOneInstant",
+        "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "FreshIdsUnheld",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "new_order: without its locks": {
+      "ok": false,
+      "refusals": [
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "new_order: without its locks and its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "inlineKind"
+        ],
+        [
+          "Isolation",
+          "readsFact"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "new_order: without its shared lock": {
+      "ok": false,
+      "refusals": [
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "new_order: without its shared lock and its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "new_order: without its validation": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "ReadsAtOneInstant",
+        "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "GroupOfValuedAtLanding",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "order_status: without its locks": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "ReadsAtOneInstant",
+        "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "GroupOfValuedAtLanding",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "payment: without its locks": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "notByKey"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "payment: without its locks and its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readsFact"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "payment: without its shared lock": {
+      "ok": false,
+      "refusals": [
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "payment: without its shared lock and its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readNotLocked"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "payment: without its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readNotLocked"
+        ]
+      ]
+    },
+    "register: without its locks": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "ReadsAtOneInstant",
+        "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "FreshIdsUnheld",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "transact_savings: without its locks": {
+      "ok": false,
+      "refusals": [
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "write_check: without its locks": {
+      "ok": false,
+      "refusals": [
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "write_check: without its locks and its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readsFact"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "write_check: without its shared lock": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "ReadsAtOneInstant",
+        "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "write_check: without its shared lock and its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readNotLocked"
+        ]
+      ]
+    },
+    "write_check: without its validation": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "ReadsAtOneInstant",
+        "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    }
+  },
+  "whole": {
+    "whole_courseware": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "ReadsAtOneInstant",
+        "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "FreshIdsUnheld",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "whole_smallbank": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "ReadsAtOneInstant",
+        "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "whole_tpcc": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "ReadsAtOneInstant",
+        "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "GroupOfValuedAtLanding",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    }
+  }
+}

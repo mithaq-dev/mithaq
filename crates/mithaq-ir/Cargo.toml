@@ -1,0 +1,13 @@
+[package]
+name = "mithaq-ir"
+description = "The data model of a Mithaq design and its `mithaq-ir 1.0` text printer"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,294 @@
+## nullable_lock/add_part path 0
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part', coalesce(('in:part')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part', coalesce(('in:part')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part', coalesce(('in:part')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## nullable_lock/add_part path 1
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce(('in:parent?')::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part', coalesce(('in:part')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+pass PERFORM 1 FROM parents WHERE "id" = 'in:parent?' FOR NO KEY UPDATE;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce(('in:parent?')::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part', coalesce(('in:part')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body PERFORM 1 FROM parents WHERE "id" = 'in:parent?' FOR NO KEY UPDATE;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce(('in:parent?')::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part', coalesce(('in:part')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## nullable_lock/delete_part path 0
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N'))));
+pass PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N'))));
+body PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## nullable_lock/delete_part path 1
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+pass PERFORM 1 FROM parents WHERE "id" = 1 FOR NO KEY UPDATE;
+pass PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body PERFORM 1 FROM parents WHERE "id" = 1 FOR NO KEY UPDATE;
+body PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## nullable_lock/delete_part path 2
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+pass PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## nullable_lock/cancel_part path 0
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N'))));
+pass PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N'))));
+body PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## nullable_lock/cancel_part path 1
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+pass PERFORM 1 FROM parents WHERE "id" = 1 FOR NO KEY UPDATE;
+pass PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body PERFORM 1 FROM parents WHERE "id" = 1 FOR NO KEY UPDATE;
+body PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## nullable_lock/cancel_part path 2
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+pass PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## nullable_lock/release_part path 0
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N'))));
+pass PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N'))));
+body PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## nullable_lock/release_part path 1
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+pass PERFORM 1 FROM parents WHERE "id" = 1 FOR NO KEY UPDATE;
+pass PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body PERFORM 1 FROM parents WHERE "id" = 1 FOR NO KEY UPDATE;
+body PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## nullable_lock/release_part path 2
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+pass PERFORM 1 FROM parents WHERE "id" = 1 FOR NO KEY UPDATE;
+pass PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body PERFORM 1 FROM parents WHERE "id" = 1 FOR NO KEY UPDATE;
+body PERFORM 1 FROM parts WHERE "id" = 'in:part'::uuid FOR UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Parent#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Part#row', coalesce(('in:part')::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## nullable_lock/set_cap path 0
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Parent#row', coalesce(('in:parent')::text, '\N'))));
+pass PERFORM 1 FROM parents WHERE "id" = 'in:parent' FOR NO KEY UPDATE;
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Parent#row', coalesce(('in:parent')::text, '\N'))));
+body PERFORM 1 FROM parents WHERE "id" = 'in:parent' FOR NO KEY UPDATE;
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Parent#row', coalesce(('in:parent')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## booking_refund/open_wallet path 1
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Wallet#row', coalesce(('in:user')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Wallet', coalesce(('in:user')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Wallet#row', coalesce(('in:user')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Wallet', coalesce(('in:user')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Wallet#row', coalesce(('in:user')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Wallet', coalesce(('in:user')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## booking_refund/book_room path 0
+ERROR add value
+## booking_refund/book_room path 3
+ERROR add value
+## booking_refund/cancel_booking path 0
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+pass PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+pass PERFORM 1 FROM wallets WHERE "user_id" = 1 FOR NO KEY UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+body PERFORM 1 FROM wallets WHERE "user_id" = 1 FOR NO KEY UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## booking_refund/cancel_booking path 1
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+pass PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+pass PERFORM 1 FROM coupons WHERE "id" = 1 FOR NO KEY UPDATE;
+pass PERFORM 1 FROM wallets WHERE "user_id" = 1 FOR NO KEY UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+body PERFORM 1 FROM coupons WHERE "id" = 1 FOR NO KEY UPDATE;
+body PERFORM 1 FROM wallets WHERE "user_id" = 1 FOR NO KEY UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## booking_refund/cancel_booking path 2
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+pass PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+pass PERFORM 1 FROM wallets WHERE "user_id" = 1 FOR NO KEY UPDATE;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+body PERFORM 1 FROM wallets WHERE "user_id" = 1 FOR NO KEY UPDATE;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## booking_refund/cancel_booking path 3
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+pass PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## booking_refund/cancel_booking path 4
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+pass PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+pass PERFORM 1 FROM coupons WHERE "id" = 1 FOR NO KEY UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+body PERFORM 1 FROM coupons WHERE "id" = 1 FOR NO KEY UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## booking_refund/cancel_booking path 5
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+pass PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## booking_refund/refund_booking path 0
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+pass PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+pass PERFORM 1 FROM wallets WHERE ("user_id" = 1) OR ("user_id" = 1) ORDER BY "user_id" FOR UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+body PERFORM 1 FROM wallets WHERE ("user_id" = 1) OR ("user_id" = 1) ORDER BY "user_id" FOR UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## booking_refund/refund_booking path 1
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+pass PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+pass PERFORM 1 FROM coupons WHERE ("id" = 1) OR ("id" = 1) ORDER BY "id" FOR UPDATE;
+pass PERFORM 1 FROM wallets WHERE ("user_id" = 1) OR ("user_id" = 1) ORDER BY "user_id" FOR UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+body PERFORM 1 FROM coupons WHERE ("id" = 1) OR ("id" = 1) ORDER BY "id" FOR UPDATE;
+body PERFORM 1 FROM wallets WHERE ("user_id" = 1) OR ("user_id" = 1) ORDER BY "user_id" FOR UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## booking_refund/refund_booking path 2
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+pass PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+pass PERFORM 1 FROM coupons WHERE ("id" = 1) OR ("id" = 1) ORDER BY "id" FOR UPDATE;
+pass PERFORM 1 FROM wallets WHERE ("user_id" = 1) OR ("user_id" = 1) ORDER BY "user_id" FOR UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+body PERFORM 1 FROM coupons WHERE ("id" = 1) OR ("id" = 1) ORDER BY "id" FOR UPDATE;
+body PERFORM 1 FROM wallets WHERE ("user_id" = 1) OR ("user_id" = 1) ORDER BY "user_id" FOR UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## booking_refund/refund_booking path 3
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+pass PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+pass PERFORM 1 FROM wallets WHERE "user_id" = 1 FOR UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+body PERFORM 1 FROM wallets WHERE "user_id" = 1 FOR UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## booking_refund/refund_booking path 4
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+pass PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+pass PERFORM 1 FROM coupons WHERE ("id" = 1) OR ("id" = 1) ORDER BY "id" FOR UPDATE;
+pass PERFORM 1 FROM wallets WHERE "user_id" = 1 FOR UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+body PERFORM 1 FROM coupons WHERE ("id" = 1) OR ("id" = 1) ORDER BY "id" FOR UPDATE;
+body PERFORM 1 FROM wallets WHERE "user_id" = 1 FOR UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## booking_refund/refund_booking path 5
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+pass PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+pass PERFORM 1 FROM coupons WHERE ("id" = 1) OR ("id" = 1) ORDER BY "id" FOR UPDATE;
+pass PERFORM 1 FROM wallets WHERE "user_id" = 1 FOR UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body PERFORM 1 FROM bookings WHERE "id" = 'in:booking'::uuid FOR UPDATE;
+body PERFORM 1 FROM coupons WHERE ("id" = 1) OR ("id" = 1) ORDER BY "id" FOR UPDATE;
+body PERFORM 1 FROM wallets WHERE "user_id" = 1 FOR UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Booking#row', coalesce(('in:booking')::text, '\N'))), hashtext(concat_ws('|', 'Coupon#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Wallet#row', coalesce((1)::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## booking_refund/set_coupon_cap path 0
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Coupon#row', coalesce(('in:coupon')::text, '\N'))));
+pass PERFORM 1 FROM coupons WHERE "id" = 'in:coupon' FOR NO KEY UPDATE;
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Coupon#row', coalesce(('in:coupon')::text, '\N'))));
+body PERFORM 1 FROM coupons WHERE "id" = 'in:coupon' FOR NO KEY UPDATE;
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Coupon#row', coalesce(('in:coupon')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## one_marked/move_room path 0
+ERROR Room.marked: no value
+## one_marked/pick_room path 1
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext('Room'), hashtext(concat_ws('|', 'Room#row', coalesce(('in:room')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[CASE WHEN r1."id" IS NOT NULL THEN hashtext('Room') END]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext('Room'), hashtext(concat_ws('|', 'Room#row', coalesce(('in:room')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[CASE WHEN r1."id" IS NOT NULL THEN hashtext('Room') END]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext('Room'), hashtext(concat_ws('|', 'Room#row', coalesce(('in:room')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[CASE WHEN r1."id" IS NOT NULL THEN hashtext('Room') END]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## unique_name/take_name path 1
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Member', coalesce(('in:name')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[CASE WHEN r1."id" IS NOT NULL THEN hashtext(concat_ws('|', 'Member', coalesce((r1."name"::text)::text, '\N'))) END, CASE WHEN r1."id" IS NOT NULL THEN hashtext(concat_ws('|', 'Member', coalesce(('in:name')::text, '\N'))) END]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+pass PERFORM 1 FROM members WHERE "id" = 'in:member'::uuid FOR UPDATE;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Member', coalesce(('in:name')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[CASE WHEN r1."id" IS NOT NULL THEN hashtext(concat_ws('|', 'Member', coalesce((r1."name"::text)::text, '\N'))) END, CASE WHEN r1."id" IS NOT NULL THEN hashtext(concat_ws('|', 'Member', coalesce(('in:name')::text, '\N'))) END]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body PERFORM 1 FROM members WHERE "id" = 'in:member'::uuid FOR UPDATE;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Member', coalesce(('in:name')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[CASE WHEN r1."id" IS NOT NULL THEN hashtext(concat_ws('|', 'Member', coalesce((r1."name"::text)::text, '\N'))) END, CASE WHEN r1."id" IS NOT NULL THEN hashtext(concat_ws('|', 'Member', coalesce(('in:name')::text, '\N'))) END]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## whole_lock/raise path 0
+ERROR no SQL for the premise value of Entry.count (whole_lock.rs:60:11) (whole_lock.rs:60:11)
+## whole_lock/move_guest path 0
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext('Guest'), CASE WHEN r1."id" IS NOT NULL THEN hashtext('Guest') END]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock_shared(_k); END LOOP;
+pass PERFORM 1 FROM guests WHERE "id" = 'in:guest'::uuid FOR UPDATE;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext('Guest'), CASE WHEN r1."id" IS NOT NULL THEN hashtext('Guest') END]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock_shared(_k); END LOOP;
+body PERFORM 1 FROM guests WHERE "id" = 'in:guest'::uuid FOR UPDATE;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext('Guest'), CASE WHEN r1."id" IS NOT NULL THEN hashtext('Guest') END]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock_shared(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## count_own_writes/take_lines path 0
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Seat', coalesce(('in:course')::text, '\N'))));
+pass PERFORM 1 FROM courses WHERE "id" = 'in:course'::uuid FOR UPDATE;
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Seat', coalesce(('in:course')::text, '\N'))));
+body PERFORM 1 FROM courses WHERE "id" = 'in:course'::uuid FOR UPDATE;
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Seat', coalesce(('in:course')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## count_own_writes/add_seat path 0
+pass PERFORM pg_advisory_xact_lock_shared(hashtext(concat_ws('|', 'Seat', coalesce(('in:course')::text, '\N'))));
+body PERFORM pg_advisory_xact_lock_shared(hashtext(concat_ws('|', 'Seat', coalesce(('in:course')::text, '\N'))));
+try IF pg_try_advisory_xact_lock_shared(hashtext(concat_ws('|', 'Seat', coalesce(('in:course')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## copied_value/take_venue path 0
+ERROR Order.amount: no value
+## copied_value/set_price path 0
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Venue#row', coalesce(('in:venue')::text, '\N'))));
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Venue#row', coalesce(('in:venue')::text, '\N'))));
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Venue#row', coalesce(('in:venue')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## copied_value/hold_price path 0
+ERROR Order.amount: no value
+## copied_value/hold_by_name path 0
+ERROR Order.amount: no value
+## copied_value/hold_locked path 0
+ERROR Order.amount: no value
+## list_compare_delete/clear_lines path 0
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT hashtext(concat_ws('|', 'Notice#row', coalesce((d."id")::text, '\N'))), false FROM notices d WHERE ROW(d."id")::text = ANY(_dw1)) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT hashtext(concat_ws('|', 'Notice#row', coalesce((d."id")::text, '\N'))), false FROM notices d WHERE ROW(d."id")::text = ANY(_dw1)) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT hashtext(concat_ws('|', 'Notice#row', coalesce((d."id")::text, '\N'))), false FROM notices d WHERE ROW(d."id")::text = ANY(_dw1)) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## list_compare_delete/clear_in_loop path 0
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT hashtext(concat_ws('|', 'Notice#row', coalesce((d."id")::text, '\N'))), false FROM notices d WHERE ROW(d."id")::text = ANY(_dw1)) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT hashtext(concat_ws('|', 'Notice#row', coalesce((d."id")::text, '\N'))), false FROM notices d WHERE ROW(d."id")::text = ANY(_dw1)) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT hashtext(concat_ws('|', 'Notice#row', coalesce((d."id")::text, '\N'))), false FROM notices d WHERE ROW(d."id")::text = ANY(_dw1)) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## list_compare_delete/mark_notice path 0
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Notice#row', coalesce(('in:notice')::text, '\N'))));
+pass PERFORM 1 FROM notices WHERE "id" = 'in:notice'::uuid FOR NO KEY UPDATE;
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Notice#row', coalesce(('in:notice')::text, '\N'))));
+body PERFORM 1 FROM notices WHERE "id" = 'in:notice'::uuid FOR NO KEY UPDATE;
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Notice#row', coalesce(('in:notice')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## name_per_owner/add_label path 1
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Label', coalesce(('in:owner')::text, '\N'))), hashtext(concat_ws('|', 'Label#row', coalesce(('in:label')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Label', coalesce(('in:label')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Label', coalesce(('in:owner')::text, '\N'))), hashtext(concat_ws('|', 'Label#row', coalesce(('in:label')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Label', coalesce(('in:label')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Label', coalesce(('in:owner')::text, '\N'))), hashtext(concat_ws('|', 'Label#row', coalesce(('in:label')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Label', coalesce(('in:label')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## name_per_owner/replace_label path 1
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Label', coalesce(('in:owner')::text, '\N'))), hashtext(concat_ws('|', 'Label#row', coalesce(('in:label')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[CASE WHEN r1."id" IS NOT NULL THEN hashtext(concat_ws('|', 'Label', coalesce((r1."owner"::text)::text, '\N'))) END]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+pass PERFORM 1 FROM labels WHERE "id" = 'in:label'::uuid FOR NO KEY UPDATE;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Label', coalesce(('in:owner')::text, '\N'))), hashtext(concat_ws('|', 'Label#row', coalesce(('in:label')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[CASE WHEN r1."id" IS NOT NULL THEN hashtext(concat_ws('|', 'Label', coalesce((r1."owner"::text)::text, '\N'))) END]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body PERFORM 1 FROM labels WHERE "id" = 'in:label'::uuid FOR NO KEY UPDATE;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Label', coalesce(('in:owner')::text, '\N'))), hashtext(concat_ws('|', 'Label#row', coalesce(('in:label')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[CASE WHEN r1."id" IS NOT NULL THEN hashtext(concat_ws('|', 'Label', coalesce((r1."owner"::text)::text, '\N'))) END]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## name_per_owner/delete_label path 0
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Label', coalesce(('in:owner')::text, '\N'))), hashtext(concat_ws('|', 'Label#row', coalesce(('in:label')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[CASE WHEN r1."id" IS NOT NULL THEN hashtext(concat_ws('|', 'Label', coalesce((r1."owner"::text)::text, '\N'))) END]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+pass PERFORM 1 FROM labels WHERE "id" = 'in:label'::uuid FOR UPDATE;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Label', coalesce(('in:owner')::text, '\N'))), hashtext(concat_ws('|', 'Label#row', coalesce(('in:label')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[CASE WHEN r1."id" IS NOT NULL THEN hashtext(concat_ws('|', 'Label', coalesce((r1."owner"::text)::text, '\N'))) END]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body PERFORM 1 FROM labels WHERE "id" = 'in:label'::uuid FOR UPDATE;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Label', coalesce(('in:owner')::text, '\N'))), hashtext(concat_ws('|', 'Label#row', coalesce(('in:label')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[CASE WHEN r1."id" IS NOT NULL THEN hashtext(concat_ws('|', 'Label', coalesce((r1."owner"::text)::text, '\N'))) END]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## insert_from_selection/open_schedule path 0
+ERROR no SQL for the premise source: the records of Slot at insert_from_selection.rs:76 ranged over (insert_from_selection.rs:77)
+## insert_from_selection/set_count path 0
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Schedule#row', coalesce(('in:schedule')::text, '\N'))));
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Schedule#row', coalesce(('in:schedule')::text, '\N'))));
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Schedule#row', coalesce(('in:schedule')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## insert_from_selection/add_slot path 0
+pass PERFORM pg_advisory_xact_lock_shared(hashtext(concat_ws('|', 'Slot', coalesce(('in:schedule')::text, '\N'))));
+body PERFORM pg_advisory_xact_lock_shared(hashtext(concat_ws('|', 'Slot', coalesce(('in:schedule')::text, '\N'))));
+try IF pg_try_advisory_xact_lock_shared(hashtext(concat_ws('|', 'Slot', coalesce(('in:schedule')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## parent_lock_children/add_note path 1
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Holder', coalesce(('in:holder')::text, '\N'))));
+pass PERFORM 1 FROM holders WHERE "id" = 'in:holder'::uuid FOR UPDATE;
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Holder', coalesce(('in:holder')::text, '\N'))));
+body PERFORM 1 FROM holders WHERE "id" = 'in:holder'::uuid FOR UPDATE;
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Holder', coalesce(('in:holder')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## parent_lock_children/replace_note path 1
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Holder', coalesce(('in:holder')::text, '\N'))));
+pass PERFORM 1 FROM holders WHERE "id" = 'in:holder'::uuid FOR UPDATE;
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Holder', coalesce(('in:holder')::text, '\N'))));
+body PERFORM 1 FROM holders WHERE "id" = 'in:holder'::uuid FOR UPDATE;
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Holder', coalesce(('in:holder')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## parent_lock_children/delete_note path 0
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Holder', coalesce(('in:holder')::text, '\N'))));
+pass PERFORM 1 FROM holders WHERE "id" = 'in:holder'::uuid FOR UPDATE;
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Holder', coalesce(('in:holder')::text, '\N'))));
+body PERFORM 1 FROM holders WHERE "id" = 'in:holder'::uuid FOR UPDATE;
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Holder', coalesce(('in:holder')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;

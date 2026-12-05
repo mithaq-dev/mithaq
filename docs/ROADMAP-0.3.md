@@ -1,0 +1,344 @@
+# Roadmap to 0.3: why 0.2 refuses what it refuses, and how that ends
+
+Mithaq 0.2 is sound, and it is stricter than it needs to be. A correct deed can be refused because
+of how it is spelled, and clearing the refusal can mean learning an idiom. This document says
+exactly why that happens, lists every such limit with a reproduction, and describes the five
+changes that make up 0.3.
+
+The aim of 0.3 in one sentence: **a correct deed passes on the first try, in whatever reasonable
+spelling it was written, at the narrowest lock that is proved and never a narrower one; and
+narrowing it further becomes an optimization, not a blocker.**
+
+New here? Read [ONBOARDING.md](ONBOARDING.md) first; this document assumes its sections 1 and 4.
+
+---
+
+## 1. Where the limits come from
+
+Four architectural facts produce every limit of 0.2. None is a bug in the proof.
+
+### 1.1 The checker is decidable and uses no solver
+
+`mithaq-check` is one total Lean 4 function over explicit rules, each proved sound once. There is
+no SMT solver in it and none in the trusted base.
+
+| That choice gives | And implies |
+|---|---|
+| a verdict in milliseconds, the same every run | a design is accepted only where a **proved rule** applies |
+| no solver timeout, no flaky run, no solver to trust | a correct pattern with no rule is **refused**, unless it is rewritten or coarsened into one that has a rule |
+| refusals that name a rule, a read and a write | the set of accepted patterns grows one proved rule at a time |
+
+*Example.* "A write may copy the key of a record the deed found" is true for every store, since a
+key does not change. No rule says it, so this is refused `M0402` once another deed writes any
+field of `Coupon`:
+
+```rust
+let coupon = world.require(Coupon::key(req.coupon), Refuse::NoCoupon)?;
+world.insert(Order::new().id(req.order).coupon_id(Some(coupon.id)).paid(true));
+```
+
+A solver would find that fact by search. Mithaq will not add a solver
+([section 4](#4-what-will-not-change)); 0.3 instead makes sure a refusal like this never reaches
+the author.
+
+### 1.2 The seam between the planner and the checker
+
+The protection is chosen in Rust and judged in Lean. The planner works from its own model of what
+is safe and proposes the **finest** protection it believes sufficient. The checker judges that
+proposal against its rules. Where the two disagree, the author gets the disagreement:
+
+- **T1** the planner sees that `coupon.id` cannot change and plans no lock on `Coupon`
+  (`locked: false` in the exported design);
+- **T2** the checker finds a write that uses a value read from a record nothing holds, and has no
+  rule to excuse it;
+- **T3** the author reads `error[M0402]` about a deed that is safe.
+
+A second form of the same seam: the planner chooses a lock the store can take and the IR cannot
+name. The store takes it, the design omits it, and the proof does not count it:
+
+```rust
+for ans in req.answers {
+    world.require(AttemptItem::key(req.attempt, ans.pos), Refuse::NoItem)?;   // call value + item value
+    world.insert(AttemptAnswer::new().id(ans.id).attempt(req.attempt).pos(ans.pos));
+}
+```
+
+```text
+unnamed locks (omitted from IR): 1 across 1 deed (see spans.json `unnamed_locks`)
+    "why": "an item of a list (answers[*].pos) outside a perItem lock"
+```
+
+This deed passes, on commit-time re-checks alone. It would not pass if a decision needed the lock.
+
+In both forms the planner had a sound, coarser choice available (hold the coupon's key; lock the
+attempt's group) and did not fall back to it. **0.2 has no fallback: a guess outside the proved
+rules is a hard refusal.**
+
+### 1.3 One meaning, several spellings
+
+Rust lets the same intent be written several ways, and today each way can reach the planner, the
+exporter and the checker in a different shape. Each shape then needs its own handling in all
+three.
+
+| Intent | Spelling A | Spelling B | What differs today |
+|---|---|---|---|
+| delete a selection | `world.delete(sel)` | `sel.for_each(\|r\| world.delete(r))` | A exports `where scan .. delete`, B exports `each(source(r0), .., [delete ..])`; the group's lock is credited to A only |
+| a key | one `#[key]` field | several `#[key]` fields | separate lock forms (`perItem(L, [0])`, `perItem(L, [0, 1])`) and separate key pins (`s0.key == s1.0`, `s0.key == (s1.0 pair s1.1)`), each with its own rule |
+| insert one record per source item, joined | `insert_each_joined` over a `Sel` | the same over a request `Vec` | a join in the IR against a per-item lookup |
+| a total over items | a fold of a selection, `sel.sum(K::f)` | a local `acc += ..` in a `for` loop | a fold in the IR against a write repeated per item |
+
+Every row multiplies work: a rule in the planner, a case in the exporter, a rule and a proof in
+Lean, a test for each. And every row is a place where a newcomer's first spelling can be the one
+without a rule.
+
+### 1.4 Every branch on a read is a new path
+
+The tracer splits a deed into paths eagerly: each `if let Some(r) = world.get(..)` yields two
+complete paths. N independent branches in sequence are 2^N paths, although the writes they guard
+do not interact.
+
+```rust
+if let Some(t) = world.get(Total::key(req.a)) { world.update(t, |t| t.count += 1) } else { world.insert(..) }
+if let Some(t) = world.get(Total::key(req.b)) { world.update(t, |t| t.count += 1) } else { world.insert(..) }
+if let Some(t) = world.get(Total::key(req.c)) { world.update(t, |t| t.count += 1) } else { world.insert(..) }
+if let Some(t) = world.get(Total::key(req.d)) { world.update(t, |t| t.count += 1) } else { world.insert(..) }
+```
+
+`miq show` prints `path 1 of 16` for this deed. The cost is not limited to upserts, and it is in
+this repository: TPC-C's `delivery` ([tests/bench/src/tpcc.rs](../tests/bench/src/tpcc.rs)) visits
+ten districts, each behind one `if let Some(oldest) = ..`. It traces 1,024 paths and its export
+prints the warning, although the ten branches write disjoint records. The export warns above 128
+paths, and its time and memory grow with the count.
+
+---
+
+## 2. The limits of 0.2, one by one
+
+Each row was reproduced on this repository. "Pillar" refers to [section 3](#3-the-03-plan).
+
+| # | Limit | The spelling that meets it | What 0.2 does, and why | Today | Pillar |
+|---|---|---|---|---|---|
+| L1 | a loop of deletes over a locked group | `g.all().for_each(\|r\| world.delete(r))` | `M0301`: the loop is one write per record, and the group's lock is credited only to the one-call write (1.3) | `world.delete(g.all())` | 2 |
+| L2 | a running total stored after a loop | `acc += line.size` in `for line in req.lines`, then `world.insert(Receipt::new()..total(acc))` | **passes, about a different write**: the design holds `each(list, [insert Receipt {total = 0 + s0.size}])`, one insert per item, while the code runs one insert of the sum (1.3) | insert zero, then `r.total += acc`; or fold a selection | 2 |
+| L3 | a total of stored values added as a delta | `acc += sv.target` per item, then `s.total += acc` | `M0404`: a lookup nested in a write, once per record written (1.2) | keep the value per item, fold a selection where needed | 1, 2 |
+| L4 | a key from a call value and an item value | `K::key(req.attempt, ans.pos)` per item | passes on re-checks; the store's lock is unnamed in the IR and uncounted (1.2) | `world.lock(K::group(req.attempt))` and read through it | 1, 2 |
+| L5 | a key read back, copied into a write | `.coupon_id(Some(coupon.id))` | `M0402` beside any writer of the kind: the planner holds nothing, no rule excuses the copy (1.1, 1.2) | copy `req.coupon` | 1 |
+| L6 | sequential branches on reads | N × `if let Some(..) = world.get(..) {..} else {..}`; a loop of N optional steps (TPC-C `delivery`: 1,024 paths) | 2^N paths; a warning above 128 (1.4) | for upserts, `insert_or_skip` then `update`; for other independent branches, none | 3 |
+| L7 | a fine plan with no proved rule, in general | a second hop inside `insert_each_joined`; a lock over a range | a hard refusal (`M0301`, `M0401` to `M0404`); the author coarsens by hand (1.2) | [the five-rung ladder](PORTING-AND-GAP-REPORT.md#while-a-gap-is-open-the-five-rung-ladder) | 1 |
+| L8 | a shared whole-kind lock beside writers | `world.lock_shared(K::all())` with a writer of `K` in the catalog | the design claims the whole kind exclusively for the holder and for each writer | use it for kinds written rarely | 1 |
+| L9 | a new keeper is more work than it should be | a store other than Postgres or SQLite | the keeper model is general (an offer alone decides the plan) and two keepers ship, but the tests that prove an adapter are written against Postgres, and a store that offers little gets refusals where a coarser plan would do | write the adapter and its tests by hand, with `mithaq-sqlite` as the model | 1, 5 |
+| L10 | effects across stores | a payment provider, an object store | `hooks::OutboxEntry` covers it, with a wide typestate surface; the stock deployment names the non-database arenas as in-process stand-ins | `mithaq::hooks` | 5 |
+
+L2 deserves its own warning, because it is the one row where 0.2 is not merely strict. The checker
+is sound about the design it is given; here the exporter gives it a design that is not the code.
+Until 0.3, do not store a loop's running total: see
+[the onboarding guide](ONBOARDING.md#running-totals-in-a-loop-an-open-limit).
+
+Limits that 0.3 does **not** remove, because they need new meaning in the IR or the model rather
+than a better seam, stay listed in
+[the porting guide's known gaps](PORTING-AND-GAP-REPORT.md#known-gaps-02-alpha): a lock over a
+range, a walk of unknown depth, a numeric precondition outside the linear fragment. Pillar 1 makes
+them pass at a coarser lock where one exists; it does not make them fine-grained.
+
+---
+
+## 3. The 0.3 plan
+
+Five pillars. The first two remove the refine-and-retry cycle; the third removes the path
+explosion; the fourth keeps the cycle from returning; the fifth widens the store side.
+
+### Pillar 1: the planner coarsens soundly, by itself
+
+**The change.** The planner gets a fallback ladder, the same one an author climbs by hand today:
+
+```text
+no lock (monotone)  →  validation  →  record / per item  →  group  →  whole kind
+```
+
+When the finest plan cannot be named in the IR, or the checker has no rule for it, the planner
+replaces that one protection with the next rung, re-checks, and repeats. It exports the first plan
+that passes and says what it did.
+
+**Before and after.**
+
+| | 0.2 | 0.3 |
+|---|---|---|
+| L5, `.coupon_id(Some(coupon.id))` | `error[M0402]`, deed refused | passes, holding the coupon's key |
+| L4, `K::key(req.attempt, ans.pos)` per item | passes on re-checks, `unnamed locks: 1` | passes, holding the attempt's group, named in the IR |
+| L7, a second hop in a join | refused | passes at the group, or the whole kind, of the second kind |
+
+Instead of an error, the author reads a **performance note** (the wording is illustrative):
+
+```text
+ok       answer_attempt
+note: `answer_attempt` holds the group AttemptItem(attempt), coarser than it asked for
+  --> src/lib.rs:512
+   = why:    the key (req.attempt, ans.pos) mixes a call value and an item value; no per-item lock names it
+   = cost:   every writer of this attempt's items waits for this deed
+   = narrow: nothing to do in 0.2 shapes; a finer rule is tracked as an optimization
+```
+
+A design with notes passes. A team that wants no silent cost adds a CI gate on notes, as
+`--deny-anomalies` gates stale reads today.
+
+**Why this is sound.** Three invariants, each checkable:
+
+1. **Coarsening only strengthens.** A rung replaces a granule by one that contains it, or a mode
+   by one that excludes more. The ladder never removes a lock, never downgrades a mode and never
+   introduces a `world.snapshot`. Accepting a stale read stays the author's decision, always.
+2. **Lean judges the plan that ships.** The planner's fallback is a search for a plan, not a
+   proof. The plan that is exported, checked and executed is one plan, and it passed
+   `mithaq-check`. A bug in the ladder can cost performance or produce a refusal; it cannot
+   produce an unsound pass.
+3. **The top rung always has a rule.** An exclusive whole-kind lock held by the reader, with every
+   writer of the kind marking the whole kind first, is a proved pattern today. So for any deed
+   whose only problem is granularity, the ladder ends in a pass. Lock order stays top down, so
+   coarsening introduces no wait cycle (`M0305`).
+
+**What still refuses.** A real race the deed's own logic creates, a write that can break a
+declared bound (`M0200`), an unguarded nullable (`M0101`), and anything the IR cannot express at
+any granularity. Those are the refusals worth reading.
+
+**What it changes for the project.** Today a missing Lean rule blocks a user. After Pillar 1 it
+costs a user some concurrency on one deed, visibly. New Lean rules become **optional
+optimizations**, chosen by measured contention. This is how database query planners have always
+worked: correct first with the plan available, faster as better plans are added.
+
+### Pillar 2: early canonical lowering
+
+**The change.** One pass in Rust, after tracing and **before** lock planning and export, rewrites
+equivalent spellings into one small canonical core. The planner, the exporter and the checker then
+see one shape per meaning.
+
+| Surface spelling | Canonical form | Removes |
+|---|---|---|
+| `sel.for_each(\|r\| world.delete(r))`; a `for_each` update that sets the same fields on every record | the selection write, `where scan .. delete` / `where scan .. set` | L1 |
+| a single-field key and a composite key | one packed tuple key everywhere: one lock form, one key pin, one rule | the doubled rules of 1.3 |
+| `insert_each_joined` over a `Sel` and over a request `Vec` | one `each` with one join form | the two join shapes |
+| `acc += term` inside `for item in req.items`, with `acc` used after the loop | a `listFold` value bound **outside** the loop's `each`, used by one write | L2, L3 |
+| `if let Some(r) = world.get(k) { update } else { insert }` | the upsert of Pillar 3 | part of L6 |
+
+*Example, L2.* Today's export, then the canonical one (the second line is schematic):
+
+```text
+each(list(lines), [], _, [ insert Receipt[in0] {.total = (0 + s0.size)} abort ])      -- 0.2: one insert per item
+insert Receipt[in0] {.total = listFold(list(lines), s0.size, sum)} abort              -- 0.3: one insert of the fold
+```
+
+The IR already has `listFold`; the lowering is what is missing.
+
+**The rule that keeps it honest.** A lowering is semantics preserving or it is not allowed, and
+the test that says so already exists in kind:
+[api_equivalence.rs](../crates/mithaq-cli/tests/api_equivalence.rs) exports twin catalogs that
+differ in one spelling and requires the same verdict, deed by deed and control by control. Each
+lowering adds its pair. 0.3 is done on this pillar when no pair is marked as a known limit.
+
+Because lowering runs in the untrusted Rust kit, it joins the exporter under the same caveat: it
+is tested, not proved. Its tests therefore compare behaviour as well as verdicts, running both
+spellings in memory and on Postgres on the same inputs.
+
+### Pillar 3: branching that scales, and a flat upsert
+
+**The change, in two parts.**
+
+- **Merge instead of split.** A branch whose two arms write disjoint records, and whose condition
+  nothing later depends on, becomes a *conditional write* inside one path (the IR's `when`-guarded
+  writes and `cases`), not two paths. Independent branches then add, not multiply: N sequential
+  upserts trace N conditional writes in one path.
+- **A flat upsert.** "Insert this record, or apply this update to the one there" becomes a single
+  authoring call that lowers to `insert_or_skip` followed by `update`, the form that already
+  passes in one path today. The exact name is to be settled; the behaviour is that pair.
+
+*Example.* The four-upsert deed of 1.4 traces 16 paths in 0.2. With either part of this pillar it
+traces 1.
+
+Path merging is confined to the tracer and the exporter. The checker already judges guarded writes
+and cases, so the aim is for this pillar to need no new rule.
+
+### Pillar 4: one rule for where a change belongs
+
+Without a rule, every limit invites a new special case in the trusted base. From 0.3, a
+contributor answers these questions in order and stops at the first yes:
+
+| # | Question | Then the change belongs in | It needs |
+|---|---|---|---|
+| 1 | Does a spelling mean exactly what an accepted spelling means? | **Rust lowering** (Pillar 2). No Lean change | a twin pair in `api_equivalence`, verdicts and behaviour equal |
+| 2 | Is the plan sound, and only finer than any proved rule? | **Rust auto-coarsening** (Pillar 1). It ships a pass now | a note, and a test that the coarser plan is the one exported |
+| 3 | Does the store enforce it natively? | **the adapter**: an offer entry and one named assumption | a forced-order test with two connections showing the mechanism fires |
+| 4 | Is the coarse plan measurably costly on a real workload? | **a new Lean rule**, as an optimization | the rule stated on the canonical core, its soundness proof, a positive trial, a one-change negative, and the measurement that justified it |
+| 5 | Is it a new meaning (a range granule, a new kind of fold)? | **the grammar and the kernel model** | a design note first; then all of the above |
+
+Two consequences are deliberate. A Lean rule is never written for a *surface spelling*, only for a
+canonical shape, so the rule count follows meanings and not syntax. And question 4 comes after
+questions 1 to 3, so the trusted base grows only when something cheaper could not do the job.
+
+### Pillar 5: more stores, and a keeper ecosystem
+
+The keeper model is already general. No store's name appears in the planner, the exporter or the
+checker; a keeper's `Offer` alone decides what its arena is planned with; `#[store(keeper = ..)]`
+takes any keeper's name; and two database keepers with different offers ship: `mithaq-pg` for
+concurrent workloads and `mithaq-sqlite` for embedded, single-writer ones
+([the onboarding guide](ONBOARDING.md#the-keepers-that-ship) compares them). What remains for 0.3
+is what makes the next keeper cheap to write and safe to trust:
+
+- **A conformance kit any adapter can run.** The tests that show an adapter keeps the store
+  contract ([forced-order races](../tests/races/src/lib.rs),
+  [the lock contract](../crates/mithaq-pg/tests/lock_contract.rs),
+  [store and IR parity](../crates/mithaq-pg/tests/lockplan_shadow.rs),
+  [the lock grid](../crates/mithaq-cli/tests/lock_grid.rs)) are written against Postgres. 0.3
+  restates them against the adapter's own interface, so a new keeper runs the same suite and a
+  failure names the assumption it breaks.
+- **Coarsening meets weak offers.** With Pillar 1, a store that offers less still runs every
+  deed, at the granularity it has. A store with one writer at a time needs nothing finer than its
+  one lock; a store with optimistic transactions and no blocking locks offers validations, and a
+  deed that needs exclusion is refused with the offer named as the cause, not with a rule's name.
+- **More keepers.** Candidates, to show what an offer has to express and not as a commitment:
+  MySQL with InnoDB (row and gap locks: the key and group forms), FoundationDB and TiKV
+  (optimistic transactions with conflict ranges: read-set validation, no blocking locks). For
+  SQLite, the mechanisms it does not offer yet (parent versions, owed work across stores) are
+  optional additions, each entering through its offer.
+- **Several arenas, plainly.** Deployments of more than one arena (a database, an object store, a
+  payment provider) get first-class declarations in place of the stock stand-ins, and the saga
+  hooks get an authoring surface as small as the rest of 0.2's.
+
+[The onboarding guide](ONBOARDING.md#proposing-a-new-adapter) has the steps for proposing a keeper
+today.
+
+### Order of work, and what "done" means
+
+| Order | Pillar | 0.3 is done on it when |
+|---|---|---|
+| 1 | Pillar 2, lowering of L1 and L2 | no twin pair in `api_equivalence` is marked a known limit; a stored running total exports as one write of a fold |
+| 2 | Pillar 1, auto-coarsening | no refusal remains whose only fix is "take a coarser lock"; `unnamed locks` is zero on every suite; every coarsening prints a note |
+| 3 | Pillar 3, paths | N sequential upserts trace one path; no suite deed exceeds the path warning |
+| 4 | Pillar 4, the rule | it is the review checklist for every change to `lean/Mithaq/` |
+| 5 | Pillar 5, keepers | both shipped keepers pass one conformance kit written against no store; a deployment of two arenas is declared without stand-ins |
+
+L2 comes first because it is the one limit that touches trust in a verdict.
+
+---
+
+## 4. What will not change
+
+These hold in 0.3 and after. A proposal that needs one of them changed is out of scope.
+
+- **No solver in the trusted base.** The checker stays a total, decidable Lean function. An
+  invariant certified by an external solver remains what it is today: an opt-in declaration,
+  reported by name in the assumptions of every pass that uses it, never trusted silently.
+- **No `sorry`, no custom axiom.** Every constant of the proof library rests only on `propext`,
+  `Quot.sound` and `Classical.choice`. The gate audits this on every run, bans `sorry`, `admit`,
+  `axiom` and `native_decide`, and re-checks every module with an independent checker.
+- **One check, proved as it runs.** The executable check is the function the theorems are about.
+  There is no second, hand-written copy of a rule.
+- **The store takes at least the locks the design claims.** No runtime shortcut may hold less than
+  what was proved. More is allowed, and costs only speed. Auto-coarsening changes which plan is
+  proved; it never lets an unproved plan run.
+- **No store is named outside its adapter.** The planner, the exporter and the checker never
+  mention a store; every capability enters through a keeper's `Offer`. A test scans the planner's
+  source for store names and fails on one, so the rule cannot erode by convenience.
+- **Nothing is weakened silently.** A stale read is a `world.snapshot` with a reason, written by
+  the author. A coarser lock is a note. A dropped protection does not exist.
+- **A pass says what it assumed.** Every verdict lists the named assumptions it rests on
+  ([ASSUMPTIONS.md](ASSUMPTIONS.md)), and a new store mechanism enters as a new named assumption
+  with a test, never as an unstated one.
+- **The code that is checked is the code that runs.** No separate model, in 0.3 or later.

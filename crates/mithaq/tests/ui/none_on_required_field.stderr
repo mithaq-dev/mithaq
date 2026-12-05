@@ -1,0 +1,22 @@
+error[E0277]: `NoneValue` cannot be converted into a `Val<i64>`
+  --> tests/ui/none_on_required_field.rs:31:42
+   |
+31 |     world.insert(Order::new().id(req.id).amount(None));
+   |                                          ^^^^^^ expected a `i64` or `Val<i64>` (note: `None` can only be passed to `Option<..>` fields)
+   |
+help: the trait `IntoVal<i64>` is not implemented for `NoneValue`
+      but trait `IntoVal<Option<_>>` is implemented for it
+  --> src/val.rs
+   |
+   | impl<T: Stored<Owned = T> + 'static> IntoVal<Option<T>> for NoneValue {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `Option<_>`, found `i64`
+note: required by a bound in `OrderBuilder::<SET_ID, SET_AMOUNT>::amount`
+  --> tests/ui/none_on_required_field.rs:16:1
+   |
+16 | #[kind(in = Orders, stored_as = "orders")]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `OrderBuilder::<SET_ID, SET_AMOUNT>::amount`
+...
+20 |     pub amount: i64,
+   |         ------ required by a bound in this associated function
+   = note: this error originates in the attribute macro `kind` (in Nightly builds, run with -Z macro-backtrace for more info)

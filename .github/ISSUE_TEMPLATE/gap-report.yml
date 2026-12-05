@@ -1,0 +1,111 @@
+name: Gap Report
+description: Report a soundness bug, blocked pattern, workaround friction, or adapter gap with a scrubbed neutral reproducer
+title: "[gap] "
+labels: ["gap-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing, check [`docs/ONBOARDING.md`](https://github.com/mithaq-dev/mithaq/blob/main/docs/ONBOARDING.md) (§7 "Write this, not that") and
+        [`docs/PORTING-AND-GAP-REPORT.md`](https://github.com/mithaq-dev/mithaq/blob/main/docs/PORTING-AND-GAP-REPORT.md) ("Looks missing, is supported" and "Known gaps").
+
+        **Zero private identifiers:** use only neutral nouns from `docs/neutral-vocabulary.txt` (`Shop`, `Order`, `Coupon`, `Room`, `Booking`, `RunItem`, ...) and verify your draft passes `miq scrub` with a local `.mithaq-private-words` file.
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of issue
+      options:
+        - "Soundness / wrong export (P0 — checker passed a broken design or exported a different write)"
+        - "Blocked (P1 — no acceptable workaround in 0.2)"
+        - "Workaround needed (P2 — works with a coarser lock or idiom; 0.3 auto-coarsening / lowering candidate)"
+        - "Diagnostic / CLI / Docs friction (P3)"
+        - "Store adapter (Postgres / SQLite / custom keeper)"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Mithaq commit or version
+      description: Run `git rev-parse --short HEAD` in your Mithaq checkout (or paste the Cargo.lock rev).
+      placeholder: "0.2.0-alpha.2 (4ffd5d4)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: keeper
+    attributes:
+      label: Keeper
+      options:
+        - postgres (mithaq-pg)
+        - sqlite (mithaq-sqlite)
+        - memory (mithaq-runtime)
+        - custom keeper
+    validations:
+      required: true
+
+  - type: dropdown
+    id: rung
+    attributes:
+      label: Current workaround (five-rung ladder)
+      description: See `docs/PORTING-AND-GAP-REPORT.md` ("While a gap is open: the five-rung ladder").
+      options:
+        - "None — blocked"
+        - "Rung 1: sound coarser lock (e.g. K::all() or wider group)"
+        - "Rung 2: store-enforced predicate / #[deed(isolation = serializable)]"
+        - "Rung 3: explicit world.snapshot (accepted stale read)"
+        - "Rung 4: restructured into a supported 0.2 idiom"
+        - "Rung 5: quarantined outside Mithaq (declared as another actor)"
+        - "Not applicable (soundness bug or DX/doc nit)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What the command needs & why it matters
+      description: One concrete example (and a T1/T2/T3 race timeline if relevant). Keep all nouns neutral.
+      placeholder: |
+        Example: a deed locks one group exclusively (`RunItem::group(req.new_run)`) and deletes records in another group of the same kind (`req.old_run`).
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal neutral reproducer (<= 60 lines of Rust)
+      description: Self-contained `#[kind]` + `#[deed]` snippet using only neutral vocabulary (`docs/neutral-vocabulary.txt`), zero proprietary names.
+      render: rust
+      placeholder: |
+        use mithaq::prelude::*;
+        // 1–3 kinds, 1–2 deeds
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Exact command & output
+      description: Paste `miq check --deed <name>` (including `M0xxx`, `= writer holds:`, `= nested read:`, `unnamed_locks`) or the compiler error.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: tried
+    attributes:
+      label: Workaround applied & what was tried
+      description: Note which fixes from `miq explain M0xxx` or the porting guide you tried, and the cost of the workaround (if any).
+
+  - type: checkboxes
+    id: hygiene
+    attributes:
+      label: Scrub & verification checklist
+      options:
+        - label: Reproducer compiles (or fails with the exact compiler error reported above) and uses only neutral nouns (zero company/product identifiers).
+          required: true
+        - label: Draft passed `miq scrub <gap-dir>` (with `.mithaq-private-words` if porting a private codebase) — no private tokens, URLs, emails, or local absolute paths.
+          required: true
+        - label: Checked `docs/ONBOARDING.md` (§7) and `docs/PORTING-AND-GAP-REPORT.md` ("Looks missing, is supported" and "Known gaps").
+          required: true

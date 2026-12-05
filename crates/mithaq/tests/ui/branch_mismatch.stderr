@@ -1,0 +1,78 @@
+error[E0277]: branches have incompatible types `Val<i64>` and `&str`
+  --> tests/ui/branch_mismatch.rs:32:14
+   |
+32 |     let _x = if req.flag { acct.limit } else { "wrong" };
+   |              --^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |              |
+   |              expected matching types (or a `Val<T>` paired with a plain `T`)
+   |              required by a bound introduced by this call
+   |
+   = help: the trait `Unify<&str>` is not implemented for `Val<i64>`
+help: the following other types implement trait `Unify<Rhs>`
+  --> src/ops.rs
+   |
+   | impl<T: Stored<Owned = T> + 'static> Unify<T> for Val<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<T>` implements `Unify<T>`
+...
+   | impl Unify<&str> for Val<String> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<String>` implements `Unify<&str>`
+...
+   | impl<T: Stored<Owned = T> + 'static> Unify<Val<T>> for Val<Option<T>> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<Option<T>>` implements `Unify<Val<T>>`
+...
+   | impl<T: Stored<Owned = T> + 'static> Unify<Val<Option<T>>> for Val<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<T>` implements `Unify<Val<Option<T>>>`
+note: required by a bound in `mithaq::ops::branch`
+  --> src/ops.rs
+   |
+   | pub fn branch<A: Unify<B>, B>(v: Branch<A, B>) -> A::Output {
+   |                  ^^^^^^^^ required by this bound in `branch`
+
+error[E0277]: branches have incompatible types `Val<i64>` and `&str`
+  --> tests/ui/branch_mismatch.rs:32:14
+   |
+32 |     let _x = if req.flag { acct.limit } else { "wrong" };
+   |              ^^ expected matching types (or a `Val<T>` paired with a plain `T`)
+   |
+   = help: the trait `Unify<&str>` is not implemented for `Val<i64>`
+help: the following other types implement trait `Unify<Rhs>`
+  --> src/ops.rs
+   |
+   | impl<T: Stored<Owned = T> + 'static> Unify<T> for Val<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<T>` implements `Unify<T>`
+...
+   | impl Unify<&str> for Val<String> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<String>` implements `Unify<&str>`
+...
+   | impl<T: Stored<Owned = T> + 'static> Unify<Val<T>> for Val<Option<T>> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<Option<T>>` implements `Unify<Val<T>>`
+...
+   | impl<T: Stored<Owned = T> + 'static> Unify<Val<Option<T>>> for Val<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Val<T>` implements `Unify<Val<Option<T>>>`
+
+error[E0308]: mismatched types
+  --> tests/ui/branch_mismatch.rs:42:9
+   |
+41 |       } else {
+   |  ____________-
+42 | |         acct.limit
+   | |         ^^^^^^^^^^ expected `()`, found `Val<i64>`
+43 | |     };
+   | |_____- arguments to this enum variant are incorrect
+   |
+   = note: expected unit type `()`
+                 found struct `Val<i64>`
+help: the type constructed contains `Val<i64>` due to the type of the argument passed
+  --> tests/ui/branch_mismatch.rs:41:12
+   |
+41 |       } else {
+   |  ____________^
+42 | |         acct.limit
+   | |         ---------- this argument influences the type of `B`
+43 | |     };
+   | |_____^
+note: tuple variant defined here
+  --> src/ops.rs
+   |
+   |     B(B),
+   |     ^

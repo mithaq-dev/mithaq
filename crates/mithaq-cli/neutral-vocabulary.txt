@@ -1,0 +1,30 @@
+# The neutral vocabulary: the domain words a feature case, a documentation example or a gap
+# report may use in its identifiers. One word per line; an identifier is split at `_` and at
+# capital letters, and every part must be here or be a word of Rust or of the authoring crate.
+# `miq scrub` enforces it. Add a word by pull request; never add a word that names a
+# real product, company, person or table of a private project.
+
+# people and accounts
+user users guest guests member members owner holder customer customers account accounts wallet wallets
+name display status standing active suspended role admin staff
+# rooms and bookings
+venue desk room rooms seat seats table tables booking bookings slot slots day days hour hours
+schedule calendar capacity open closed close taken free held hold move moved cancel cancelled
+# money
+price paid pay payment payments amount balance debit credit refund refunded charge charges
+total fee tax discount off cents ledger entry entries top up
+# coupons and counters
+coupon coupons code cap used uses use part parts share shares pool take give back spent limit quota
+# orders and stock
+order orders line lines item items article stock quantity cart checkout shipped delivered pending
+# files and messages
+file files upload uploads object objects tomb receipt receipts notice message messages outbox mark
+# courses (the courseware benchmark)
+student students course courses enrollment enrollments enroll register deregister
+# generic
+parent child children release released below above within spend lower raise
+id ids no number count sum max min first last next prev old new now at since until before after
+created updated deleted version state kind note notes label title body data info detail value values
+result answer rejection reason found missing absent present exists none any every other same
+left right low high small large a b c x y z n m k i j t tx db
+alice bob carol dave tariq layla zayd salma

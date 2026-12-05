@@ -1,0 +1,14 @@
+error[E0594]: cannot assign to `any_last`, as it is a captured variable in a `Fn` closure
+  --> tests/ui/bulk_closure_is_fn.rs:33:9
+   |
+31 |       let mut any_last = false;
+   |           ------------ `any_last` declared here, outside the closure
+32 |       listings.any(|_| {
+   |                -   --- in this closure
+   |  ______________|
+   | |
+33 | |         any_last = true;
+   | |         ^^^^^^^^^^^^^^^ cannot assign
+34 | |         true
+35 | |     });
+   | |______- expects `Fn` instead of `FnMut`

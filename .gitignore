@@ -1,0 +1,11 @@
+# build output, and the local Postgres clusters tests and benchmarks start under it
+/target/
+/lean/.lake/
+
+# a porter's local list of private words (see docs/PORTING-AND-GAP-REPORT.md); never commit it
+.mithaq-private-words
+
+# scratch
+/out/
+*.log
+.DS_Store

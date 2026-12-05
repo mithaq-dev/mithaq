@@ -1,0 +1,319 @@
+//! (moved from `mithaq_runtime::pg`) What a request runs with, whatever stores keep its arenas: the
+//! strategies, the shared context, the statistics, the fakes' reads and landings, the checker, and
+//! `execute`, which runs a request on a store (`crate::store::Store`).
+
+use crate::fakes::{Gateway, ObjectStore};
+use crate::Memory;
+use crate::store::Store;
+use mithaq::*; use mithaq::inspect::*;
+use mithaq_planner::*;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Strategy {
+    Planned,
+    Narrow,
+    /// `Narrow`'s locks while reading, and every premise still re-checked at landing: the lock only
+    /// for speed, the re-check the proved guard (what today's kernel can state).
+    NarrowChecked,
+    Locking,
+    Serializable,
+    Unprotected,
+}
+
+pub const STRATEGIES: [Strategy; 6] = [Strategy::Planned, Strategy::Narrow, Strategy::NarrowChecked, Strategy::Locking, Strategy::Serializable, Strategy::Unprotected];
+
+impl Strategy {
+    pub fn parse(s: &str) -> Option<Strategy> {
+        STRATEGIES.iter().copied().find(|x| format!("{x:?}").eq_ignore_ascii_case(s))
+    }
+}
+
+/// What every request shares: the deployment, the checker's index and guarantees, `Narrow`'s
+/// read-lock plans, the two fakes and the simulated clock.
+pub struct Cx {
+    pub dep: Deployment,
+    pub ix: Index,
+    pub guarantees: Vec<(Guarantee, Vec<Vec<Lit>>, u32)>,
+    pub plans: BTreeMap<&'static str, NarrowPlan>,
+    /// The scans each deed's landing re-reads as a set, each with the branch it is re-read on. No
+    /// rule names one today: empty.
+    pub sets: BTreeMap<&'static str, Vec<(SelRef, Option<SetGuard>)>>,
+    /// The selections each deed's landing re-reads as one aggregate (`value_reads`): every simple
+    /// aggregate over a read's rows whose predicate the call alone states, on a deed whose writing
+    /// paths do not all read it.
+    pub value_reads: BTreeMap<&'static str, Vec<(SelRef, mithaq::inspect::AggOp, Option<String>)>>,
+    pub media: Arc<Mutex<ObjectStore>>,
+    pub gateway: Arc<Mutex<Gateway>>,
+    pub clock: Arc<AtomicI64>,
+    pub observer: Option<Arc<dyn crate::observe::Observer>>,
+}
+
+impl Cx {
+    /// The service's observer, named where it starts the runtime.
+    pub fn observed_by(mut self, o: impl crate::observe::Observer) -> Cx {
+        self.observer = Some(Arc::new(o));
+        self
+    }
+
+    pub fn now(&self) -> i64 {
+        self.clock.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Stats {
+    /// Refused at the boundary, outside its type (`mithaq::Request::outside_type`): why.
+    pub outside_type: Option<String>,
+    pub hot: bool,
+    pub trace_checked: bool,
+    pub trace_diff: Option<String>,
+    pub trips: u64,
+    pub retries: u64,
+    pub outcome: String,
+    pub fault: Option<String>,
+    /// The landing statement (the last one sent).
+    pub landing: Option<String>,
+    /// The read rounds' statements (the last attempt's).
+    pub reads: Vec<String>,
+    pub rechecks: Vec<String>,
+    pub covered: Vec<String>,
+    pub owed: usize,
+    pub conflicts: Vec<String>,
+    /// The round trips spent preparing shapes new to the connection (and creating a landing
+    /// function): none on a warm connection. `trips` counts them too.
+    pub prepares: u64,
+    /// The landing as sent: its function's `CREATE` and the call with its values.
+    pub landing_fn: Option<(String, String)>,
+    /// The statements of each read round (the fetches, without `BEGIN`/`COMMIT`).
+    pub round_stmts: Vec<usize>,
+    /// Runs of the deed at request time, and the time spent in Rust (deciding, building
+    /// statements), apart from waiting for Postgres.
+    pub runs: u64,
+    pub rust_us: u64,
+    /// Where the Rust time went, by part (microseconds): `decide` (the deed's runs), `ahead` (the
+    /// runs looking ahead), `fetch` (building and shaping the reads), `merge`, `landing` (the
+    /// planner's landing), `function` (its function and parameters).
+    pub prof: BTreeMap<&'static str, u64>,
+    /// The request ran as plain Rust (`mithaq::concrete`): its read plan's statements in the first
+    /// round, then the rounds its misses needed.
+    pub concrete: bool,
+    /// Its landing's values came from the trace's fill (the model), not the path's program.
+    pub filled: bool,
+    pub fallback: Option<String>,
+    /// A concrete run and the symbolic run of the same request disagreed (a defect of the concrete
+    /// domain): what each decided.
+    pub mismatch: Option<String>,
+    pub verified: bool,
+    /// The landing's values came from the symbolic run of this request (a path the trace's fill
+    /// does not give, and why); its landing compiled, not built for the request.
+    pub symbolic: Option<String>,
+    /// The request's statements as the store can run them again, in order (the scan detector
+    /// replays them on a larger copy).
+    pub replay: Vec<String>,
+}
+
+pub fn tick(st: &mut Stats, part: &'static str, t: std::time::Instant) {
+    *st.prof.entry(part).or_default() += t.elapsed().as_micros() as u64;
+}
+
+tokio::task_local! {
+    static INPUT_VALS: Vec<(Expr, Value)>;
+}
+
+/// The values the request being served gave its inputs, for `sql::landing`'s `subst_sel`; empty
+/// outside a request (a bench, a fake store: no statement to render).
+pub fn input_vals() -> Vec<(Expr, Value)> {
+    INPUT_VALS.try_with(|v| v.clone()).unwrap_or_default()
+}
+
+fn input_substs<R: RawRequest>(req: &R) -> Vec<(Expr, Value)> {
+    req.inputs().into_iter().map(|(n, e)| (Expr::Input(n.to_string()), e.val().unwrap_or(Value::Null))).collect()
+}
+
+pub const MAX_TRIES: u64 = 50;
+
+/// Serve a fake arena's reads into the snapshot.
+pub fn fake_fetch(cx: &Cx, arena: &str, snap: &mut Snapshot, misses: &[Miss]) {
+    let now = cx.now();
+    let mem: Memory = match arena {
+        "Media" => {
+            let mut m = cx.media.lock().unwrap();
+            for x in misses {
+                if let Miss::Rec { key, .. } = x {
+                    if let Some((_, Value::Text(k))) = key.first() {
+                        if m.deleting.contains_key(k) {
+                            m.n.reads_while_deleting += 1;
+                        }
+                    }
+                }
+            }
+            let mem = m.records(now);
+            for x in misses {
+                if let Miss::Sel { sel } = x {
+                    m.n.reads_while_deleting += mem.select(sel).iter().filter(|r| matches!(r.get("key"), Some(Value::Text(k)) if m.deleting.contains_key(k))).count() as u32;
+                }
+            }
+            mem
+        }
+        _ => cx.gateway.lock().unwrap().records(now),
+    };
+    mem.fetch(snap, misses);
+}
+
+/// Does a selection's predicate read records beyond its own (a selection inside it, a keyed or
+/// picked record)? Over a fake keeper, those records are the database's.
+pub fn reads_another_keeper(sel: &SelRef) -> bool {
+    fn nested(e: &Expr) -> bool {
+        match e {
+            Expr::Agg { .. } | Expr::Field { src: Src::Aggregate { .. } | Src::Rec { .. }, .. } => true,
+            Expr::Bin { l, r, .. } => nested(l) || nested(r),
+            Expr::Call { args, .. } => args.iter().any(nested),
+            Expr::If { test, then, els } => test.exprs().into_iter().any(nested) || nested(then) || nested(els),
+            _ => false,
+        }
+    }
+    sel.all_lits().iter().any(|l| matches!(l.atom, Atom::NonEmpty(_) | Atom::Exists { .. }) || l.atom.exprs().into_iter().any(nested))
+}
+
+pub fn miss_kind(m: &Miss) -> &str {
+    match m {
+        Miss::Rec { kind, .. } | Miss::Derived { kind, .. } => kind,
+        Miss::Sel { sel } | Miss::SelDerived { sel } => &sel.kind,
+    }
+}
+
+/// The landing in a fake arena (a deed that decides in `Media`): its writes, one by one.
+pub fn land_fake(cx: &Cx, arena: &str, writes: &[W]) -> Result<(), String> {
+    let now = cx.now();
+    for w in writes {
+        match (arena, &w.write) {
+            ("Media", Write::Delete { kind, key, .. }) if kind == "File" => {
+                let k = match key.first().and_then(|(_, e)| e.val()) {
+                    Some(Value::Text(t)) => t,
+                    _ => return Err("a delete with no key".into()),
+                };
+                cx.media.lock().unwrap().delete(&k, now).map_err(|e| e.to_string())?;
+            }
+            (a, other) => return Err(format!("{} of {} in {a}: no fake landing for it", other.op(), other.kind())),
+        }
+    }
+    Ok(())
+}
+
+/// Run one request of `D` under `strat`. The answer is `None` on a fault.
+pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req, strat: Strategy) -> (Stats, Option<Result<D::Answer, D::Rejection>>) {
+    // the one branch a request pays with no observer named
+    let Some(obs) = &cx.observer else {
+        return run::<D, S>(cx, conn, req, strat).await;
+    };
+    let t = std::time::Instant::now();
+    let (trips, stmts) = (conn.trips(), conn.statements());
+    conn.observe(obs.wants_lock_waits());
+    let (st, a) = run::<D, S>(cx, conn, req, strat).await;
+    conn.observe(false);
+    let locks = conn.take_waits();
+    let took = t.elapsed();
+    use crate::observe::{Decided, Landing, Outcome};
+    let decided = match (&a, &st.outside_type, &st.fault) {
+        (Some(Ok(x)), _, _) => Decided::Case(mithaq::inspect::AnswerValue::case(x)),
+        (Some(Err(r)), _, _) => Decided::Refused(r.code()),
+        (None, Some(_), _) => Decided::OutsideType,
+        (None, None, f) => Decided::Failed(f.as_deref().unwrap_or("no answer")),
+    };
+    let landing = if st.landing_fn.is_none() && st.landing.as_deref().is_none_or(str::is_empty) {
+        Landing::Nothing
+    } else if let Some(why) = st.symbolic.as_deref().or(st.fallback.as_deref()) {
+        Landing::Slow(why)
+    } else if st.hot {
+        Landing::Slow("a hot key: the locking form")
+    } else if !st.concrete {
+        Landing::Slow("the engine")
+    } else if st.filled {
+        Landing::Filled
+    } else {
+        Landing::Compiled
+    };
+    let logged = mithaq::inspect::RawRequest::logged(req);
+    let o = Outcome {
+        deed: D::NAME,
+        decided,
+        locks: &locks,
+        trips: conn.trips() - trips,
+        statements: conn.statements() - stmts,
+        attempts: st.retries + 1,
+        retried: &st.conflicts,
+        landing,
+        took,
+        logged: &logged,
+    };
+    // the observer cannot change the answer: a panic in it is dropped
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| obs.decided(&o)));
+    (st, a)
+}
+
+async fn run<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req, strat: Strategy) -> (Stats, Option<Result<D::Answer, D::Rejection>>) {
+    // a request outside its type is refused at the boundary, by name, before any decision: here,
+    // the one entry of `Planned` and of the engine under every strategy
+    if let Some(why) = mithaq::inspect::RawRequest::outside_type(req) {
+        return (Stats { outcome: "outside its type".into(), outside_type: Some(why), ..Default::default() }, None);
+    }
+    // the request's input values, in scope for its landing builds ('s, under `Planned`)
+    INPUT_VALS.scope(input_substs(req), dispatch::<D, S>(cx, conn, req, strat)).await
+}
+
+async fn dispatch<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req, strat: Strategy) -> (Stats, Option<Result<D::Answer, D::Rejection>>) {
+    if strat == Strategy::Planned {
+        return crate::fast::execute::<D, S>(cx, conn, req).await;
+    }
+    conn.engine::<D>(cx, req, strat).await
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetGuard {
+    pub input: Option<(String, String)>,
+    pub kind: Option<(mithaq::inspect::Expr, String, String)>,
+}
+
+/// (Lean with the store's unconditional backing) The selections each deed's landing re-reads as one
+/// aggregate: `mithaq_planner::export::value_reads::store_backed_value_reads` per trace.
+pub fn value_reads(ix: &Index, dep: &Deployment, traces: &[mithaq::inspect::DeedTrace]) -> BTreeMap<&'static str, Vec<(SelRef, mithaq::inspect::AggOp, Option<String>)>> {
+    let mut out: BTreeMap<&'static str, Vec<(SelRef, mithaq::inspect::AggOp, Option<String>)>> = BTreeMap::new();
+    for t in traces {
+        let v = mithaq_planner::export::value_reads::store_backed_value_reads(ix, dep, t);
+        if !v.is_empty() {
+            out.insert(t.name, v);
+        }
+    }
+    out
+}
+
+
+/// The checker's view, built once: the index from every path of every deed, the guarantees, and
+/// `Narrow`'s read-lock plan per deed.
+pub fn checker(cat: &Catalog, dep: &Deployment) -> (Index, Vec<(Guarantee, Vec<Vec<Lit>>, u32)>, BTreeMap<&'static str, NarrowPlan>) {
+    let every: Vec<DeedTrace> = cat.deeds.iter().map(|d| (d.trace_paths)(20_000)).collect();
+    let ix = Index::build(&every, dep);
+    let mut plans = BTreeMap::new();
+    for t in &every {
+        let mut p = ix.narrow_plan(t);
+        // the traced paths, for the request-time plan compiled from them
+        p.compiled = Some(ix.compiled(t));
+        plans.insert(t.name, p);
+    }
+    let all: Vec<&DeedTrace> = every.iter().collect();
+    let guarantees = cat
+        .constraints
+        .iter()
+        // a tolerated guarantee is not tested at the landing
+        .filter(|g| mithaq_planner::checks::tolerated(g, &all).is_none())
+        .map(|g| {
+            let g2 = Guarantee { name: g.name, on: g.on, refuses: g.refuses, rule: g.rule, at: g.at.clone(), test: g.test };
+            let (depth, alts) = trace_constraint(&g2);
+            (g2, alts, depth)
+        })
+        .collect();
+    (ix, guarantees, plans)
+}

@@ -1,0 +1,23 @@
+[package]
+name = "mithaq-features"
+description = "Feature cases: the smallest deeds that need one feature of the checker each, with their run on Postgres"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+mithaq.workspace = true
+mithaq-pg.workspace = true
+mithaq-cli = { path = "../../crates/mithaq-cli" }
+
+[dev-dependencies]
+tokio.workspace = true
+tokio-postgres.workspace = true
+
+[[bin]]
+name = "mithaq-features-export"
+path = "src/bin/export.rs"

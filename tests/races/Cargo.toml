@@ -1,0 +1,18 @@
+[package]
+name = "mithaq-races"
+description = "Forced-order race tests of the Postgres adapter: two requests driven into the interleaving that breaks check-then-act"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+mithaq-pg = { workspace = true }
+mithaq-runtime = { workspace = true }
+tokio = { workspace = true }
+tokio-postgres = { workspace = true }
+
+[dev-dependencies]
+venue-desk = { path = "../../bench/mithaq-app" }
+venue-ref-sql = { path = "../../bench/ref-sql" }
+mithaq-features = { path = "../features" }

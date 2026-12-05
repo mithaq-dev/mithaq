@@ -1,0 +1,30 @@
+[package]
+name = "mithaq-pg"
+description = "The Postgres adapter of Mithaq: its offer, its SQL, its connections and its errors"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mithaq.workspace = true
+mithaq-planner.workspace = true
+mithaq-runtime.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+deadpool-postgres = "0.14.2"
+serde_json.workspace = true
+bytes = "1"
+futures-util = "0.3"
+postgres-protocol = "0.6.12"
+fallible-iterator = "0.2"
+sha2 = "0.11.1"
+
+[dev-dependencies]
+mithaq-ir.workspace = true
+# tests/lockplan_snapshots.rs: the conformance suites' catalogs, as `miq test` exports them
+mithaq-classics = { path = "../../tests/bench" }
+mithaq-features = { path = "../../tests/features" }
+venue-desk = { path = "../../bench/mithaq-app" }

@@ -1,0 +1,2136 @@
+## smallbank/balance path 0
+## smallbank/deposit_checking path 0
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Checking#row', coalesce((1)::text, '\N'))));
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Checking#row', coalesce((1)::text, '\N'))));
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Checking#row', coalesce((1)::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## smallbank/deposit_checking path 1
+## smallbank/transact_savings path 0
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Savings#row', coalesce((1)::text, '\N'))));
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Savings#row', coalesce((1)::text, '\N'))));
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Savings#row', coalesce((1)::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## smallbank/transact_savings path 1
+## smallbank/amalgamate path 0
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Checking#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Savings#row', coalesce((1)::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Account#row', coalesce(('in:from')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+pass PERFORM 1 FROM sb_checking WHERE "customer_id" = 1 FOR NO KEY UPDATE;
+pass PERFORM 1 FROM sb_savings WHERE "customer_id" = 1 FOR NO KEY UPDATE;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Checking#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Savings#row', coalesce((1)::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Account#row', coalesce(('in:from')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body PERFORM 1 FROM sb_checking WHERE "customer_id" = 1 FOR NO KEY UPDATE;
+body PERFORM 1 FROM sb_savings WHERE "customer_id" = 1 FOR NO KEY UPDATE;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Checking#row', coalesce((1)::text, '\N'))), hashtext(concat_ws('|', 'Savings#row', coalesce((1)::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Account#row', coalesce(('in:from')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## smallbank/write_check path 0
+ERROR add value
+## smallbank/write_check path 1
+ERROR add value
+## courseware/add_course path 0
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:id')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Course', coalesce(('in:id')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:id')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Course', coalesce(('in:id')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body FOR _k IN SELECT DISTINCT hashtext(concat_ws('|', 'clause', 'course_no_seat', g."id"::text)) AS ck FROM cw_course g WHERE true ORDER BY ck LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:id')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Course', coalesce(('in:id')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+try FOR _k IN SELECT DISTINCT hashtext(concat_ws('|', 'clause', 'course_no_seat', g."id"::text)) AS ck FROM cw_course g WHERE true ORDER BY ck LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## courseware/register path 0
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Student#row', coalesce(('in:id')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Student', coalesce(('in:id')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Student#row', coalesce(('in:id')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Student', coalesce(('in:id')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Student#row', coalesce(('in:id')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Student', coalesce(('in:id')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## courseware/enroll path 0
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock_shared(_k); END LOOP;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock_shared(_k); END LOOP;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock_shared(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## courseware/enroll path 1
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock_shared(_k); END LOOP;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock_shared(_k); END LOOP;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock_shared(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## courseware/enroll path 2
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Enrollment', coalesce(('in:course')::text, '\N'), coalesce(('in:student')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Enrollment', coalesce(('Course.id')::text, '\N'))), hashtext(concat_ws('|', 'Enrollment', coalesce(('Student.id')::text, '\N'))), hashtext(concat_ws('|', 'Enrollment', coalesce(('Course.id')::text, '\N'), coalesce(('Student.id')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+pass PERFORM 1 FROM cw_course WHERE "id" = 'in:course'::uuid FOR NO KEY UPDATE;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Enrollment', coalesce(('in:course')::text, '\N'), coalesce(('in:student')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Enrollment', coalesce(('Course.id')::text, '\N'))), hashtext(concat_ws('|', 'Enrollment', coalesce(('Student.id')::text, '\N'))), hashtext(concat_ws('|', 'Enrollment', coalesce(('Course.id')::text, '\N'), coalesce(('Student.id')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body PERFORM 1 FROM cw_course WHERE "id" = 'in:course'::uuid FOR NO KEY UPDATE;
+body FOR _k IN SELECT DISTINCT hashtext(concat_ws('|', 'clause', 'course_no_seat', g."id"::text)) AS ck FROM cw_course g WHERE g."id" = 'in:course'::uuid ORDER BY ck LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Enrollment', coalesce(('in:course')::text, '\N'), coalesce(('in:student')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Enrollment', coalesce(('Course.id')::text, '\N'))), hashtext(concat_ws('|', 'Enrollment', coalesce(('Student.id')::text, '\N'))), hashtext(concat_ws('|', 'Enrollment', coalesce(('Course.id')::text, '\N'), coalesce(('Student.id')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+try FOR _k IN SELECT DISTINCT hashtext(concat_ws('|', 'clause', 'course_no_seat', g."id"::text)) AS ck FROM cw_course g WHERE g."id" = 'in:course'::uuid ORDER BY ck LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## courseware/enroll path 3
+pass FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Enrollment', coalesce(('in:course')::text, '\N'), coalesce(('in:student')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+body FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Enrollment', coalesce(('in:course')::text, '\N'), coalesce(('in:student')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF _s THEN PERFORM pg_advisory_xact_lock_shared(_k); ELSE PERFORM pg_advisory_xact_lock(_k); END IF; END LOOP;
+try FOR _k, _s IN SELECT DISTINCT x, s FROM (SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Enrollment', coalesce(('in:course')::text, '\N'), coalesce(('in:student')::text, '\N')))]), false UNION ALL SELECT unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]), true) z(x, s) ORDER BY x, s LOOP IF (CASE WHEN _s THEN pg_try_advisory_xact_lock_shared(_k) ELSE pg_try_advisory_xact_lock(_k) END) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## courseware/cancel_course path 0
+## courseware/cancel_course path 1
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Enrollment', coalesce(('in:course')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Enrollment', coalesce(('in:course')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body FOR _k IN SELECT DISTINCT hashtext(concat_ws('|', 'clause', 'course_no_seat', g."id"::text)) AS ck FROM cw_course g WHERE g."id" = 'in:course'::uuid ORDER BY ck LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Course#row', coalesce(('in:course')::text, '\N'))), hashtext(concat_ws('|', 'Enrollment', coalesce(('in:course')::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+try FOR _k IN SELECT DISTINCT hashtext(concat_ws('|', 'clause', 'course_no_seat', g."id"::text)) AS ck FROM cw_course g WHERE g."id" = 'in:course'::uuid ORDER BY ck LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## courseware/deregister path 0
+## courseware/deregister path 1
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Enrollment', coalesce(('in:student')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Enrollment', coalesce(('in:student')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'Enrollment', coalesce(('in:student')::text, '\N'))), hashtext(concat_ws('|', 'Student#row', coalesce(('in:student')::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## tpcc/new_order path 0
+ERROR no SQL for the premise answer Placed.o_id (tpcc.rs:255) (tpcc.rs:255)
+## tpcc/payment path 0
+ERROR no SQL for the premise answer Paid.c_balance (tpcc.rs:350) (tpcc.rs:350)
+## tpcc/payment path 1
+ERROR no SQL for the premise answer Paid.c_balance (tpcc.rs:350) (tpcc.rs:350)
+## tpcc/payment path 3
+ERROR no SQL for the premise answer Paid.c_balance (tpcc.rs:350) (tpcc.rs:350)
+## tpcc/payment path 4
+ERROR no SQL for the premise answer Paid.c_balance (tpcc.rs:350) (tpcc.rs:350)
+## tpcc/order_status path 0
+## tpcc/order_status path 1
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Order', coalesce(('in:customer.number.c_id?')::text, '\N'), coalesce(('in:d_id')::text, '\N'), coalesce(('in:w_id')::text, '\N'))));
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Order', coalesce(('in:customer.number.c_id?')::text, '\N'), coalesce(('in:d_id')::text, '\N'), coalesce(('in:w_id')::text, '\N'))));
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Order', coalesce(('in:customer.number.c_id?')::text, '\N'), coalesce(('in:d_id')::text, '\N'), coalesce(('in:w_id')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## tpcc/order_status path 3
+## tpcc/order_status path 4
+pass PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Order', coalesce((1)::text, '\N'), coalesce(('in:d_id')::text, '\N'), coalesce(('in:w_id')::text, '\N'))));
+body PERFORM pg_advisory_xact_lock(hashtext(concat_ws('|', 'Order', coalesce((1)::text, '\N'), coalesce(('in:d_id')::text, '\N'), coalesce(('in:w_id')::text, '\N'))));
+try IF pg_try_advisory_xact_lock(hashtext(concat_ws('|', 'Order', coalesce((1)::text, '\N'), coalesce(('in:d_id')::text, '\N'), coalesce(('in:w_id')::text, '\N')))) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF;
+## tpcc/delivery path 0
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 2
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 3
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 4
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 5
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 6
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 7
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 8
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 9
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 10
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 11
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 12
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 13
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 14
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 15
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 16
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 17
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 18
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 19
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 20
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 21
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 22
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 23
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 24
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 25
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 26
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 27
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 28
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 29
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 30
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 31
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 32
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 33
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 34
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 35
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 36
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 37
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 38
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 39
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 40
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 41
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 42
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 43
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 44
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 45
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 46
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 47
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 48
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 49
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 50
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 51
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 52
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 53
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 54
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 55
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 56
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 57
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 58
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 59
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 60
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 61
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 62
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 63
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 64
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 65
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 66
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 67
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 68
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 69
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 70
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 71
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 72
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 73
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 74
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 75
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 76
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 77
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 78
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 79
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 80
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 81
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 82
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 83
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 84
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 85
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 86
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 87
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 88
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 89
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 90
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 91
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 92
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 93
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 94
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 95
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 96
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 97
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 98
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 99
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 100
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 101
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 102
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 103
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 104
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 105
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 106
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 107
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 108
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 109
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 110
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 111
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 112
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 113
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 114
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 115
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 116
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 117
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 118
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 119
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 120
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 121
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 122
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 123
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 124
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 125
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 126
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 127
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 128
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 129
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 130
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 131
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 132
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 133
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 134
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 135
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 136
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 137
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 138
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 139
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 140
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 141
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 142
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 143
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 144
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 145
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 146
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 147
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 148
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 149
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 150
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 151
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 152
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 153
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 154
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 155
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 156
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 157
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 158
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 159
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 160
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 161
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 162
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 163
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 164
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 165
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 166
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 167
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 168
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 169
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 170
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 171
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 172
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 173
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 174
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 175
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 176
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 177
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 178
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 179
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 180
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 181
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 182
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 183
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 184
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 185
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 186
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 187
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 188
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 189
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 190
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 191
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 192
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 193
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 194
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 195
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 196
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 197
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 198
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 199
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 200
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 201
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 202
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 203
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 204
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 205
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 206
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 207
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 208
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 209
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 210
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 211
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 212
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 213
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 214
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 215
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 216
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 217
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 218
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 219
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 220
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 221
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 222
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 223
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 224
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 225
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 226
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 227
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 228
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 229
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 230
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 231
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 232
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 233
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 234
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 235
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 236
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 237
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 238
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 239
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 240
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 241
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 242
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 243
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 244
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 245
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 246
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 247
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 248
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 249
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 250
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 251
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 252
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 253
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 254
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 255
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 256
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 257
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 258
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 259
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 260
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 261
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 262
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 263
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 264
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 265
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 266
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 267
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 268
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 269
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 270
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 271
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 272
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 273
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 274
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 275
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 276
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 277
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 278
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 279
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 280
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 281
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 282
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 283
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 284
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 285
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 286
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 287
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 288
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 289
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 290
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 291
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 292
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 293
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 294
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 295
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 296
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 297
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 298
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 299
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 300
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 301
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 302
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 303
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 304
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 305
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 306
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 307
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 308
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 309
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 310
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 311
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 312
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 313
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 314
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 315
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 316
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 317
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 318
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 319
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 320
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 321
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 322
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 323
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 324
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 325
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 326
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 327
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 328
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 329
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 330
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 331
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 332
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 333
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 334
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 335
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 336
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 337
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 338
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 339
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 340
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 341
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 342
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 343
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 344
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 345
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 346
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 347
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 348
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 349
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 350
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 351
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 352
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 353
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 354
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 355
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 356
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 357
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 358
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 359
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 360
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 361
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 362
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 363
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 364
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 365
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 366
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 367
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 368
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 369
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 370
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 371
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 372
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 373
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 374
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 375
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 376
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 377
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 378
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 379
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 380
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 381
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 382
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 383
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 384
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 385
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 386
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 387
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 388
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 389
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 390
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 391
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 392
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 393
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 394
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 395
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 396
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 397
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 398
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 399
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 400
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 401
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 402
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 403
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 404
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 405
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 406
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 407
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 408
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 409
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 410
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 411
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 412
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 413
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 414
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 415
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 416
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 417
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 418
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 419
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 420
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 421
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 422
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 423
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 424
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 425
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 426
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 427
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 428
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 429
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 430
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 431
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 432
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 433
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 434
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 435
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 436
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 437
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 438
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 439
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 440
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 441
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 442
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 443
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 444
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 445
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 446
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 447
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 448
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 449
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 450
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 451
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 452
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 453
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 454
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 455
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 456
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 457
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 458
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 459
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 460
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 461
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 462
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 463
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 464
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 465
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 466
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 467
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 468
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 469
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 470
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 471
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 472
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 473
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 474
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 475
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 476
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 477
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 478
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 479
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 480
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 481
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 482
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 483
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 484
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 485
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 486
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 487
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 488
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 489
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 490
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 491
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 492
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 493
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 494
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 495
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 496
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 497
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 498
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 499
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 500
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 501
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 502
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 503
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 504
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 505
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 506
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 507
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 508
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 509
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 510
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 511
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 512
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 513
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 514
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 515
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 516
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 517
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 518
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 519
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 520
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 521
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 522
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 523
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 524
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 525
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 526
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 527
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 528
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 529
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 530
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 531
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 532
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 533
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 534
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 535
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 536
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 537
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 538
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 539
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 540
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 541
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 542
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 543
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 544
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 545
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 546
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 547
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 548
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 549
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 550
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 551
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 552
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 553
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 554
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 555
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 556
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 557
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 558
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 559
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 560
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 561
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 562
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 563
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 564
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 565
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 566
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 567
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 568
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 569
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 570
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 571
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 572
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 573
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 574
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 575
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 576
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 577
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 578
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 579
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 580
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 581
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 582
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 583
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 584
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 585
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 586
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 587
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 588
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 589
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 590
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 591
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 592
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 593
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 594
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 595
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 596
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 597
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 598
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 599
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 600
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 601
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 602
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 603
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 604
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 605
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 606
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 607
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 608
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 609
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 610
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 611
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 612
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 613
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 614
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 615
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 616
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 617
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 618
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 619
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 620
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 621
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 622
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 623
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 624
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 625
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 626
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 627
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 628
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 629
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 630
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 631
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 632
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 633
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 634
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 635
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 636
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 637
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 638
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 639
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 640
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 641
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 642
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 643
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 644
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 645
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 646
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 647
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 648
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 649
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 650
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 651
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 652
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 653
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 654
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 655
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 656
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 657
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 658
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 659
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 660
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 661
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 662
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 663
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 664
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 665
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 666
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 667
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 668
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 669
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 670
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 671
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 672
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 673
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 674
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 675
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 676
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 677
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 678
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 679
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 680
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 681
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 682
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 683
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 684
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 685
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 686
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 687
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 688
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 689
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 690
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 691
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 692
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 693
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 694
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 695
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 696
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 697
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 698
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 699
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 700
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 701
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 702
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 703
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 704
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 705
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 706
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 707
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 708
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 709
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 710
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 711
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 712
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 713
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 714
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 715
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 716
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 717
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 718
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 719
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 720
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 721
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 722
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 723
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 724
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 725
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 726
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 727
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 728
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 729
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 730
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 731
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 732
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 733
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 734
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 735
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 736
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 737
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 738
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 739
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 740
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 741
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 742
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 743
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 744
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 745
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 746
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 747
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 748
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 749
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 750
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 751
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 752
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 753
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 754
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 755
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 756
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 757
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 758
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 759
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 760
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 761
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 762
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 763
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 764
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 765
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 766
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 767
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 768
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 769
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 770
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 771
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 772
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 773
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 774
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 775
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 776
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 777
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 778
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 779
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 780
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 781
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 782
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 783
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 784
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 785
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 786
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 787
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 788
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 789
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 790
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 791
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 792
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 793
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 794
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 795
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 796
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 797
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 798
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 799
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 800
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 801
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 802
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 803
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 804
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 805
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 806
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 807
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 808
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 809
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 810
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 811
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 812
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 813
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 814
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 815
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 816
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 817
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 818
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 819
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 820
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 821
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 822
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 823
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 824
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 825
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 826
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 827
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 828
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 829
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 830
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 831
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 832
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 833
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 834
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 835
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 836
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 837
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 838
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 839
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 840
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 841
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 842
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 843
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 844
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 845
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 846
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 847
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 848
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 849
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 850
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 851
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 852
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 853
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 854
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 855
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 856
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 857
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 858
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 859
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 860
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 861
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 862
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 863
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 864
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 865
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 866
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 867
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 868
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 869
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 870
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 871
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 872
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 873
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 874
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 875
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 876
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 877
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 878
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 879
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 880
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 881
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 882
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 883
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 884
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 885
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 886
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 887
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 888
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 889
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 890
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 891
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 892
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 893
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 894
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 895
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 896
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 897
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 898
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 899
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 900
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 901
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 902
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 903
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 904
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 905
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 906
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 907
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 908
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 909
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 910
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 911
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 912
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 913
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 914
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 915
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 916
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 917
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 918
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 919
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 920
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 921
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 922
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 923
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 924
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 925
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 926
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 927
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 928
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 929
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 930
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 931
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 932
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 933
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 934
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 935
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 936
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 937
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 938
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 939
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 940
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 941
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 942
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 943
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 944
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 945
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 946
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 947
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 948
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 949
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 950
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 951
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 952
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 953
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 954
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 955
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 956
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 957
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 958
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 959
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 960
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 961
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 962
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 963
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 964
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 965
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 966
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 967
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 968
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 969
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 970
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 971
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 972
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 973
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 974
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 975
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 976
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 977
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 978
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 979
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 980
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 981
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 982
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 983
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 984
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 985
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 986
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 987
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 988
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 989
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 990
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 991
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 992
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 993
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 994
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 995
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 996
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 997
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 998
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 999
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1000
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1001
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1002
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1003
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1004
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1005
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1006
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1007
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1008
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1009
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1010
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1011
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1012
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1013
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1014
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1015
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1016
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1017
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1018
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1019
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1020
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1021
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1022
+ERROR no SQL for the premise source: the records of OrderLine at tpcc.rs:479 ranged over (tpcc.rs:481)
+## tpcc/delivery path 1023
+pass FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'PendingOrder', coalesce((1)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((10)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((2)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((3)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((4)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((5)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((6)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((7)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((8)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((9)::text, '\N'), coalesce(('in:w_id')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+body FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'PendingOrder', coalesce((1)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((10)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((2)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((3)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((4)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((5)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((6)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((7)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((8)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((9)::text, '\N'), coalesce(('in:w_id')::text, '\N')))]) x ORDER BY x LOOP PERFORM pg_advisory_xact_lock(_k); END LOOP;
+try FOR _k IN SELECT DISTINCT x FROM unnest(ARRAY[hashtext(concat_ws('|', 'PendingOrder', coalesce((1)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((10)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((2)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((3)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((4)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((5)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((6)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((7)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((8)::text, '\N'), coalesce(('in:w_id')::text, '\N'))), hashtext(concat_ws('|', 'PendingOrder', coalesce((9)::text, '\N'), coalesce(('in:w_id')::text, '\N')))]) x ORDER BY x LOOP IF pg_try_advisory_xact_lock(_k) IS FALSE THEN RAISE EXCEPTION 'recheck:lock_order'; END IF; END LOOP;
+## tpcc/stock_level path 0

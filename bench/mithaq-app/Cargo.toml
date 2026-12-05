@@ -1,0 +1,23 @@
+[package]
+name = "venue-desk"
+description = "The venue desk ported to Mithaq: seven deeds over the reference's five tables"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+mithaq = { workspace = true }
+mithaq-pg = { workspace = true }
+mithaq-planner = { workspace = true }
+mithaq-cli = { path = "../../crates/mithaq-cli" }
+venue-ref-sql = { path = "../ref-sql" }
+
+[dev-dependencies]
+mithaq-runtime = { workspace = true }
+tokio = { workspace = true }
+tokio-postgres = { workspace = true }
+
+[[bin]]
+name = "venue-desk-export"
+path = "src/bin/export.rs"

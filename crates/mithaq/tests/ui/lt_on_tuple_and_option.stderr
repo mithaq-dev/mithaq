@@ -1,0 +1,45 @@
+error[E0277]: can't compare `Val<i64>` with `Val<i64>`
+ --> tests/ui/lt_on_tuple_and_option.rs:7:12
+  |
+7 |     (a, b) < (b, a)
+  |            ^ no implementation for `Val<i64> < Val<i64>` and `Val<i64> > Val<i64>`
+  |
+  = help: the trait `PartialOrd` is not implemented for `Val<i64>`
+  = help: the following other types implement trait `OrdOp<Rhs>`:
+            `Val<T>` implements `OrdOp<Val<T>>`
+            `Val<T>` implements `OrdOp<mithaq::hooks::Int>`
+            `Val<i64>` implements `OrdOp<i64>`
+            `Val<mithaq::Instant>` implements `OrdOp<mithaq::Instant>`
+            `i64` implements `OrdOp<Val<i64>>`
+            `mithaq::Instant` implements `OrdOp<Val<mithaq::Instant>>`
+            `mithaq::hooks::Int` implements `OrdOp<Val<T>>`
+  = note: required for `(Val<i64>, Val<i64>)` to implement `PartialOrd`
+  = note: required for `(Val<i64>, Val<i64>)` to implement `OrdOp<(Val<i64>, Val<i64>)>`
+note: required by a bound in `mithaq::ops::lt`
+ --> src/ops.rs
+  |
+  | pub fn lt<L: OrdOp<R> + ?Sized, R: ?Sized>(lhs: &L, rhs: &R) -> L::Output {
+  |              ^^^^^^^^ required by this bound in `lt`
+
+error[E0277]: can't compare `Val<i64>` with `Val<i64>`
+  --> tests/ui/lt_on_tuple_and_option.rs:12:13
+   |
+12 |     Some(a) < Some(b)
+   |             ^ no implementation for `Val<i64> < Val<i64>` and `Val<i64> > Val<i64>`
+   |
+   = help: the trait `PartialOrd` is not implemented for `Val<i64>`
+   = help: the following other types implement trait `OrdOp<Rhs>`:
+             `Val<T>` implements `OrdOp<Val<T>>`
+             `Val<T>` implements `OrdOp<mithaq::hooks::Int>`
+             `Val<i64>` implements `OrdOp<i64>`
+             `Val<mithaq::Instant>` implements `OrdOp<mithaq::Instant>`
+             `i64` implements `OrdOp<Val<i64>>`
+             `mithaq::Instant` implements `OrdOp<Val<mithaq::Instant>>`
+             `mithaq::hooks::Int` implements `OrdOp<Val<T>>`
+   = note: required for `Option<Val<i64>>` to implement `PartialOrd`
+   = note: required for `Option<Val<i64>>` to implement `OrdOp<Option<Val<i64>>>`
+note: required by a bound in `mithaq::ops::lt`
+  --> src/ops.rs
+   |
+   | pub fn lt<L: OrdOp<R> + ?Sized, R: ?Sized>(lhs: &L, rhs: &R) -> L::Output {
+   |              ^^^^^^^^ required by this bound in `lt`

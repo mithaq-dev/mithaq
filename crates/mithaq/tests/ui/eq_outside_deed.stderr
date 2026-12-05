@@ -1,0 +1,13 @@
+error[E0369]: binary operation `==` cannot be applied to type `Val<i64>`
+ --> tests/ui/eq_outside_deed.rs:5:7
+  |
+5 |     a == b
+  |     - ^^ - Val<i64>
+  |     |
+  |     Val<i64>
+  |
+note: `Val<i64>` does not implement `PartialEq`
+ --> src/val.rs
+  |
+  | pub struct Val<T> {
+  | ^^^^^^^^^^^^^^^^^ `Val<i64>` is defined in another crate

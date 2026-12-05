@@ -1,0 +1,20 @@
+[package]
+name = "mithaq"
+description = "Mithaq: write a state change as a deed, a typed Rust function the checker can verify against every concurrent interleaving"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+keywords = ["transactions", "verification", "postgres", "concurrency"]
+categories = ["database", "development-tools"]
+
+[dependencies]
+mithaq-macros.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+trybuild = "1.0.120"

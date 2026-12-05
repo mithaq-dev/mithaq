@@ -1,0 +1,33 @@
+# `mithaq-runtime`
+
+Runs planned deeds: it decides a request on plain values, sends its reads to the right store, takes
+the commit, answers, and retries. It knows no particular store. Each store's adapter implements
+its `Store` trait.
+
+It also contains the **in-memory runner**, for unit tests in microseconds:
+
+```rust
+use mithaq_runtime::{InMemoryStore as _, Seed};
+
+let app = School::in_memory().with(Seed::new().put(Course { /* .. */ }));
+let ans = app.run(enroll, req).await.expect("no store fault");
+```
+
+## Layout
+
+| path | what it holds |
+|---|---|
+| `src/store.rs` | the `Store` trait every adapter implements |
+| `src/app.rs` | the in-memory caller API (`in_memory()`, `run`, `run_with_stats`) |
+| `src/fast.rs` | deeds run as plain Rust at request time |
+| `src/landing.rs`, `src/prog.rs` | a request's commit ("landing"), built from the traced path the run took and the request's values |
+| `src/cx.rs` | what a request runs with: the strategies, the shared context, statistics |
+| `src/keyed.rs` | retries under a client's idempotency key |
+| `src/observe.rs` | one `Outcome` per request, for the service's observer |
+| `src/fakes.rs` | in-memory fakes of outside stores (object storage, a payment gateway) that fail on purpose, by seed |
+
+## Notes
+
+- **No store names here** (no SQL, no Postgres). An adapter crate adds them.
+- **The in-memory runner behaves like the real keepers** on what a read sees: every read sees the
+  state from before the deed's writes, applied together at the commit.

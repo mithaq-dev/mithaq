@@ -1,0 +1,20 @@
+[package]
+name = "mithaq-sqlite"
+description = "The SQLite keeper of Mithaq: its offer, and a runner that lands each deed inside one BEGIN IMMEDIATE"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mithaq.workspace = true
+mithaq-planner.workspace = true
+mithaq-runtime.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
+tokio.workspace = true
+
+[dev-dependencies]
+mithaq-cli = { path = "../mithaq-cli" }
+rusqlite = { version = "0.37", features = ["bundled"] }

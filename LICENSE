@@ -1,0 +1,10 @@
+The code in this repository is licensed under the MIT License: see `LICENSE-MIT`.
+
+The checker `mithaq-check`, which `miq` runs, is not part of this repository. It is distributed
+separately as a prebuilt binary under the Business Source License 1.1; its license ships in the
+same archive (see `docs/CHECKER.md`). In short: you may run it to check your own applications,
+including in production; you may not offer it as a hosted or commercial verification service, or
+in a competing product. Each version becomes Apache License 2.0 four years after its first public
+release.
+
+Copyright (c) 2026 Ahmed Salah (bnnazer)
