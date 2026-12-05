@@ -10,6 +10,36 @@ sound in Lean 4, with no SMT solver, then confirms at build time that no lost up
 or overspent cap is possible under any interleaving, whatever store your adapter targets. Safer than
 hand-written locking, and up to 15× faster.
 
+## What you get
+
+| | example |
+|---|---|
+| **No locks or retry loops to write.** You write the command; Mithaq derives the protection it needs | `use_coupon` below: three lines of plain Rust, and Mithaq picks a lock on that coupon plus a re-check at commit |
+| **Races caught at build time, on your source line,** for every interleaving, not just the ones a stress test happened to hit | a refusal shows the race as a timeline (T1, T2, T3) and the fixes to try, in order |
+| **The cheapest protection that is enough:** narrow locks, held for one commit statement, not across round trips | on the benchmark with the database 5 ms away: 4,863 requests/s against 322 for hand-written `SELECT … FOR UPDATE`, with no double booking either way ([Measured](#measured)) |
+| **Fewer tests to maintain.** Stress tests and pairwise race tests go; business tests stay | [How many tests Mithaq removes](#how-many-tests-mithaq-removes-and-what-stays) |
+| **A proof, not a heuristic.** The checker is proved sound in Lean 4, and every pass lists the assumptions about the store it rests on | `ReadsAfterLocks`: the store takes a lock before reading what it protects |
+| **One code base, any store.** The same commands run on Postgres or SQLite, or on your own adapter | [docs/CHECKER.md](docs/CHECKER.md), [ONBOARDING §10](docs/ONBOARDING.md#10-keepers-offers-and-a-new-store-adapter) |
+
+## What it asks of you
+
+- **Write each state-changing command as a deed:** a plain Rust function with `#[deed]`, using
+  Mithaq's verbs (`world.get`, `require`, `ensure`, `insert`, `update`, `delete`) instead of SQL.
+  Reads that decide something must go through Mithaq, so it can see them.
+- **Declare each table once,** as a `#[kind]` struct. At startup the store adapter checks that the
+  real tables, unique indexes and foreign keys match.
+- **Learn a few idioms.** Some shapes have a better form: a loop of deletes becomes one
+  `world.delete(selection)`; an upsert becomes `insert_or_skip` plus `update`. When something can't
+  be protected as written, `miq check` says so and shows the rewrite.
+  [ONBOARDING §7](docs/ONBOARDING.md#7-write-this-not-that) lists them.
+- **Keep your business tests.** Mithaq proves your commands behave under concurrency the way their
+  code says; it doesn't know whether the code says what your business wants.
+- **Accept an alpha:** known gaps ([the list](docs/PORTING-AND-GAP-REPORT.md#known-gaps-02-alpha)),
+  two stores so far (Postgres, SQLite), and a prebuilt checker for Linux x86_64 only.
+
+Your first passing command takes about ten minutes
+([ONBOARDING §2](docs/ONBOARDING.md#2-a-first-deed-in-ten-minutes)).
+
 > **Status: 0.2 alpha.** The proof is complete and machine checked; the Mithaq 0.2 Rust authoring
 > surface (`#[store]`, `#[kind]`, `#[deed]`, plain Rust types, 4 handles, 5 verbs) is live across
 > every benchmark and conformance suite, with two store keepers (Postgres and SQLite) and known
@@ -72,9 +102,11 @@ You did not write a single lock or retry loop. From the read your decision depen
 `used < cap`. The Lean 4 checker proved them sufficient against every other command of the
 application, in about 3 ms.
 
-**How do you know the protection is doing real work?** Ask `miq check` to also check the deed's
-**controls**: copies of the same deed with one of its derived protections taken away. A control
-that is refused proves that protection is needed:
+**What does a refusal look like?** Your deed passes, so to see one, ask Mithaq to check the deed
+**as if it had no protection**, which is exactly the bare SQL handler above. The `--controls` flag
+does that: it checks copies of your deed with Mithaq's derived protections taken away, one at a
+time and then together, and expects each to be refused if that protection is needed. (It is an
+optional audit, used mostly when you finish a port.)
 
 ```text
 $ miq check target/use-coupon --controls
@@ -86,9 +118,9 @@ ok       use_coupon: without its locks
 refused  use_coupon: without its locks and its validation
 ```
 
-The deed itself still passes. Each protection alone is enough, so removing only one still passes.
-Removing both leaves exactly the bare SQL handler above, and the checker refuses it and draws the
-race on your Rust source:
+Your deed (`ok use_coupon`) still passes; the three lines below it are the copies. Each
+protection alone is enough, so removing only one still passes. Removing both leaves the bare SQL
+handler, and the checker refuses it and draws the race on your Rust source:
 
 ```text
 error[M0402]: `use_coupon` decides on a `Coupon` and holds nothing
@@ -111,8 +143,10 @@ error[M0402]: `use_coupon` decides on a `Coupon` and holds nothing
    = help, in order of preference: ...
 ```
 
-**The same error appears without `--controls` whenever Mithaq can't derive enough protection for one
-of your commands.** Then it's your real code being refused, before anything is deployed.
+**In everyday use you run plain `miq check`,** and you see this kind of error only when one of your
+real commands can't be protected as written. Then the fixes under `help` say how to rewrite it.
+Most of the time Mithaq finds a protection itself, falling back to a coarser lock when no narrow
+one fits (`miq check` lists the deeds that hold a whole kind, so you can narrow them).
 
 That is T1 to T3 caught before anything is deployed, with ordered fixes and `miq explain M0402` for
 the full guide. (`miq` is this repository's CLI — the [Quickstart](#quickstart) installs it, and

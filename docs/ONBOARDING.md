@@ -14,6 +14,34 @@ purpose: read it once, then keep [section 7](#7-write-this-not-that) open while 
 The deeds shown here compile against this repository, and every verdict and lock line quoted was
 printed by `miq check` or read from an exported design.
 
+## What to expect
+
+**What you will do,** in a loop, one command at a time:
+
+1. **Write the command as a deed:** plain Rust, using Mithaq's verbs instead of SQL.
+2. **Run `miq check`.** It answers in milliseconds: `ok`, or `REFUSED` with the race drawn on your
+   source line and the fixes to try, in order.
+3. **Fix what it refuses,** usually by rewriting one line into an idiom from
+   [section 7](#7-write-this-not-that).
+4. **Run your business tests** in memory (microseconds each) or on Postgres or SQLite.
+
+**What you get for it:**
+
+| instead of | you get |
+|---|---|
+| choosing locks, isolation levels and retry loops by hand, and reviewing them | Mithaq derives the cheapest protection that is enough, and the checker proves it covers every interleaving |
+| stress tests that pass when a race is merely unlikely | a verdict at build time, before anything is deployed |
+| pairwise race tests between handlers (7 handlers: 28 pairs, each also against itself) | the checker considers every other writer of everything a command decides on, and re-checks when you add one |
+| `FOR UPDATE` held across round trips | locks held for one commit statement: on the benchmark, 15 times the throughput of the hand-written version |
+
+**What it doesn't do:** it doesn't decide whether your rules are the right ones (a closed room
+being unbookable is your business test, not a proof), it isn't an HTTP framework, and it doesn't
+migrate your schema. It also can't see writes made outside Mithaq: every command that changes the
+data must be a deed, or be declared (see the porting guide's rung 5).
+
+**How long:** about ten minutes to a first passing deed ([section 2](#2-a-first-deed-in-ten-minutes)),
+an afternoon to read sections 3 to 8 and write real ones.
+
 ---
 
 ## 1. What Mithaq is, and how it works
