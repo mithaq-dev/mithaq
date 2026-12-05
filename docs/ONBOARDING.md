@@ -1030,7 +1030,7 @@ for adapter authors.
 | [GLOSSARY.md](GLOSSARY.md) | every term, with an example and the nearest familiar term |
 | [MITHAQ-IR.md](MITHAQ-IR.md) | the text format of a design and the checker's own commands |
 | [TESTING.md](TESTING.md) | which test guards what, and how to add a case |
-| [../README.md](../README.md) | the 30-second example, the comparison with other tools, the measurements |
+| [../README.md](../README.md) | the coupon race and its fix, the comparison with other tools, the measurements |
 | [../bench/README.md](../bench/README.md) | the benchmark: its method, three scenarios, every mode and what the numbers do not say |
 | [../AGENTS.md](../AGENTS.md) | the gates to run for each kind of change to this repository |
 | `cargo doc -p mithaq --open` | the rustdoc, which is authoritative over every guide |
