@@ -325,6 +325,68 @@ of you.
 Mithaq's place: where the question is "can these concurrent database commands break an invariant",
 the code is the source of truth, and the answer should come at build time.
 
+## Common objections
+
+**"`SERIALIZABLE` already makes every transaction safe."** It does, at run time: the database
+aborts one side of each conflict, so every handler needs a retry loop, and the aborts grow with
+contention. On the `cloud` benchmark, `SERIALIZABLE` served 162 requests/s, retried 13,537
+transactions and failed 165 requests that ran out of retries. Mithaq served 4,863 requests/s and
+failed none ([Measured](#measured)). `SERIALIZABLE` also tells you about a conflict only when it
+happens in production. Mithaq tells you at build time which command can conflict, and why.
+
+**"My team knows how to write `SELECT … FOR UPDATE`."** Writing the lock is the easy part. The
+hard part is keeping it right: remove one `FOR UPDATE` and everything still compiles and passes its
+tests. A new handler that writes the same table without the lock silently breaks the old one's
+guarantee. Mithaq checks every deed against every other writer, every time one of them changes.
+Hand-picked locks also tend to be coarser than needed. The benchmark's hand-written version locks a
+room's row to protect that room's bookings, so in `flash-sale` every booking of a room waits for
+every other booking of it, whatever the day. Mithaq locks the bookings of that room on that day,
+and ran 7.5× faster there.
+
+**"A version column handles it."** A version column protects a row that already exists. Many
+decisions are about rows that don't exist yet: "no booking for this room on this day". No column
+guards an absence. Mithaq protects what the decision read, including an empty selection.
+
+**"Our traffic is too low for races."** A race needs two requests on the same thing at the same
+moment, not a high average load: a double click, a client that retries, a promotion going live. In
+`flash-sale`, the hand-written version without locks double-booked 9 rooms, let a coupon past its
+cap and overdrew a wallet in one run.
+
+**"I can't read a Lean proof, so why trust it?"** You don't read the proof; you read the verdict.
+A pass lists the assumptions about the store it rests on, such as `ReadsAfterLocks` (the store
+takes a lock before reading what the lock protects). A refusal shows the race as a timeline on your
+source line, with the fixes to try. The proof itself is checked by machines: Lean's kernel, an
+independent re-check by `leanchecker`, and an audit that no proof rests on an extra axiom, before
+every release.
+
+**"The proofs are private, so this is 'trust me'."** During the alpha, partly yes. What you can
+check yourself: run `miq check --controls` and watch the checker refuse copies of your deeds with
+their protection taken away. Reviewers can get the Lean source on request. It will be published
+under the Business Source License, and each version becomes Apache 2.0 four years after its release.
+
+**"Proved, but what isn't?"** Said plainly: the tracer, the exporter and the store adapters are
+tested, not proved. Every assumption about the store is named in
+[docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md), and each adapter backs its assumptions with forced-order
+tests that drive two connections into the breaking order ([tests/races](tests/races/src/lib.rs)).
+And whether a deed's rules are the right ones for your business stays with your tests.
+
+**"Re-checks at commit just move the retries."** Under contention a re-check can fail and the
+request runs again. Measured on one hot promotion (`hot-cap`): 1,361 retries and none failed for
+Mithaq, against 328,129 retries and 4,528 failed for `SERIALIZABLE`. Where one record is the hot
+spot, split it with `hooks::Pool`: 4,868 takes/s with 64 retries.
+
+**"It's a framework; we'd be locked in."** Partly true. Commands that change data go through
+Mithaq's verbs, not SQL, so leaving means rewriting those commands. What limits it: deeds are plain
+Rust functions, with no separate specification to keep; the tables are your own, checked against
+the declarations at startup, so any other tool can still read them; and the kit is MIT.
+
+**"It refuses correct code."** Sometimes, yes; this is an alpha. A refusal is never silent: it names
+the rule, the read and the write, and shows the rewrite. *Example:* a lock over a time range
+("bookings overlapping 10:00–12:00") has no construct yet, so you lock the room's day instead,
+which the checker proves. Every known case is listed with its workaround in
+[the known gaps](docs/PORTING-AND-GAP-REPORT.md#known-gaps-02-alpha). The opposite error, passing a
+command that can race, is the one the proof rules out.
+
 ## Measured
 
 Everything here was measured in this repository, on one laptop-class machine (Intel Core 5 210H,
