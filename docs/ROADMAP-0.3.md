@@ -311,7 +311,7 @@ today.
 | 1 | Pillar 2, lowering of L1 and L2 | no twin pair in `api_equivalence` is marked a known limit; a stored running total exports as one write of a fold |
 | 2 | Pillar 1, auto-coarsening | no refusal remains whose only fix is "take a coarser lock"; `unnamed locks` is zero on every suite; every coarsening prints a note |
 | 3 | Pillar 3, paths | N sequential upserts trace one path; no suite deed exceeds the path warning |
-| 4 | Pillar 4, the rule | it is the review checklist for every change to `lean/Mithaq/` |
+| 4 | Pillar 4, the rule | it is the review checklist for every change to the proof library |
 | 5 | Pillar 5, keepers | both shipped keepers pass one conformance kit written against no store; a deployment of two arenas is declared without stand-ins |
 
 L2 comes first because it is the one limit that touches trust in a verdict.

@@ -50,16 +50,16 @@ to by name.
 header (sections 1 to 5) explains the notation; each record and union carries both the abstract
 syntax (fields and types) and the concrete syntax (a template).
 
-Everything else is generated from it by `lake exe gen-mithaq-ir`:
+Everything else is generated from it by `lake exe gen-mithaq-ir`, part of the checker's source:
 
 | Generated file | What it is |
 |---|---|
-| `lean/MithaqCli/TextIrGen.lean` | the Lean reader and printer |
+| the checker's Lean reader and printer | in the checker's source |
 | `spec/generated/text_ir_gen.rs` | the Rust printer |
 | `crates/mithaq-ir/src/text_ir/` | the same Rust printer, vendored for the crate |
 | `crates/mithaq-ir/schema/mithaq-ir-1.0.ebnf` | the grammar, vendored for the crate |
 
-Two gates keep the copies honest: `lake exe gen-mithaq-ir --check` (part of `lean/check.sh`) fails if
+Two gates keep the copies honest: `lake exe gen-mithaq-ir --check` (part of the checker's gate) fails if
 a generated file differs from what the grammar generates, and a test of `mithaq-ir` fails if a
 vendored copy differs from `spec/`.
 
@@ -160,6 +160,9 @@ refusal on those lines and `miq show` prints the paths. Neither file is part of 
 `mithaq-check` reads neither.
 
 ## Changing the format
+
+The format changes only together with the checker, so these steps run where its source is
+(`lean/`; private during the alpha). Without it, propose the change in an issue.
 
 1. Edit `spec/mithaq-ir-1.0.ebnf`.
 2. `cd lean && lake exe gen-mithaq-ir` regenerates the Lean and Rust codecs.

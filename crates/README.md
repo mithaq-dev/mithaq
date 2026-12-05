@@ -17,7 +17,7 @@ exported for the checker, and run on a store. Everything here is MIT-licensed.
 | [`mithaq-sqlite`](mithaq-sqlite) | the SQLite keeper: its offer, and a runner inside one `BEGIN IMMEDIATE` per request | [README](mithaq-sqlite/README.md) |
 
 ```text
-your deeds ──▶ mithaq (+ macros) ──▶ mithaq-planner ──▶ mithaq-ir ──▶ .miq ──▶ mithaq-check (lean/)
+your deeds ──▶ mithaq (+ macros) ──▶ mithaq-planner ──▶ mithaq-ir ──▶ .miq ──▶ mithaq-check (prebuilt)
                                           │
                                           └─▶ plan ──▶ mithaq-runtime ──▶ a keeper (mithaq-pg, mithaq-sqlite, yours)
 ```

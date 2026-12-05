@@ -31,7 +31,7 @@ passes. Without it, the checker refuses and names the scan.
 ## What is proved, and about what
 
 The checker proves a statement about the **design**, under named **assumptions** about whatever runs
-it ([ASSUMPTIONS.md](ASSUMPTIONS.md)). The headline theorems are in `lean/Mithaq/Sound/`:
+it ([ASSUMPTIONS.md](ASSUMPTIONS.md)). The headline theorems are in the proof library's `Sound/` (the checker's Lean source (private during the alpha)):
 
 | Theorem | File | In words |
 |---|---|---|
@@ -50,7 +50,7 @@ What is **not** proved: that the Rust kit exports the design your code really ru
 the planner are tested, not verified), and that a store and its adapter keep the store contract.
 [TESTING.md](TESTING.md) says how each of these is tested.
 
-## The Lean side (`lean/`)
+## The Lean side (the checker's source, private during the alpha)
 
 `Mithaq` is the proof library: 314 modules, pure Lean 4 `Init` and `Std`, no other dependency.
 
@@ -83,7 +83,7 @@ modules that re-export a directory and `Mithaq.lean` itself.)
 line, and the executable tests (`mithaq-test`). `tools/GenTextIr` generates the codecs from the
 grammar; `tools/AxiomAudit.lean` lists the axioms under every constant.
 
-`lean/check.sh` is the gate. It bans `sorry`, `admit`, custom axioms and `native_decide`, checks the
+The checker's gate (`lean/check.sh`) runs before every release. It bans `sorry`, `admit`, custom axioms and `native_decide`, checks the
 generated codecs against the grammar, builds, re-checks every module with Lean's independent
 `leanchecker`, audits that every constant rests only on `propext`, `Quot.sound` and
 `Classical.choice`, and runs `mithaq-test`.
@@ -135,7 +135,7 @@ On Postgres a deed runs under a **strategy**, chosen per call:
 
 ```text
 spec/     the grammar of mithaq-ir 1.0, and the generated Rust printer
-lean/     the proof library, the checker, its gate
+scripts/  get-mithaq-check.sh: the prebuilt checker (its Lean source is private during the alpha)
 crates/   the Rust kit, and the command line `miq` with its conformance runner (crates/mithaq-cli)
 tests/    the classical benchmarks as designs (tests/bench), feature cases (tests/features),
           forced-order race tests against Postgres (tests/races)

@@ -1,7 +1,7 @@
 # Assumptions
 
 A design that passes `mithaq-check` is proved correct **given** the assumptions on this page, and
-nothing else. Each one is a named hypothesis of a theorem in `lean/Mithaq/`; the checker's answer lists
+nothing else. Each one is a named hypothesis of a theorem in the proof library; the checker's answer lists
 the names a particular design rests on (`"assumptions": [...]`), so a reviewer reads a short list,
 not this whole page.
 
@@ -20,13 +20,13 @@ How to read a row:
 - **Lean constant**: where the hypothesis is stated. Open that definition for the exact meaning; the
   sentence here is a summary.
 
-`lean/check.sh` fails if a name in the checker's list is missing from this page
+The checker's gate fails if a name in the checker's list is missing from this page
 (`mithaq-test`: "every assumption named in docs/ASSUMPTIONS.md").
 
 ## The store's contract
 
 The store's contract is the definition `valid` in `Mithaq.Kernel.World` (file
-`lean/Mithaq/Kernel/World/History/Valid.lean`): a history of moves is valid when every move is allowed
+`Kernel/World/History/Valid.lean` in the proof library): a history of moves is valid when every move is allowed
 where it is made and its writes take the state to the next one. In the model's words:
 
 - a request's messages are sent in order, each after the one before it committed, and within the

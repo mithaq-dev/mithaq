@@ -5,7 +5,7 @@ in its own way, so each has its own kind of test.
 
 | Part | How it could be wrong | What guards it |
 |---|---|---|
-| the checker's rules | it accepts a design that can break its guarantee | the soundness proofs in `lean/Mithaq/Sound/`, re-checked by `lean/check.sh`. Not a test: a proof |
+| the checker's rules | it accepts a design that can break its guarantee | the soundness proofs in the checker's Lean source (private during the alpha), re-checked by the checker's gate before every release. Not a test: a proof |
 | the checker's reports and command line | a wrong refusal text, a codec that drops a field | `mithaq-test` (172 executable checks) |
 | the text codecs | Rust prints what Lean reads differently | generated from one grammar; a byte-for-byte round trip of every exported file |
 | the exporter and planner | the design sent to the checker is not the code that runs | conformance suites with exact expectations, negative controls, differential tests |
@@ -15,7 +15,7 @@ in its own way, so each has its own kind of test.
 ## The two gates
 
 ```sh
-cd lean && ./check.sh          # the Lean gate
+scripts/get-mithaq-check.sh    # the checker, which most gates need
 cargo test --workspace         # the Rust gate
 miq test                       # Rust → text IR → Lean, end to end
 ```
@@ -23,10 +23,10 @@ miq test                       # Rust → text IR → Lean, end to end
 `miq` is this repository's command line: `cargo run -q -p mithaq-cli --` in a checkout, or `miq`
 after `cargo install --path crates/mithaq-cli`.
 
-**`lean/check.sh`** runs six steps and fails on the first that fails: static bans (`sorry`, `admit`,
+**The checker's gate** (`lean/check.sh`, in the checker's private source, run before every checker release) runs six steps and fails on the first that fails: static bans (`sorry`, `admit`,
 `axiom`, `native_decide`, `import Lean`, `import Mathlib`), `gen-mithaq-ir --check`, `lake build`,
 `leanchecker` over every `Mithaq` module, the axiom audit, and `mithaq-test`. `./check.sh --quick`
-skips `leanchecker` and the audit; it is the tier for a change that does not touch `lean/Mithaq/`.
+skips `leanchecker` and the audit; it is the tier for a change that does not touch the proof library.
 
 **`cargo test --workspace`** needs no database for most tests. The tests that run SQL start a
 private Postgres cluster under `target/` using `initdb` and `pg_ctl` from `PATH`, on a unix socket,
@@ -283,11 +283,17 @@ These suites guard the unified lock plan (`crates/mithaq-planner/src/lockplan/`)
   tightened. To add a pair: two modules
   with the deed under one name, one `verdict(..)` each, `assert_eq!`.
 
-## Continuous integration
+## Gates before a push
 
-| Tier | Runs | When |
-|---|---|---|
-| pull request | `lean/check.sh --quick`, `cargo test --workspace`, `cargo doc` with warnings denied, `miq test` | every pull request |
-| release | the full `lean/check.sh` (with `leanchecker` and the axiom audit), then everything in the pull-request tier | pushes to `main` and tags |
+There is no hosted CI. The `pre-push` hook (`.githooks/pre-push`, enabled with
+`git config core.hooksPath .githooks`) runs the gates for what a push changes:
 
-A pull request that changes a file under `lean/Mithaq/` runs the release tier.
+| a push changes | the hook runs |
+|---|---|
+| `crates/`, `bench/`, `tests/`, `spec/`, `Cargo.*`, `.githooks/` | `cargo test --workspace`, `cargo doc` with warnings denied, `miq test` |
+| only `.md` files | nothing |
+| a tag | every gate |
+
+Where the checker's Lean source is present, the hook also runs its gate (`lean/check.sh`, the full
+one for the proof library or a tag). `git push --no-verify` skips the hook.
+

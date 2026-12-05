@@ -21,13 +21,15 @@ exported as text (`mithaq-ir 1.0`) and judged by a checker written and proved so
 A change is done when the gates for what it touched exit 0.
 
 There is no hosted CI. The `pre-push` hook in `.githooks/` runs these gates for what a push touches
-(the full Lean gate for any tag). Enable it once per clone: `git config core.hooksPath .githooks`.
+(every gate for a tag). Enable it once per clone: `git config core.hooksPath .githooks`.
+
+The checker `mithaq-check` is a prebuilt binary (`scripts/get-mithaq-check.sh`, `docs/CHECKER.md`);
+most gates below need it. Its Lean source is private during the alpha; where it is present (`lean/`),
+its own rules are in `lean/AGENTS.md`.
 
 | You changed | Run |
 |---|---|
-| anything under `lean/Mithaq/` | `cd lean && ./check.sh` |
-| `lean/MithaqCli/`, `lean/tools/` | `cd lean && ./check.sh --quick` |
-| `spec/mithaq-ir-1.0.ebnf` | `cd lean && lake exe gen-mithaq-ir`, copy the generated files into `crates/mithaq-ir/`, then both gates |
+| `spec/mithaq-ir-1.0.ebnf` | needs the checker's source: the codecs are regenerated from it (`lean/AGENTS.md`). Without it, don't change the grammar; open an issue |
 | any Rust | `cargo test --workspace` and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` |
 | a deed, the planner or the exporter | also `cargo run -q -p mithaq-cli -- test` |
 
@@ -39,17 +41,6 @@ the verdicts and draws each refusal on the Rust source (`--raw`: the checker's o
 
 A changed verdict shows as a diff of an `expect.json`. Re-bless (`miq test --bless <suite>`)
 only when the new verdict is the intended one, and say why in the commit.
-
-## Rules of the proof library
-
-- `lean/Mithaq/` imports only `Init` and `Std`. Every module is reachable from `Mithaq.lean`.
-- A statement is proved or absent: the gate refuses `sorry`, `admit`, `axiom` and `native_decide`.
-- The check is one executable function (`Mithaq/Check/`), and the soundness theorems (`Mithaq/Sound/`)
-  are about that function. A rule is added by extending the function and its proof together.
-- JSON, the command line and tests live in `lean/MithaqCli/`, never under `lean/Mithaq/`.
-- After moving, renaming or deleting a `.lean` module, run `lake clean` before the gate.
-- Run Lean with `ulimit -c 0`; a crash of `leanchecker` with exit 139 is a toolchain race, so run
-  the gate again.
 
 ## Rules of the Rust kit
 

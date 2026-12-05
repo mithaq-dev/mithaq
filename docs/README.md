@@ -21,5 +21,5 @@ Where to start depends on what you're doing.
 - **Where a doc and the `mithaq` crate's rustdoc disagree, the rustdoc is right.** Report the
   disagreement.
 - **Each folder of the repository has its own `README.md`** with the details of that folder:
-  [`lean/`](../lean/README.md), [`crates/`](../crates/README.md), [`spec/`](../spec/README.md),
+  [`crates/`](../crates/README.md), [`spec/`](../spec/README.md),
   [`tests/`](../tests/README.md), [`bench/`](../bench/README.md).

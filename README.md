@@ -356,19 +356,19 @@ requests/s and no-locks 189); Mithaq's varied little (4,824 and 1,991 requests/s
 
 | | Measured | How |
 |---|---|---|
-| `mithaq-check` binary | 13.0 MiB, native, no runtime dependency | `ls -l lean/.lake/build/bin/mithaq-check` |
+| `mithaq-check` binary | 13.0 MiB, native, no runtime dependency | `ls -l "$(command -v mithaq-check)"` |
 | start-up | 3 ms | `mithaq-check --help` |
 | the three whole applications (15 deeds of SmallBank, courseware and TPC-C) | 96 ms | `mithaq-check batch < target/classics/whole.miq` |
 | the same, every refusal listed (what `miq check` reads its per-deed verdicts from) | 94 ms | `mithaq-check batch --all < target/classics/whole.miq` |
 | 39 broken variants (one deed's protection taken away inside its whole application), every refusal listed | 1.1 s | `mithaq-check batch --all < target/classics/controls.miq` |
-| the full proof gate: build, independent re-check, axiom audit, 172 checks | 5 min 26 s from a clean build; 94 s when the proof library is unchanged | `cd lean && ./check.sh` |
+| the full proof gate: build, independent re-check, axiom audit, 172 checks | 5 min 26 s from a clean build; 94 s when the proof library is unchanged | run on the checker's Lean source (private during the alpha) before every checker release |
 
 (`cargo test -p mithaq-classics` writes the `target/classics` files; the times are medians of 31
 runs.)
 
 **The proof.** 314 Lean modules, 45,993 constants, 6,193 public theorems; no `sorry`, no custom
 axiom; every constant rests only on `propext`, `Quot.sound` and `Classical.choice`
-(`lean/check.sh` prints this audit).
+(the checker's gate prints this audit before every release).
 
 ## How it works
 
@@ -399,14 +399,14 @@ More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Path | What is there |
 |---|---|
 | [`spec/`](spec) | the grammar of the text IR |
-| [`lean/`](lean) | the proof library `Mithaq`, the checker `mithaq-check`, the gate `check.sh` |
+| the checker `mithaq-check` | a prebuilt binary ([docs/CHECKER.md](docs/CHECKER.md)); its Lean source (the proof library `Mithaq`, the checker, its gate) is private during the alpha |
 | [`crates/`](crates) | `mithaq` (authoring), `mithaq-macros`, `mithaq-ir`, `mithaq-planner`, `mithaq-runtime`, `mithaq-pg` and `mithaq-sqlite` (the keepers), `mithaq-cli` (the command line `miq`, with the conformance runner `miq test`) |
 | [`tests/`](tests) | `bench`: SmallBank, courseware and TPC-C as deeds; `features`: one case per checker feature; `races`: forced-order race tests |
 | [`bench/`](bench) | the venue desk and a hot promotion as hand-written SQL, their Mithaq deeds, and the load generator |
 | [`docs/`](docs) | the documents below |
 
 Each of these folders has its own `README.md` with its layout and notes, down to each part of the
-proof library (`lean/Mithaq/Kernel/`, `Check/`, `Sound/`, …) and each crate.
+crate.
 
 ## Documentation
 
@@ -426,16 +426,16 @@ proof library (`lean/Mithaq/Kernel/`, `Check/`, `Sound/`, …) and each crate.
 ## Building and checking everything
 
 ```sh
-cd lean && ./check.sh                                   # the Lean gate: build, re-check, axiom audit, tests
+scripts/get-mithaq-check.sh                             # the checker (prebuilt; docs/CHECKER.md)
 cargo test --workspace                                  # the Rust gate
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 miq test                                                # Rust to text IR to the Lean checker, end to end
 miq bench                                               # the benchmark, bench/run.sh (needs initdb and pg_ctl on PATH)
 ```
 
-Requirements: [elan](https://github.com/leanprover/elan) (it installs Lean 4.36.0 from
-`lean/lean-toolchain`), Rust 1.82 or later, and for the database tests PostgreSQL's `initdb`,
-`pg_ctl` and `psql` on `PATH`. Tests that need Postgres skip themselves when it is absent.
+Requirements: Rust 1.82 or later, the checker (above), and for the database tests PostgreSQL's
+`initdb`, `pg_ctl` and `psql` on `PATH`. The checker's own gate (build, independent re-check of
+every proof, axiom audit, its tests) runs on its private source before every release. Tests that need Postgres skip themselves when it is absent.
 
 ## License
 
@@ -446,4 +446,4 @@ Mithaq is licensed in two parts ([LICENSE](LICENSE)):
 | the kernel and checker `mithaq-check` (its source is not in this repository; the binary ships with its license) | Business Source License 1.1 | run it to check your own applications, in CI and in production. Not allowed: offering it as a hosted or commercial verification service, or in a competing product. Each version becomes Apache 2.0 four years after its first public release |
 | everything else: the Rust crates, the IR specification, docs, benchmarks, tests | [MIT](LICENSE-MIT) | use it however you like |
 
-Each source file names its license in its `SPDX-License-Identifier` header.
+Everything here except the checker's Lean source is under the MIT License ([LICENSE-MIT](LICENSE-MIT)).
