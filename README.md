@@ -68,13 +68,27 @@ deeds: 1 ok, 0 refused
 ```
 
 You did not write a single lock or retry loop. From the read your decision depends on, Mithaq derived
-a lock on that one coupon record and a commit-time re-check, and the Lean 4 checker proved them
-sufficient against every other command of the application in about 3 ms.
+**two** protections for it: a lock on that one coupon record, and a commit-time re-check of
+`used < cap`. The Lean 4 checker proved them sufficient against every other command of the
+application, in about 3 ms.
 
-**What if a command really does have a race?** When Mithaq cannot derive enough protection (or when
-you ask `miq check target/use-coupon --controls` to test the deed with its derived protection
-stripped away, like the bare SQL handler above), it refuses the build and draws the race directly on
-your Rust source:
+**How do you know the protection is doing real work?** Ask `miq check` to also check the deed's
+**controls**: copies of the same deed with one of its derived protections taken away. A control
+that is refused proves that protection is needed:
+
+```text
+$ miq check target/use-coupon --controls
+ok       use_coupon
+ok       whole
+controls (each a deed with one protection taken away, inside its whole design; a refusal is that protection doing its work):
+ok       use_coupon: without its validation
+ok       use_coupon: without its locks
+refused  use_coupon: without its locks and its validation
+```
+
+The deed itself still passes. Each protection alone is enough, so removing only one still passes.
+Removing both leaves exactly the bare SQL handler above, and the checker refuses it and draws the
+race on your Rust source:
 
 ```text
 error[M0402]: `use_coupon` decides on a `Coupon` and holds nothing
@@ -96,6 +110,9 @@ error[M0402]: `use_coupon` decides on a `Coupon` and holds nothing
    = consequence: use_coupon decided on a value that changed before it committed (a check-then-act race).
    = help, in order of preference: ...
 ```
+
+**The same error appears without `--controls` whenever Mithaq can't derive enough protection for one
+of your commands.** Then it's your real code being refused, before anything is deployed.
 
 That is T1 to T3 caught before anything is deployed, with ordered fixes and `miq explain M0402` for
 the full guide. (`miq` is this repository's CLI — the [Quickstart](#quickstart) installs it, and
