@@ -209,7 +209,23 @@ fn export(package: &str, manifest: Option<&Path>, out: &Path, controls: bool) ->
         Some(m) => cmd.arg("--manifest-path").arg(m),
         None => cmd.args(["-p", package]),
     };
-    let st = cmd.args(["--bin", &format!("{package}-export"), "--", "--out"]).arg(out).status().map_err(|e| format!("cargo: {e}"))?;
+    let mut child = cmd.args(["--bin", &format!("{package}-export"), "--", "--out"]).arg(out).spawn().map_err(|e| format!("cargo: {e}"))?;
+    // `cargo run -q` is silent while it compiles: say so when it takes long (a first build does).
+    let start = std::time::Instant::now();
+    let mut said = false;
+    let st = loop {
+        if let Some(st) = child.try_wait().map_err(|e| format!("cargo: {e}"))? {
+            break st;
+        }
+        if !said && start.elapsed() >= std::time::Duration::from_secs(1) {
+            eprintln!("miq: building {package}'s export (a first build takes a minute or so)...");
+            said = true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    if said {
+        eprintln!("miq: built and exported in {:.0} s", start.elapsed().as_secs_f64());
+    }
     Ok(match st.code() {
         Some(0) => Exported::All,
         Some(c) if c == mithaq_cli::LEFT_OUT as i32 => Exported::LeftOut,
