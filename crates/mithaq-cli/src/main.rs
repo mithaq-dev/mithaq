@@ -154,7 +154,7 @@ fn main() -> ExitCode {
         ["scrub", "--words"] => scrub_words(),
         ["scrub", dir] => scrub(Path::new(dir)),
         _ => Err(match strs.first() {
-            Some(c) if !["check", "explain", "show", "repro", "export", "inspect", "test", "scrub", "bench"].contains(c) => format!("unknown command `{c}` (`miq --help` lists the commands)"),
+            Some(c) if !["check", "explain", "show", "repro", "export", "inspect", "test", "scrub", "bench"].contains(c) => format!("unknown command `{c}`; the commands: check, show, explain, inspect, repro, export, test, scrub, bench (`miq --help` says what each does)"),
             _ => format!("`{}` is missing an argument, or has one too many (`miq --help` shows its form)", strs[0]),
         }),
     };
@@ -237,10 +237,16 @@ fn export_dir(package: &str, manifest: Option<&Path>) -> Result<PathBuf, String>
     Ok(workspace_root(manifest)?.join("target/miq").join(package))
 }
 
+/// The value of a `name = "value"` line of a `Cargo.toml`, whatever follows it (a comment).
+fn name_value(line: &str) -> Option<&str> {
+    let quoted = line.trim().strip_prefix("name")?.trim_start().strip_prefix('=')?.trim_start().strip_prefix('"')?;
+    quoted.split_once('"').map(|(name, _)| name)
+}
+
 /// The `name` of the `[package]` table of a `Cargo.toml`.
 fn package_name(manifest: &str) -> Option<String> {
     let table = manifest.split("\n[").find_map(|t| t.strip_prefix("package]").or_else(|| t.strip_prefix("[package]")))?;
-    table.lines().find_map(|l| Some(l.trim().strip_prefix("name")?.trim_start().strip_prefix('=')?.trim().trim_matches('"').to_string()))
+    table.lines().find_map(name_value).map(str::to_string)
 }
 
 fn export_to(package: &str, rest: &[&str]) -> Result<bool, String> {
@@ -252,7 +258,7 @@ fn export_to(package: &str, rest: &[&str]) -> Result<bool, String> {
 }
 
 fn checker() -> Result<PathBuf, String> {
-    mithaq_cli::checker_path().ok_or_else(|| "mithaq-check not found: install it with scripts/get-mithaq-check.sh (see docs/CHECKER.md), put it on PATH, or set MITHAQ_CHECK to its path".to_string())
+    mithaq_cli::checker_path().ok_or_else(|| "mithaq-check not found: install it with scripts/get-mithaq-check.sh (see docs/CHECKER.md), put it on PATH, or set MITHAQ_CHECK to its path (the script installs into ~/.local/bin unless given --dir: if you ran it, that folder is not on PATH)".to_string())
 }
 
 /// `mithaq-check <args>` on `input`: its standard output, where it exited 0.
@@ -570,7 +576,7 @@ fn repro(rest: &[&str]) -> Result<bool, String> {
 /// The package whose export `./Cargo.toml` declares: the `X` of a binary named `X-export`.
 fn package_here() -> Result<String, String> {
     let manifest = std::fs::read_to_string("Cargo.toml").unwrap_or_default();
-    manifest.lines().filter_map(|l| l.trim().strip_prefix("name")?.trim_start().strip_prefix('=')?.trim().trim_matches('"').strip_suffix("-export")).next().map(str::to_string).ok_or_else(|| "check: nothing to check: no TARGET was given and ./Cargo.toml declares no `<package>-export` binary.\n  miq check FILE.miq    one file\n  miq check DIR         an export's whole.miq\n  miq check PACKAGE     export the package, then check it (e.g. `miq check venue-desk`)".to_string())
+    manifest.lines().filter_map(|l| name_value(l)?.strip_suffix("-export")).next().map(str::to_string).ok_or_else(|| "check: nothing to check: no TARGET was given and ./Cargo.toml declares no `<package>-export` binary.\n  miq check FILE.miq    one file\n  miq check DIR         an export's whole.miq\n  miq check PACKAGE     export the package, then check it (e.g. `miq check venue-desk`)".to_string())
 }
 
 fn check(rest: &[&str]) -> Result<bool, String> {
@@ -621,7 +627,7 @@ fn check(rest: &[&str]) -> Result<bool, String> {
         } else if p.is_dir() && (exported(p) || !manifest.is_file()) {
             p.to_path_buf()
         } else if !p.is_dir() && (t.contains('/') || t.ends_with(".miq")) {
-            return Err(format!("check: {t}: no such file or directory"));
+            return Err(format!("check: {t}: no such file or directory (a TARGET is a package's name, a directory an export was written to, or a FILE.miq; `miq export PACKAGE --out DIR` writes an export)"));
         } else {
             // a package: by its name, or by its directory (one that holds no export)
             let manifest = p.is_dir().then_some(manifest);
@@ -960,6 +966,10 @@ fn inspect(rest: &[&str]) -> Result<bool, String> {
     args.extend(flat.then_some("--flat"));
     args.extend(n.iter().flat_map(|n| ["--deed", n.as_str()]));
     print!("{}", checker_stdout(&checker()?, &args, &input)?);
+    // a deed as the checker read it is in numbers: the same deed in Rust names is `miq show`
+    if let (Some(d), true) = (deed.filter(|d| d.parse::<usize>().is_err()), path.is_dir() && spans_beside(&file).is_some()) {
+        eprintln!("miq: this is `{d}` as the checker read it, in the design's numbers (names.txt beside it says which is which); `miq show {} {d}` prints it on your source lines", path.display());
+    }
     Ok(true)
 }
 
@@ -1254,6 +1264,9 @@ mod tests {
         assert_eq!(package_name("[package]\nname = \"my-app\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"my-app-export\"\n").as_deref(), Some("my-app"));
         assert_eq!(package_name("[workspace]\nmembers = []\n\n[package]\nedition = \"2021\"\nname=\"app\"\n").as_deref(), Some("app"));
         assert_eq!(package_name("[workspace]\nmembers = []\n[[bin]]\nname = \"x\"\n"), None);
+        // a comment after the name is no part of it
+        assert_eq!(name_value("name = \"my-shop-export\"      # always <package>-export"), Some("my-shop-export"));
+        assert_eq!(package_name("[package]\nname = \"app\" # the shop\n").as_deref(), Some("app"));
     }
 
     #[test]

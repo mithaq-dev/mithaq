@@ -16,8 +16,9 @@ Rust kit and the Lean checker share.
 
 ## Notes
 
-- **Don't edit the generated codec by hand.** Change [`spec/mithaq-ir-1.0.ebnf`](../../spec), run
-  `lake exe gen-mithaq-ir --write` in the checker's source (`lean/`, private during the alpha), copy `spec/generated/*.rs` here, then run both gates.
+- **Don't edit the generated codec by hand.** It is generated from
+  [`spec/mithaq-ir-1.0.ebnf`](../../spec) by a tool in the checker's source, which is private during
+  the alpha. To change the format, open an issue ([spec/README.md](../../spec/README.md)).
 - **The Lean side reads exactly what this side prints.** Both codecs come from one grammar, and
   every exported file is round-tripped byte for byte in `miq test`.
 - **The format is described** in [docs/MITHAQ-IR.md](../../docs/MITHAQ-IR.md).

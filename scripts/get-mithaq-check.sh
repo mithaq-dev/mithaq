@@ -5,7 +5,7 @@
 #   scripts/get-mithaq-check.sh [--version V] [--dir DIR]
 #
 # V defaults to this checkout's version (Cargo.toml); DIR to ~/.local/bin. Uses `gh` when it is
-# installed and logged in (needed while the repository is private), `curl` otherwise.
+# installed and logged in, `curl` otherwise.
 set -euo pipefail
 
 repo="mithaq-dev/mithaq"

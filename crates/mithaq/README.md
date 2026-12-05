@@ -70,7 +70,7 @@ app! {
 - **`#[deed]` & `#[deed_fn]`**: Plain Rust functions over `&World<Store>` supporting standard
   comparisons, `!`, `&&`/`||`, `if`, `match`/`if let`/`let .. else`, and compile-time typestate
   helpers, while rejecting `.unwrap()`/`.expect()` at compile time.
-- **4 handles & 5 verbs**: `Query`, `Rec`, `Sel`, `Group`/`Whole`/`Held` with `get`, `require`,
+- **The handles & 5 verbs**: `Query`, `Rec`, `Sel`, `Group`/`Whole`/`Held` with `get`, `require`,
   `ensure`, `lock`/`lock_shared`/`hold`, `insert`/`insert_or_skip`/`insert_or_same`/`put`/
   `insert_each`/`put_each`, `update` (`+=`/`-=` vs `.set`), `delete`, and `snapshot`.
 - **`#[opaque]`**: Pure Rust logic (hashing, normalization, pricing) held by the checker as read.

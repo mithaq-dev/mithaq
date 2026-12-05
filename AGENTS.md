@@ -24,12 +24,12 @@ There is no hosted CI. The `pre-push` hook in `.githooks/` runs these gates for 
 (every gate for a tag). Enable it once per clone: `git config core.hooksPath .githooks`.
 
 The checker `mithaq-check` is a prebuilt binary (`scripts/get-mithaq-check.sh`, `docs/CHECKER.md`);
-most gates below need it. Its Lean source is private during the alpha; where it is present (`lean/`),
-its own rules are in `lean/AGENTS.md`.
+most gates below need it. Its Lean source is private during the alpha and is not in the public
+repository; where it is present, it carries its own agent rules.
 
 | You changed | Run |
 |---|---|
-| `spec/mithaq-ir-1.0.ebnf` | needs the checker's source: the codecs are regenerated from it (`lean/AGENTS.md`). Without it, don't change the grammar; open an issue |
+| `spec/mithaq-ir-1.0.ebnf` | needs the checker's source: the codecs are regenerated from it. Without it, don't change the grammar; open an issue |
 | any Rust | `cargo test --workspace` and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` |
 | a deed, the planner or the exporter | also `cargo run -q -p mithaq-cli -- test` |
 

@@ -37,7 +37,8 @@ printed by `miq check` or read from an exported design.
 **What it doesn't do:** it doesn't decide whether your rules are the right ones (a closed room
 being unbookable is your business test, not a proof), it isn't an HTTP framework, and it doesn't
 migrate your schema. It also can't see writes made outside Mithaq: every command that changes the
-data must be a deed, or be declared (see the porting guide's rung 5).
+data must be a deed, or be declared as outside Mithaq (rung 5 of
+[the five-rung ladder](PORTING-AND-GAP-REPORT.md#while-a-gap-is-open-the-five-rung-ladder)).
 
 **How long:** about ten minutes to a first passing deed ([section 2](#2-a-first-deed-in-ten-minutes)),
 an afternoon to read sections 3 to 8 and write real ones.
@@ -80,10 +81,11 @@ function that runs.
 | **deed** | one command, a Rust function that reads, tests and writes | `use_coupon` | a transaction's body, but traced |
 | **kind** / **record** | a type of stored value / one stored value | `Coupon` / coupon 7 | table / row |
 | **arena** | a set of kinds one store keeps, inside which a commit is atomic | everything in one database | a database |
-| **keeper** | whatever keeps an arena and takes its commits | Postgres through `mithaq-pg`; SQLite through `mithaq-sqlite` | a resource manager |
+| **keeper** | whatever keeps an arena and takes its commits | Postgres through `mithaq-pg`; SQLite through `mithaq-sqlite` | a store adapter: a database driver plus its transactions |
 | **design** | the whole application as the checker reads it | `whole.miq` | — |
 | **precondition** | a test a decision depends on | `c.used < c.cap` | a guard |
 | **protection** | what keeps a precondition true from its read to the commit | a lock on coupon 7 | isolation |
+| **validation** | a re-check at commit of what a decision read; if it changed, the request decides again | `used < cap` is read again in the commit statement | the version check of optimistic locking |
 
 Protection comes in three families, kept apart everywhere:
 
@@ -98,23 +100,18 @@ without protection, both read `used = 0` under `cap = 1` and both commit: `used 
 derives a lock on that one coupon record and a re-check at commit, and the checker proves them
 sufficient against every other deed of the application.
 
-### The trade-off, stated up front: a decidable checker with no solver
+### What a refusal can mean
 
-Most verification tools hand the hard part to an SMT solver such as Z3. Mithaq does not. The
-checker is a total, decidable Lean function over explicit rules, each proved sound once.
+A pass is never wrong about your design. A refusal is one of three things, in this order of
+likelihood:
 
-| What that buys | What it costs |
-|---|---|
-| **A small trusted base.** No solver sits between your code and the verdict; the proof rests on Lean's kernel and three standard axioms. | **Sound, and incomplete by design.** The checker accepts the patterns it has a proved rule for. A correct deed written in a shape with no rule is refused. |
-| **Determinism.** The same design gets the same verdict in the same time: milliseconds for an application, about a second for dozens of broken variants. There is no solver timeout to tune and no flaky run. | **Idioms matter.** Two spellings that mean the same thing can get different verdicts ([section 7](#7-write-this-not-that)). |
-| **Explainable refusals.** A refusal names a rule, a read and a write, and is drawn on your source line. | **Some shapes need an explicit escape hatch** ([section 8](#8-escape-hatches-and-honest-boundaries)). |
-
-Sound means a pass is never wrong about the design. Incomplete means a refusal is one of three
-things, in this order of likelihood:
-
-1. the deed is in a shape with no rule, and another spelling passes;
+1. the deed is in a shape Mithaq has no rule for yet, and another spelling passes;
 2. the application has a real race;
 3. Mithaq cannot express something legitimate: a **gap**, worth reporting.
+
+The first exists because the checker accepts only the patterns it has a proved rule for, so two
+spellings that mean the same thing can get different verdicts.
+[Section 8](#why-some-correct-code-is-refused-a-checker-with-no-solver) says what that design buys.
 
 *Example of the first.* This deed is safe, since a key never changes, and it is refused `M0402`
 when another deed writes any field of `Coupon`:
@@ -127,7 +124,8 @@ world.insert(Order::new().id(req.order).coupon_id(Some(req.coupon)).paid(true));
 
 The planner holds nothing for a key that cannot change; the checker has no rule that says a write
 may copy a value read from an unheld record. Writing the request's value, which is the same key,
-passes. Knowing the idioms of sections 5 to 7 in advance avoids most such detours, and
+passes, and `miq check` prints that rewrite as a `= tip:` under the refusal. Knowing the idioms of
+sections 5 to 7 in advance avoids most such detours, and
 [ROADMAP-0.3.md](ROADMAP-0.3.md) explains how 0.3 removes this class of refusal.
 
 Two more things a pass does **not** say, so that nothing is over-read:
@@ -136,10 +134,7 @@ Two more things a pass does **not** say, so that nothing is over-read:
   exported design and assume the store keeps its contract. [ARCHITECTURE.md](ARCHITECTURE.md) and
   [TESTING.md](TESTING.md) say how each is tested.
 - **A pass lists what it assumed.** Each verdict names the assumptions about the store and the
-  runtime that the proof used ([ASSUMPTIONS.md](ASSUMPTIONS.md)). One optional hook,
-  `hooks::ArenaPredicate` with `PredicateTrust::SmtChecked`, lets an application declare an
-  invariant certified by an external solver; it is then reported by name
-  (`SmtCheckedPredicatesValid`), never trusted silently. Nothing else involves a solver.
+  runtime that the proof used ([ASSUMPTIONS.md](ASSUMPTIONS.md)).
 
 ---
 
@@ -147,14 +142,49 @@ Two more things a pass does **not** say, so that nothing is over-read:
 
 **Before you start.** You need Rust 1.82 or later and the checker `mithaq-check`, a prebuilt binary
 ([CHECKER.md](CHECKER.md)). Postgres is needed only to run on Postgres; checking and the in-memory
-runner need no database. In a checkout of this repository, once:
+runner need no database. The checker binary is Linux x86_64 only for now
+([other platforms](CHECKER.md#other-platforms)). In a checkout of this repository, once:
 
 ```sh
-scripts/get-mithaq-check.sh                # the checker: download and verify it
+scripts/get-mithaq-check.sh                # the checker, into ~/.local/bin: download and verify it
 cargo install --path crates/mithaq-cli     # `miq`, the command line
 ```
 
-Then the deed:
+**Make a crate beside the checkout.** Not inside it: Cargo would stop with `current package
+believes it's in a workspace when it's not`.
+
+```sh
+cargo new --lib my-shop && cd my-shop
+```
+
+Add these lines to its `Cargo.toml`. The paths assume the checkout is the folder `mithaq` next to
+`my-shop`:
+
+```toml
+[dependencies]
+mithaq         = { path = "../mithaq/crates/mithaq" }          # authoring: #[store], #[kind], #[deed]
+mithaq-runtime = { path = "../mithaq/crates/mithaq-runtime" }  # the in-memory runner
+mithaq-pg      = { path = "../mithaq/crates/mithaq-pg" }       # the Postgres keeper
+mithaq-cli     = { path = "../mithaq/crates/mithaq-cli" }      # export_main
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }                 # deeds run async
+
+[[bin]]
+name = "my-shop-export"      # always <package>-export: `miq check` runs it
+path = "src/bin/export.rs"
+```
+
+```rust
+// src/bin/export.rs: prints the application as the checker reads it
+use mithaq_pg::PostgresStore as _;
+
+fn main() -> std::process::ExitCode {
+    mithaq_cli::export_main(&my_shop::Shop::catalog(), &my_shop::Shop::deployment())
+}
+```
+
+Then the deed, as the whole of `src/lib.rs`:
 
 ```rust
 use mithaq::prelude::*;
@@ -200,34 +230,61 @@ app! {
 }
 ```
 
-No lock, isolation level or retry loop is written. Add the export binary and the `Cargo.toml` lines
-of [the porting guide, step 1](PORTING-AND-GAP-REPORT.md#1-set-up-the-crate-once), then:
+No lock, isolation level or retry loop is written. (`ids = natural` says a coupon's id may be used
+again after a delete; [section 3](#declarations) lists the other choices.) In the crate's folder (the first build takes
+about a minute, a later check well under a second):
 
 ```text
-$ miq check my-shop --all
+$ miq check
+exported 1 deeds to …/my-shop/target/miq/my-shop/whole.miq (…)
 ok       use_coupon
 ok       whole
 deeds: 1 ok, 0 refused
 ```
 
-`miq inspect target/miq/my-shop --deed use_coupon` shows what was proved: the deed holds
-`lock a0 k0 g0 [in0]` (the coupon record named by the request) and a validation of its read.
+`miq show use_coupon` prints what was traced and derived, on your source lines: the deed's three
+paths (it commits, it refuses `CouponSpent`, it refuses `NoCoupon`) and the lock its commit takes:
 
-Run it with no database, then on Postgres. Callers pass plain structs and get plain results:
+```text
+locks its commit takes (in the whole design; a derived lock comes from the read at its line):
+  lock         Coupon           src/lib.rs:30  (derived)
+```
+
+`miq inspect target/miq/my-shop --deed use_coupon` shows the same deed as the checker read it, in
+numbers: `lock a0 k0 g0 [in0]` is that lock on the coupon record the request names, and
+`readSetValidation()` is the validation of its read.
+
+**Run it with no database.** Callers pass plain structs and get plain results:
 
 ```rust
+// tests/first.rs
 use mithaq_runtime::{InMemoryStore as _, Seed};
+use my_shop::*;
 
-let app = Shop::in_memory().with(Seed::new().put(Coupon { id: CouponId(7), cap: 1, used: 0 }));
-let first = app.run(use_coupon, UseCoupon { coupon: CouponId(7) }).await.expect("no store fault");
-assert_eq!(first, Ok(()));
-let second = app.run(use_coupon, UseCoupon { coupon: CouponId(7) }).await.expect("no store fault");
-assert_eq!(second, Err(Refuse::CouponSpent));
+#[tokio::test]
+async fn the_second_use_is_refused() {
+    let app = Shop::in_memory().with(Seed::new().put(Coupon { id: CouponId(7), cap: 1, used: 0 }));
+    let first = app.run(use_coupon, UseCoupon { coupon: CouponId(7) }).await.expect("no store fault");
+    assert_eq!(first, Ok(()));
+    let second = app.run(use_coupon, UseCoupon { coupon: CouponId(7) }).await.expect("no store fault");
+    assert_eq!(second, Err(Refuse::CouponSpent));
+}
+```
+
+`cargo test` answers `test result: ok. 1 passed`.
+
+**Then on Postgres.** Mithaq doesn't create or migrate Postgres tables: you create them, and
+`connect` checks at startup that they match the kinds and refuses to start where they don't.
+
+```sql
+CREATE TABLE coupons (id int8 PRIMARY KEY, cap int8 NOT NULL, used int8 NOT NULL);
 ```
 
 ```rust
 use mithaq_pg::{Pool, PostgresStore as _};
 
+// the second argument is a delay added to every round trip (the benchmarks use it to model a
+// distant database); an application passes zero
 let app = Shop::connect(Pool::new(&url, std::time::Duration::ZERO)).await?;   // checks the schema
 let out: Result<(), Refuse> = app.run(use_coupon, UseCoupon { coupon: CouponId(7) }).await?;
 ```
@@ -816,7 +873,25 @@ the design or by `miq check`, so a reviewer sees it.
 | `#[deed(isolation = serializable)]` | run under the store's serializable isolation | retries; every writer of every kind the deed reads must be marked the same | the export refuses an unsafe mix |
 | `hooks::OutboxEntry`, `hooks::state_machine`, `hooks::Pool` | an effect in another store; typed transitions; a sharded counter | their own declarations | the design |
 
-The boundaries of 0.2, each with what to do today. [ROADMAP-0.3.md](ROADMAP-0.3.md) says why each
+### Why some correct code is refused: a checker with no solver
+
+Most verification tools hand the hard part to an SMT solver such as Z3 (a program that searches
+for a proof on its own, and may time out). Mithaq does not. The checker is a fixed set of rules,
+each proved sound once, and it always answers.
+
+| What that buys | What it costs |
+|---|---|
+| **A small trusted base.** No solver sits between your code and the verdict; the proof rests on Lean's kernel and three standard axioms. | **Sound, and incomplete by design.** The checker accepts the patterns it has a proved rule for. A correct deed written in a shape with no rule is refused. |
+| **Determinism.** The same design gets the same verdict in the same time: milliseconds for an application, about a second for dozens of broken variants. There is no solver timeout to tune and no flaky run. | **Idioms matter.** Two spellings that mean the same thing can get different verdicts ([section 7](#7-write-this-not-that)). |
+| **Explainable refusals.** A refusal names a rule, a read and a write, and is drawn on your source line. | **Some shapes need an explicit escape hatch** (the table above). |
+
+One optional hook, `hooks::ArenaPredicate` with `PredicateTrust::SmtChecked`, lets an application
+declare an invariant certified by an external solver; it is then reported by name
+(`SmtCheckedPredicatesValid`), never trusted silently. Nothing else involves a solver.
+
+### The boundaries of 0.2
+
+Each with what to do today. [ROADMAP-0.3.md](ROADMAP-0.3.md) says why each
 exists and which change removes it.
 
 | Boundary | What you see | Today |
@@ -824,7 +899,7 @@ exists and which change removes it.
 | a loop of deletes over a locked group | `M0301` | `world.delete(sel)` |
 | a running total used after a loop as a stored value | a pass about a different write | insert zero, then a delta; or fold a selection |
 | a key built from a request value and an item value, `K::key(req.a, item.b)` | passes on commit-time re-checks; `unnamed locks (omitted from IR)` | lock `K::group(req.a)` and read through it |
-| a key read back and copied into a write | `M0402` | copy the request's value |
+| a key read back and copied into a write | `M0402`, with a `= tip:` naming the value | copy the request's value |
 | many sequential `if let Some` | 2^N paths, an export warning | `insert_or_skip` then `update`; value-level choices |
 | a fine-grained plan with no proved rule | a refusal, not a coarser pass | coarsen by hand: [the five-rung ladder](PORTING-AND-GAP-REPORT.md#while-a-gap-is-open-the-five-rung-ladder) |
 | a lock over a range; a walk of unknown depth; products of stored fields | refusals | [known gaps](PORTING-AND-GAP-REPORT.md#known-gaps-02-alpha) |
@@ -863,13 +938,15 @@ miq check my-shop --all --controls --deny-anomalies Wallet,Coupon    # the close
 | `--incremental` | answer from a cache where a design is unchanged |
 
 A target is a package (`my-shop`, exported to `target/miq/my-shop`), a directory holding an
-export, or one `.miq` file. Exit code 0: everything passes; 1: something is refused or was left out
+export, or one `.miq` file; with none, it is the package of `./Cargo.toml`. A deed's line says `ok`
+or `REFUSED`; a control's says `ok` or `refused` in small letters, because a refused control is the
+expected answer. Exit code 0: everything passes; 1: something is refused or was left out
 of the export; 2: usage or a failed tool.
 
 | Command | Use it to |
 |---|---|
 | `miq show PKG deed [deed..]` | see a deed's paths. Several deeds export once; `miq show target/miq/PKG deed` reads the last export with no export at all |
-| `miq inspect DIR --deed NAME` | read one deed as the checker read it, with its locks |
+| `miq inspect DIR --deed NAME` | read one deed as the checker read it, in the design's numbers, with its locks. `miq show` is the same deed in Rust names |
 | `miq explain [CODE]` | read a code's page, or list all codes |
 | `miq repro CODE` or `miq repro PKG DEED` | print a forced-order race test for Postgres (`Conn::pause`) to adapt |
 | `miq export PKG [--out DIR]` | export only, with controls |

@@ -112,7 +112,7 @@ in `cases`). If the checker cannot take that form, the next layer is the checker
 
 The exporter now prints the guarded re-check, `require any [not(?r0.1), r0.1 == in1] else c8`, and
 keys the guarded write by the carried input (`set k1[in1].2 -= 1`); the checker accepts that form
-(`pinsWhereHeld` in `lean/Mithaq/Check/Locking/Rules.lean`, proved in `lean/Mithaq/Sound/Locking.lean`).
+(the rule `pinsWhereHeld`, with its soundness proof, in the checker's source).
 Sections 1 to 7 are kept as written.
 
 With this report's two deeds, `mithaq-conf check` now prints `ok delete_part`, and still refuses

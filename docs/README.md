@@ -11,6 +11,8 @@ Where to start depends on what you're doing.
 | read or write the `.miq` format | [MITHAQ-IR.md](MITHAQ-IR.md) |
 | know how each part is tested, and add a test | [TESTING.md](TESTING.md) |
 | look up a term (deed, keeper, arena, fold, …) | [GLOSSARY.md](GLOSSARY.md) |
+| install the checker, or find out why `miq` can't see it | [CHECKER.md](CHECKER.md) |
+| see one command by hand and as a deed, which tests go, and how other tools compare | [COMPARED.md](COMPARED.md) |
 | see why 0.2 refuses some correct shapes, and what 0.3 changes | [ROADMAP-0.3.md](ROADMAP-0.3.md) |
 
 `neutral-vocabulary.txt` is the list of words a gap report's reproduction may use (checked by

@@ -415,6 +415,8 @@ fn declaration_words(item: &Value) -> String {
 fn fill(text: &str, a: &str, b: &str, kind: &str) -> String {
     // `{K}` is a kind's name in code: the kind where it is known, `K` where it is not
     let k = if kind.is_empty() || kind == "record" { "K" } else { kind };
+    // no kind is known (a code's page, the list of codes): `record records` is `records`
+    let text = if kind == "record" { text.replace("`{kind}` records", "records").replace("{kind} records", "records") } else { text.to_string() };
     text.replace("{a}", a).replace("{b}", b).replace("{kind}", kind).replace("{K}", k).replace("{decl}", "a declaration of the design")
 }
 
@@ -876,6 +878,32 @@ fn loop_tip(d: &DeedSpans, kind: &str, skipped: &[&Item]) -> Option<String> {
     (looped && same).then(|| format!("tip: the write is a loop over `{kind}` records (`sel.for_each(|r| world.delete(r))`), and the group's lock is not counted for a write per record: write the selection in one call, `world.delete(sel)` (or `world.update(sel, ..)`), which is checked as a scan of the group under its lock"))
 }
 
+/// A read by key that no precondition decides on, used only by a write: where the write copies the
+/// key read back (`coupon.id`), the request's value is the same key, and using it reads nothing.
+fn key_copy_tip(read: &Item, group: &[&Value]) -> Option<String> {
+    let only_writes = group.iter().all(|r| r["item"]["tag"] == "write");
+    if read.what != "read by key" || read.fields.len() != 1 || !only_writes {
+        return None;
+    }
+    // the value the read was keyed by, from its source line: `K::key(req.coupon)`
+    let keyed_by = read.span.as_ref().and_then(|s| {
+        let rest = s.text.split_once("::key(")?.1;
+        let mut depth = 1;
+        let end = rest.char_indices().find_map(|(i, c)| {
+            depth += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            (depth == 0).then_some(i)
+        })?;
+        Some(rest[..end].trim().to_string()).filter(|a| !a.is_empty())
+    });
+    let (f, k) = (&read.fields[0], &read.kind);
+    let instead = keyed_by.map_or("the value the read was keyed by".to_string(), |a| format!("`{a}`"));
+    Some(format!("tip: the write uses only `{f}` of the `{k}` it read. If `{f}` is the key of `{k}`, write {instead} instead of the field read back: it is the same value, a key never changes, and the write then rests on no read"))
+}
+
 fn render_group(group: &[&Value], ctx: &Ctx, said: &mut Said) -> String {
     let r = group[0];
     let (rule, lack) = (r["rule"].as_str().unwrap_or("?"), lack_name(r));
@@ -1015,6 +1043,10 @@ fn render_group(group: &[&Value], ctx: &Ctx, said: &mut Said) -> String {
         if let Some(t) = loop_tip(d, &kind, &skipped) {
             notes.push(t);
         }
+    }
+    // a write that copies a key read back: the request's value is the same key
+    if let (Some((_, item)), "readsFact", false) = (read, lack, ctx.is_control()) {
+        notes.extend(key_copy_tip(item, group));
     }
     // a lock the store takes on the kind that the IR could not name: the checker never saw it
     if let (Some(d), "writerNotLocked" | "readNotLocked") = (place, lack) {
@@ -1419,6 +1451,26 @@ mod tests {
             }
         }
         assert!(seen > 0 || !root.join("tests/bench").exists(), "the suites expect refusals");
+    }
+
+    #[test]
+    fn a_write_that_copies_a_key_read_back_is_told_to_use_the_request_value() {
+        let read = Item { kind: "Coupon".into(), what: "read by key".into(), fields: vec!["id".into()], span: span("src/lib.rs", 56, 5, "let coupon = world.require(Coupon::key(req.coupon), Refuse::NoCoupon)?;"), ..Item::default() };
+        let (write, precondition) = (json!({"item": {"tag": "write", "writePath": [0]}}), json!({"item": {"tag": "precondition", "idx": 1}}));
+        let tip = key_copy_tip(&read, &[&write]).expect("a tip");
+        assert!(tip.starts_with("tip: the write uses only `id` of the `Coupon` it read.") && tip.contains("write `req.coupon` instead of the field read back"), "{tip}");
+        // a precondition decides on the read, or the read is of more than one field: no tip
+        assert_eq!(key_copy_tip(&read, &[&write, &precondition]), None);
+        assert_eq!(key_copy_tip(&Item { fields: vec!["used".into(), "cap".into()], ..read.clone() }, &[&write]), None);
+        // no source line to read the key from: said in words
+        assert!(key_copy_tip(&Item { span: None, ..read }, &[&write]).unwrap().contains("write the value the read was keyed by instead"));
+    }
+
+    #[test]
+    fn a_page_with_no_kind_known_says_records_once() {
+        let (list, page) = (explain(None).unwrap(), explain(Some("M0406")).unwrap());
+        assert!(!list.contains("record records") && !page.contains("record records"), "{list}{page}");
+        assert!(list.contains("a deed selects records that no lock can name") && page.starts_with("M0406: records can appear in the set deed A decided on\n"), "{list}{page}");
     }
 
     #[test]

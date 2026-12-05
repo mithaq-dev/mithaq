@@ -3,7 +3,17 @@
 All notable changes to Mithaq are recorded here. The project follows semantic versioning; before
 1.0 a minor version may break the API.
 
+Entries name files of the checker's Lean source (`lean/…`) for the record. That source is private
+during the alpha, so those paths are not in the public repository.
+
 ## Unreleased
+
+- **First-hour fixes from a fresh-user audit.** The README's first `miq check` command now shows its
+  export step; ONBOARDING §2 holds the whole crate setup (`cargo new`, `Cargo.toml`, the export
+  binary), run beside a checkout; the README's comparisons moved to `docs/COMPARED.md`. `miq`: an
+  `M0402` whose write only copies a key read back prints a tip naming the request value to write;
+  `miq check` with no target accepts a comment after the export binary's name; `miq inspect` points
+  at `miq show`; an unknown command lists the commands; `miq explain` says `records`.
 
 - **Keepers are general: a keeper's offer alone decides what its arena is planned with.** No store
   is named in the planner, the exporter or the checker any more. `Offer` gains `mechanisms`

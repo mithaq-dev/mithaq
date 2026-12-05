@@ -23,10 +23,18 @@ miq test                       # Rust → text IR → Lean, end to end
 `miq` is this repository's command line: `cargo run -q -p mithaq-cli --` in a checkout, or `miq`
 after `cargo install --path crates/mithaq-cli`.
 
-**The checker's gate** (`lean/check.sh`, in the checker's private source, run before every checker release) runs six steps and fails on the first that fails: static bans (`sorry`, `admit`,
-`axiom`, `native_decide`, `import Lean`, `import Mathlib`), `gen-mithaq-ir --check`, `lake build`,
-`leanchecker` over every `Mithaq` module, the axiom audit, and `mithaq-test`. `./check.sh --quick`
-skips `leanchecker` and the audit; it is the tier for a change that does not touch the proof library.
+Two more commands complete the list: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
+(the rustdoc must build without a warning) and `miq bench` (the benchmark, `bench/run.sh`).
+
+**Requirements:** Rust 1.82 or later and the checker. The database tests and the benchmark also need
+PostgreSQL's `initdb`, `pg_ctl` and `psql` on `PATH`; tests that need Postgres skip themselves when
+it is absent.
+
+**The checker's gate** runs on the checker's source, which is private during the alpha, before
+every checker release. It has six steps and fails on the first that fails: static bans (`sorry`,
+`admit`, `axiom`, `native_decide`, `import Lean`, `import Mathlib`), the generated codecs against
+the grammar, the build, Lean's independent `leanchecker` over every module of the proof library,
+the axiom audit, and the executable tests `mithaq-test`.
 
 **`cargo test --workspace`** needs no database for most tests. The tests that run SQL start a
 private Postgres cluster under `target/` using `initdb` and `pg_ctl` from `PATH`, on a unix socket,
@@ -107,7 +115,7 @@ not in the proof.
 | # | Family | Example | Covered by |
 |---|---|---|---|
 | 01 | locks and granules | a shared lock on a course's group while enrolling | classics (`enroll`, `deregister`, `cancel_course`, `payment`, `delivery`), venue desk, controls |
-| 01 | a lock on the owner's record keeping the owner's records of a kind (`regionLocked`) | `add_note` holds owner 1 and asks that no note of owner 1 has the title | `tests/features/tests/parent_lock_children.rs` (export, controls, live Postgres `pg_locks` and forced-order races) and four `decide` trials in `lean/Mithaq/Check/Trials/Part5.lean` (`ParentLockChildren`) |
+| 01 | a lock on the owner's record keeping the owner's records of a kind (`regionLocked`) | `add_note` holds owner 1 and asks that no note of owner 1 has the title | `tests/features/tests/parent_lock_children.rs` (export, controls, live Postgres `pg_locks` and forced-order races) and four `decide` trials in the checker's source (`ParentLockChildren`) |
 | 02 | field-scoped locks | a lock on `Wallet.balance` that leaves `Wallet.label` writable | IR level |
 | 03 | dependent locks | TPC-C `payment` locks the customer it found by last name | classics (`payment`, `delivery`) |
 | 04 | optimistic validation | a scan re-checked at commit | classics (12 read-set validations), controls "without its validation" |
@@ -294,6 +302,6 @@ There is no hosted CI. The `pre-push` hook (`.githooks/pre-push`, enabled with
 | only `.md` files | nothing |
 | a tag | every gate |
 
-Where the checker's Lean source is present, the hook also runs its gate (`lean/check.sh`, the full
-one for the proof library or a tag). `git push --no-verify` skips the hook.
+Where the checker's Lean source is present, the hook also runs its gate (the full one for the
+proof library or a tag). `git push --no-verify` skips the hook.
 

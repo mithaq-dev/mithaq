@@ -50,7 +50,8 @@ to by name.
 header (sections 1 to 5) explains the notation; each record and union carries both the abstract
 syntax (fields and types) and the concrete syntax (a template).
 
-Everything else is generated from it by `lake exe gen-mithaq-ir`, part of the checker's source:
+Everything else is generated from it by a generator that is part of the checker's source (private
+during the alpha):
 
 | Generated file | What it is |
 |---|---|
@@ -59,7 +60,7 @@ Everything else is generated from it by `lake exe gen-mithaq-ir`, part of the ch
 | `crates/mithaq-ir/src/text_ir/` | the same Rust printer, vendored for the crate |
 | `crates/mithaq-ir/schema/mithaq-ir-1.0.ebnf` | the grammar, vendored for the crate |
 
-Two gates keep the copies honest: `lake exe gen-mithaq-ir --check` (part of the checker's gate) fails if
+Two gates keep the copies honest: the checker's gate fails if
 a generated file differs from what the grammar generates, and a test of `mithaq-ir` fails if a
 vendored copy differs from `spec/`.
 
@@ -161,14 +162,10 @@ refusal on those lines and `miq show` prints the paths. Neither file is part of 
 
 ## Changing the format
 
-The format changes only together with the checker, so these steps run where its source is
-(`lean/`; private during the alpha). Without it, propose the change in an issue.
-
-1. Edit `spec/mithaq-ir-1.0.ebnf`.
-2. `cd lean && lake exe gen-mithaq-ir` regenerates the Lean and Rust codecs.
-3. Copy `spec/generated/*.rs` and the grammar into `crates/mithaq-ir/` (the drift test names the
-   files that differ).
-4. Run `lean/check.sh` and `cargo test -p mithaq-ir`.
+The format changes only together with the checker: its codecs are generated from the grammar by
+a tool in the checker's source, which is private during the alpha. To propose a change, open an
+issue (Idea) with the grammar change ([spec/README.md](../spec/README.md)). The drift test of
+`mithaq-ir` (`cargo test -p mithaq-ir`) names any vendored file that differs from `spec/`.
 
 A change that an existing reader would reject, or that changes the meaning of existing text, needs a
 new version line. A reader refuses any other header (`mithaq-check` exits 2 with

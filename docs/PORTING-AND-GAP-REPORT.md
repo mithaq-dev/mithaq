@@ -97,7 +97,9 @@ ship.
 
 ```toml
 # Cargo.toml of the port. <mithaq> is the path from this file's directory to the Mithaq checkout
-# (or to your vendored copy of it): `../..` for a crate two levels inside the checkout.
+# (or to your vendored copy of it): `../mithaq` for a crate beside a checkout named `mithaq`. A crate
+# inside the checkout must also be listed in the checkout's `[workspace] members`, or Cargo stops with
+# "current package believes it's in a workspace when it's not".
 [dependencies]
 mithaq = { path = "<mithaq>/crates/mithaq" }                  # authoring: #[store], #[kind], #[deed], World
 mithaq-runtime = { path = "<mithaq>/crates/mithaq-runtime" }  # in-memory runner: Store::in_memory, Seed
@@ -106,7 +108,7 @@ mithaq-cli = { path = "<mithaq>/crates/mithaq-cli" }          # export_main
 mithaq-pg = { path = "<mithaq>/crates/mithaq-pg" }            # Postgres: Store::connect, Pool, PgApp
 # mithaq-sqlite = { path = "<mithaq>/crates/mithaq-sqlite" }  # SQLite: Store::sqlite, SqliteApp
 
-[dev-dependencies]                     # Postgres only: for the tests of step 7
+[dev-dependencies]                     # tokio: for every async test (in memory too); tokio-postgres: Postgres only, step 7
 tokio = { version = "1", features = ["full"] }
 tokio-postgres = "0.7"
 
@@ -1458,7 +1460,7 @@ miq scrub gap-range-lock-overlap/
 3. **Write the case first, failing:** the reproduction as a passing deed with its exact expectation,
    one break with a single change and its exact refusal, and a race test if a store assumption is
    involved.
-4. **Implement and prove.** A checker or kernel change passes `lean/check.sh`, with its soundness
+4. **Implement and prove.** A checker or kernel change passes the checker's own gate, with its soundness
    proof.
 5. **Close the loop.** The table above gains a row, so the next porter finds the form unaided.
 

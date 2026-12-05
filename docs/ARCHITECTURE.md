@@ -80,10 +80,10 @@ conformance, idempotence, sagas and constraint enforcement.
 modules that re-export a directory and `Mithaq.lean` itself.)
 
 `MithaqCli` is everything that is not proof: the generated text codec, JSON answers, the command
-line, and the executable tests (`mithaq-test`). `tools/GenTextIr` generates the codecs from the
-grammar; `tools/AxiomAudit.lean` lists the axioms under every constant.
+line, and the executable tests (`mithaq-test`). Two tools beside it generate the codecs from the
+grammar and list the axioms under every constant.
 
-The checker's gate (`lean/check.sh`) runs before every release. It bans `sorry`, `admit`, custom axioms and `native_decide`, checks the
+The checker's gate runs on its source (private during the alpha) before every release. It bans `sorry`, `admit`, custom axioms and `native_decide`, checks the
 generated codecs against the grammar, builds, re-checks every module with Lean's independent
 `leanchecker`, audits that every constant rests only on `propext`, `Quot.sound` and
 `Classical.choice`, and runs `mithaq-test`.
