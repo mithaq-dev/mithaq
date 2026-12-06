@@ -17,6 +17,7 @@ pub mod name_per_owner;
 pub mod nullable_lock;
 pub mod one_marked;
 pub mod parent_lock_children;
+pub mod pay_for_booking;
 pub mod unique_name;
 pub mod whole_lock;
 
@@ -52,6 +53,7 @@ pub const TABLES: &[(&str, &str)] = &[
     ("Total", "totals"),
     ("Holder", "holders"),
     ("Note", "notes"),
+    ("Payment", "payments"),
 ];
 
 /// The tables.

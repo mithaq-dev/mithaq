@@ -1,0 +1,212 @@
+mithaq-ir 1.0
+%1340cfdd1c: CostDefaults = costDefaults {
+ confluence: 0
+ structuralInvariant: 1
+ optimisticCas: 5
+ narrowLock: 20
+ fieldLock: 40
+ sharedFieldLock: 10
+ wholeKindLock: 200
+}
+%bb8e3a6217: DeedProtections = deedProtections(pessimistic=[
+  lock a0 k2 g0 [in0]
+ ], optimistic=[
+  readSetValidation()
+])
+item "whole" design {
+ time: 999999
+ clock: 999999
+ kinds: [
+  kind {
+   kind: 0
+   arena: 0
+   fields: [0, 1, 2]
+   arrive: true
+   leave: true
+   granularities: [byKey]
+   ids: callerSupplied
+  }
+  kind {
+   kind: 1
+   arena: 1
+   fields: [0, 1]
+   arrive: true
+   leave: false
+   granularities: [byKey]
+   ids: derived
+  }
+  kind {
+   kind: 2
+   arena: 0
+   fields: [0, 1, 2, 3, 4]
+   arrive: true
+   leave: false
+   raise: [3, 4]
+   lower: [3, 4]
+   optional: [3, 4]
+   fill: [3, 4]
+   granularities: [byKey, byFields([0])]
+   ids: callerSupplied
+  }
+  kind {
+   kind: 3
+   arena: 0
+   fields: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+   arrive: true
+   leave: false
+   granularities: [byKey]
+  }
+  kind {
+   kind: 10000
+   arena: 1
+   fields: [0, 1]
+   arrive: false
+   leave: false
+   message: true
+  }
+ ]
+ arenas: [
+  arena {
+   arena: 0
+   readable: true
+   required: [
+    optimistic(readValidation(1))
+   ]
+   runs: [
+    optimistic(readValidation(1))
+   ]
+   outbox: 3
+  }
+  arena {
+   arena: 1
+   readable: true
+  }
+  arena {
+   arena: 2
+   readable: true
+   runs: [
+    optimistic(readValidation(1))
+   ]
+  }
+ ]
+ deeds: [
+  deed {
+   permission: 1
+   locked: true
+   decidesIn: 0
+   protections: deedProtections(pessimistic=[
+     lock a0 k2 g0 [in1]
+   ])
+   writes: [
+    insert k0[in0] {.0 = in0, .1 = in2, .2 = in3} abort
+    insert k2[in1] {.0 = in1, .1 = in0, .2 = in3} abort
+   ]
+   outbox: [
+    send a1 k10000 {.0 = in1, .1 = in3}
+   ]
+   sagas: [
+    saga {
+     outbox: 0
+     name: 1006
+     kind: 2
+     mark: false
+     lease: 30000000
+     unreached: forwardRecovery
+     onRejection: compensate
+     open: sagaOpen([3, 4])
+    }
+   ]
+  }
+  deed {
+   permission: 2
+   locked: true
+   decidesIn: 0
+   protections: %bb8e3a6217
+   reads: [
+    read k2 key in0
+   ]
+   preconditions: [
+    require found r0 else c1000
+    require not(?r0.3) else c1001
+    require not(?r0.4) else c1001
+    require ?in1 else c1007
+   ]
+   writes: [
+    fill k2[in0].3 = in1
+   ]
+   ends: ends(1006, completion)
+  }
+  deed {
+   permission: 3
+   locked: true
+   decidesIn: 0
+   protections: %bb8e3a6217
+   reads: [
+    read k2 key in0
+   ]
+   preconditions: [
+    require found r0 else c1002
+    require not(?r0.3) else c1003
+    require not(?r0.4) else c1003
+    require ?in1 else c1007
+   ]
+   writes: [
+    delete k0[r0.1]
+    fill k2[in0].3 = in1
+   ]
+   ends: ends(1006, compensation)
+  }
+  deed {
+   permission: 4
+   locked: true
+   decidesIn: 0
+   protections: %bb8e3a6217
+   reads: [
+    read k2 key in0
+   ]
+   preconditions: [
+    require found r0 else c1004
+    require not(?r0.3) else c1005
+    require not(?r0.4) else c1005
+    require ?in1 else c1007
+   ]
+   writes: [
+    fill k2[in0].4 = in1
+   ]
+   ends: ends(1006, undetermined)
+  }
+ ]
+ others: []
+ pessimistic: pessimisticPolicy()
+ endings: [
+  ending(1006, false, 86400000000)
+ ]
+} offers [
+ arenaOffer {
+  arena: 0
+  name: "Records (postgres)"
+  pessimistic: [lockFormOffer("key"), lockFormOffer("tuple"), lockFormOffer("wholeKind"), lockFormOffer("fieldScoped"), lockFormOffer("listPerItem")]
+  optimistic: ["readValidation", "preconditionValidation", "parentVersionCas", "readSetValidation", "versionCas", "granuleValidation"]
+  structural: ["unique", "uniqueFiltered", "referenceOnWrite", "referenceIntegrity", "raises", "rises"]
+  schemaEvolutions: ["addUnique", "addParentVersion", "addReferenceIntegrity", "softDelete", "verticalSplit", "outbox"]
+  costDefaults: %1340cfdd1c
+ }
+ arenaOffer {
+  arena: 1
+  name: "Payments (gateway (in memory))"
+  pessimistic: []
+  optimistic: []
+  structural: ["unique"]
+  schemaEvolutions: []
+  costDefaults: %1340cfdd1c
+ }
+ arenaOffer {
+  arena: 2
+  name: "Media (objects (in memory))"
+  pessimistic: []
+  optimistic: ["readValidation", "preconditionValidation"]
+  structural: ["unique"]
+  schemaEvolutions: []
+  costDefaults: %1340cfdd1c
+ }
+]

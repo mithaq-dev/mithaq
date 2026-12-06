@@ -143,7 +143,7 @@ Rust-side tests, not in the proof.
 | 03 | dependent locks | TPC-C `payment` locks the customer it found by last name | classics (`payment`, `delivery`) |
 | 04 | optimistic validation | a scan re-checked at commit | classics (12 read-set validations), controls "without its validation" |
 | 05 | idempotence and retries | a request key; a retry gets the first answer | IR level; theorem `check_ok_gives_retries` |
-| 06 | sagas and outbox relays | a payment call with its compensation | IR level |
+| 06 | sagas and outbox relays | a payment call with its compensation | `tests/features/src/pay_for_booking.rs` (`world.outbox::<PayForBooking>`: a charge at the payment gateway, its `Payment` mark, a completion, a compensation and an undetermined ending; the export pinned in `tests/features/golden/pay_for_booking.miq`; without its undo or any ending refused, `M0700`) |
 | 07 | declared bounds and group folds | the sum of a coupon's parts stays under its cap | IR level; `mithaq-ir` round trip of `recordBounds`, `groupFolds`, `setOneOf` |
 | 08 | unique inserts and store constraints | one wallet per user | classics (`#[unique(customer_id)]`), venue desk (a wallet keyed by its user) |
 | 09 | command line and incremental check | one deed edited, only that edit re-checked | `mithaq-test` (26 CLI and 11 incremental checks) |

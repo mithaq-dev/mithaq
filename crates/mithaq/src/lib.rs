@@ -187,7 +187,7 @@ pub mod hooks {
         ForwardRecovery, MarkWrite, NoMark, NotCompensated, NotUndetermined, Observed,
         OnRejection, OutboxEntry, StepWrite, Tombstone, Undeclared, UndeterminedUnder, Within,
     };
-    pub use crate::values::{Date, Day, Duration, Few, Int, Key, Raw, Text};
+    pub use crate::values::{Date, Day, Duration, FieldName, Few, Int, Key, Raw, Text};
     pub use crate::world::{FenceRelay, Lift, Mark, Marked, Pool, PoolParts, TokenQueue};
     pub use mithaq_macros::{message, state_machine, state_of, Payload};
 }

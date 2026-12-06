@@ -293,6 +293,12 @@ impl<K, T> Field<K, T> {
             _p: PhantomData,
         }
     }
+
+    /// The field's name with its value type erased, as
+    /// [`OutboxEntry::OPEN_WHILE_ABSENT`](crate::hooks::OutboxEntry::OPEN_WHILE_ABSENT) lists it.
+    pub const fn erase(self) -> crate::values::FieldName<K> {
+        crate::values::FieldName::new(self.name)
+    }
 }
 
 /// A field update specification for a record of `K` (returned by `rec.set(..)`,

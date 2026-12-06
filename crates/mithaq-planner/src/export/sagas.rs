@@ -224,7 +224,10 @@ pub fn apply(design: &mut Design, deeds: &[DeedOf], decls: &[SagaDecl], shared: 
             if !opens && !ends {
                 continue;
             }
-            let (Some(&inst), Some(&step)) = (shared.kinds.get(s.instance_kind()), shared.kinds.get(s.step_kind.as_str())) else {
+            // a step sent as a message (an insert of a kind kept in another arena) is found by its
+            // message kind
+            let step_msg = shared.message_kinds.iter().any(|k| *k == s.step_kind).then(|| shared.message_kind_id(&s.step_kind));
+            let (Some(&inst), Some(step)) = (shared.kinds.get(s.instance_kind()), step_msg.or_else(|| shared.kinds.get(s.step_kind.as_str()).copied())) else {
                 log.left.push(format!("{deed}: {} names a kind this design lacks", s.name));
                 continue;
             };
@@ -259,9 +262,11 @@ pub fn apply(design: &mut Design, deeds: &[DeedOf], decls: &[SagaDecl], shared: 
                 let ob = c.owed.as_ref().unwrap_or(&default_outbox);
                 branches.push((format!("case {i}"), &c.writes, ob, &mut c.sagas, &mut c.ends));
             }
+            let mut step_seen = false;
             for (at, writes, outbox, sagas, ends_slot) in branches {
                 if opens {
                     let x = outbox.iter().position(|w| touches(std::slice::from_ref(w), step));
+                    step_seen |= x.is_some();
                     let instance = s.mark_kind.is_none() || inserts(writes, inst);
                     if let (Some(x), true) = (x, instance) {
                         sagas.push(saga_at(x));
@@ -291,10 +296,15 @@ pub fn apply(design: &mut Design, deeds: &[DeedOf], decls: &[SagaDecl], shared: 
                     *ends_slot = Some(Ends { saga: name, as_ });
                     log.ended.push(format!("{deed} {at}: {} {as_:?}", s.name));
                     named.insert(s.name);
-                    if as_ != EndsAs::Compensation {
-                        inputs_setting(writes, inst, &open, &mut required);
-                    }
+                    // every ending's open field set from an input is held, a compensation's too:
+                    // Lean's `closesAbsentW` asks the value present whatever the ending's `as`
+                    inputs_setting(writes, inst, &open, &mut required);
                 }
+            }
+            // the deed writes the entry, and no branch's outbox shows its step: exported, the saga
+            // and its endings would be gone and the design checked without them
+            if opens && !step_seen {
+                log.left.push(format!("{deed}: {}'s step is in no outbox of the deed", s.name));
             }
         }
         // a required call input an ending sets an open field from: held by a precondition

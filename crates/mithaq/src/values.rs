@@ -1262,7 +1262,7 @@ impl<T, U> Copy for ItemField<T, U> {}
 /// A type-erased field name belonging to kind `K`, produced by [`Field::erase`].
 ///
 /// Used where a declaration accepts fields of `K` with different value types, such as
-/// [`OutboxEntry::OPEN_WHILE_ABSENT`](crate::OutboxEntry::OPEN_WHILE_ABSENT).
+/// [`OutboxEntry::OPEN_WHILE_ABSENT`](crate::hooks::OutboxEntry::OPEN_WHILE_ABSENT).
 ///
 /// ```rust,ignore
 /// # use mithaq::prelude::*;

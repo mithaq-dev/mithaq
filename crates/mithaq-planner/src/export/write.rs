@@ -172,7 +172,17 @@ pub fn translate_path_writes(
                             }),
                         }
                     }
-                    Step::Outbox { .. } => out.owed.extend(translated),
+                    Step::Outbox { .. } => {
+                        // an insert of a kind kept in another arena is a message to that arena,
+                        // carrying the kind and the insert's fields: the step the relay sends
+                        let a = env.shared.arena_of_kind(w.write.kind(), &env.decides_arena_name);
+                        for t in translated {
+                            out.owed.push(match t {
+                                Write::Insert { fields, .. } if a != env.decides_arena => Write::Message { arena: a, kind: env.shared.message_kind_id(w.write.kind()), payload: fields },
+                                t => t,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -503,7 +513,7 @@ fn translate_leaf_write(env: &mut DeedEnv, ix: &Index, w: &mithaq::inspect::Writ
         mithaq::inspect::Write::Message { kind, fields } => {
             let kid = env.shared.message_kind_id(kind);
             let arena_name = env.shared.kind_arena_name(kind, &env.decides_arena_name);
-            let arena = env.shared.arenas.get(&arena_name).copied().unwrap_or(env.decides_arena);
+            let arena = env.shared.arena_id(&arena_name);
             let payload = fields
                 .iter()
                 .map(|(f, e)| (env.shared.field_id(kind, f).unwrap_or(0), translate_val(env, e)))

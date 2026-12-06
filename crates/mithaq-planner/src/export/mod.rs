@@ -355,7 +355,12 @@ fn export_whole_inner(
     }
     // the sagas, their endings and the design's endings
     let of: Vec<sagas::DeedOf> = traces.iter().zip(&inputs_all).map(|(t, i)| sagas::DeedOf { trace: t, inputs: i }).collect();
-    let _applied = pass("sagas", &mut design, |design| sagas::apply(design, &of, &sagas::declarations(traces), shared));
+    let applied = pass("sagas", &mut design, |design| sagas::apply(design, &of, &sagas::declarations(traces), shared));
+    // an outbox entry the pass could not attach to its declaration is an error, never a design
+    // checked without its saga
+    if !applied.left.is_empty() {
+        return Err(applied.left.into_iter().map(|l| format!("saga left out: {l}")).collect());
+    }
     // (item 5.3) the tombed kinds, as `export_deed_v2_named` writes them
     {
         for l in pass("tombs", &mut design, |design| sagas::tombs(design, shared)) {

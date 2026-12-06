@@ -86,6 +86,30 @@
         ]
       ]
     },
+    "book_paid_room: without its locks": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "timePasses",
+        "sagaHelpersTimely",
+        "sagaEndingRequested",
+        "providerAnswersOnceInBound",
+        "presentValuesPresent",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "FreshIdsUnheld",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
     "book_room: without its locks": {
       "ok": false,
       "refusals": [
@@ -225,6 +249,98 @@
         "lockedCommitsInTime",
         "lockedRunsActLate",
         "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "FreshIdsUnheld",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "cancel_unpaid_booking: without its locks": {
+      "ok": false,
+      "refusals": [
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "cancel_unpaid_booking: without its locks and its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readsFact"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "cancel_unpaid_booking: without its validation": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "timePasses",
+        "sagaHelpersTimely",
+        "sagaEndingRequested",
+        "providerAnswersOnceInBound",
+        "presentValuesPresent",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "FreshIdsUnheld",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "confirm_payment: without its locks": {
+      "ok": false,
+      "refusals": [
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "confirm_payment: without its locks and its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readsFact"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "confirm_payment: without its validation": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "timePasses",
+        "sagaHelpersTimely",
+        "sagaEndingRequested",
+        "providerAnswersOnceInBound",
+        "presentValuesPresent",
         "validCoop",
         "noWriterOutsideTheDesign",
         "FreshIdsUnheld",
@@ -381,6 +497,52 @@
         "lockedCommitsInTime",
         "lockedRunsActLate",
         "timePasses",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "FreshIdsUnheld",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "flag_stuck: without its locks": {
+      "ok": false,
+      "refusals": [
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "flag_stuck: without its locks and its validation": {
+      "ok": false,
+      "refusals": [
+        [
+          "Isolation",
+          "readsFact"
+        ],
+        [
+          "LockingDiscipline",
+          "writerNotLocked"
+        ]
+      ]
+    },
+    "flag_stuck: without its validation": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "timePasses",
+        "sagaHelpersTimely",
+        "sagaEndingRequested",
+        "providerAnswersOnceInBound",
+        "presentValuesPresent",
         "validCoop",
         "noWriterOutsideTheDesign",
         "FreshIdsUnheld",
@@ -1379,6 +1541,30 @@
         "timePasses",
         "validCoop",
         "noWriterOutsideTheDesign",
+        "ReadsAfterLocks"
+      ],
+      "ok": true
+    },
+    "whole_pay_for_booking": {
+      "assumptions": [
+        "valid",
+        "runsTheData",
+        "keepersAsDesigned",
+        "clockAsDesigned",
+        "runsItsDeed",
+        "othersRunTheirBodies",
+        "tracedPathsOnly",
+        "startsWell",
+        "lockedCommitsInTime",
+        "lockedRunsActLate",
+        "timePasses",
+        "sagaHelpersTimely",
+        "sagaEndingRequested",
+        "providerAnswersOnceInBound",
+        "presentValuesPresent",
+        "validCoop",
+        "noWriterOutsideTheDesign",
+        "FreshIdsUnheld",
         "ReadsAfterLocks"
       ],
       "ok": true
