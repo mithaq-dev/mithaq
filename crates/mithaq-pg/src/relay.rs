@@ -1,0 +1,313 @@
+//! The relay on Postgres: it sends the steps a committed opener owes (the rows of
+//! `mithaq_outbox`) to their outside stores and runs the deeds that end them. What to do with each
+//! row is decided by `mithaq_runtime::relay`, which knows no store; this module claims the rows,
+//! calls the adapters, runs the ending deeds and records the answers.
+//!
+//! ```ignore
+//! let app = Records::connect(pool).with(gateway).await?;
+//! let relay = app.relay().ends(confirm_payment).ends(cancel_unpaid_booking).ends(flag_stuck);
+//! let stop = relay.stopper();
+//! let thread = relay.spawn();    // its own thread, in the application's process
+//! // ..
+//! stop.stop();                   // the loop ends after its current pass
+//! thread.join().unwrap();
+//! ```
+//!
+//! A deed's run is not `Send` (its records are shared by `Rc`), so neither is [`Relay::run`]: on a
+//! runtime of the application's own, run it with `tokio::task::spawn_local(relay.run())` inside a
+//! `LocalSet`, as `app.run(..)` is. A worker binary is the same call: connect, `relay()`, `run()`.
+//!
+//! An ending deed runs from the relay only where its request implements
+//! [`FromEnded`] and it was given with [`Relay::ends`]; any other ending
+//! is the application's (a webhook handler calls `app.run(confirm_payment, req)`), and
+//! [`Relay::left_to_app`] lists them. A row so left waits for its next bound (`flag_stuck` a day on,
+//! which the deed's own precondition refuses once the application ended it).
+//!
+//! # How the relay meets the assumptions of `docs/ASSUMPTIONS.md`
+//!
+//! - `relayRunsOnlyOwed`: the relay sends only rows of `mithaq_outbox`, and a row is written only
+//!   by the landing of its opener, in the same transaction as its decision and mark: a request
+//!   that rolls back leaves no row. Each row is sent as its own `op` of its own `kind` at its own
+//!   `key`, as recorded.
+//! - `sagaStepLands`: an owed row is claimed again until it is answered: after silence under forward
+//!   recovery at `next_at` (the declared lease later), and after a relay died holding it once its
+//!   claim's lease (`claimed_until`, [`Relay::holding`]) passed. Two relays never hold one row at
+//!   once: the claim is `FOR UPDATE SKIP LOCKED`, and a claimed row is skipped until its lease ends.
+//! - `providerAnswersOnceInBound` (the store's half): a resend is the same step under the same key,
+//!   so a store declared `once_per_key` acts at most once per instance (checked at startup against
+//!   the adapter's offer). A resend happens only after silence, or after a claim's lease ran out
+//!   with no answer recorded: a send must answer within [`Relay::holding`].
+//! - `sagaEndingRequested` and `sagaHelpersTimely`: on each answer the relay requests the ending
+//!   the plan names (a completion on landing, a compensation on rejection), and on each pass the
+//!   ending whose bound came (`flag_stuck` after its 86 400 s). Bounds are measured from the
+//!   opener's commit (`opened_at`), so an ending runs at most one pass interval
+//!   ([`Relay::every`]) after its bound. These hold for the endings the relay can run; the others
+//!   are the application's to request.
+//! - `ActsForAfterDecided` and `NoActsForWhileHeld`: the relay reads only committed rows, so it
+//!   acts for a request only after that request's commit, which released every lock it held. An
+//!   ending deed is an ordinary request with its own locks.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+
+use mithaq::hooks::{Ended, FromEnded};
+use mithaq::inspect::{kind_info, Isolation, Value};
+use mithaq::{Answer as DeedAnswer, AppSpec, Deed, Out, Rejection as _, Req, Request as DeedRequest};
+use mithaq_runtime::outside::{Answer, Landing};
+use mithaq_runtime::relay::{act, after, left, next_bound, Act, Row, SagaDecl, State};
+
+use crate::app::PgApp;
+use crate::conn::Pool;
+use crate::pg::{Cx, Strategy};
+
+/// One claim: the rows due at `$3` (µs since the Unix epoch), not held by a live claim, taken for
+/// `$1` until `$2`. `SKIP LOCKED`: a row another relay is claiming at this moment is left to it.
+const CLAIM: &str = "UPDATE mithaq_outbox o SET claimed_by = $1, claimed_until = 'epoch'::timestamptz + $2::int8 * interval '1 microsecond'
+FROM (SELECT id FROM mithaq_outbox
+      WHERE state <> 'ended' AND next_at <= 'epoch'::timestamptz + $3::int8 * interval '1 microsecond'
+        AND (claimed_until IS NULL OR claimed_until <= 'epoch'::timestamptz + $3::int8 * interval '1 microsecond')
+      ORDER BY next_at, id LIMIT $4 FOR UPDATE SKIP LOCKED) due
+WHERE o.id = due.id
+RETURNING o.id, o.saga, o.kind, o.op, o.key, o.fields, o.mark_key, o.state, o.attempts, (extract(epoch FROM o.opened_at) * 1000000)::int8, o.last";
+
+/// What a pass decided for one row (`$4`: µs, or `NULL`), written only while the claim is still
+/// this relay's.
+const RECORD: &str = "UPDATE mithaq_outbox SET state = $3, next_at = 'epoch'::timestamptz + $4::int8 * interval '1 microsecond', attempts = attempts + $5, last = $6, claimed_by = NULL, claimed_until = NULL
+WHERE id = $1 AND claimed_by = $2";
+
+/// An ending deed as the relay runs it: its request built from what the relay knows, or `None`.
+type Runner = Box<dyn for<'a> Fn(&'a Cx, &'a Pool, &'a Ended) -> Pin<Box<dyn Future<Output = Option<Result<String, String>>> + 'a>> + Send + Sync>;
+
+/// What one pass ([`Relay::step`]) did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stepped {
+    /// Rows claimed.
+    pub claimed: usize,
+    /// Steps sent to an outside store.
+    pub sent: usize,
+    /// Ending deeds run (accepted or refused).
+    pub ran: usize,
+    /// Rows whose relay part is over.
+    pub ended: usize,
+    /// What went wrong, one line per row (a missing adapter, a deed's fault); those rows are
+    /// looked at again a lease later.
+    pub faults: Vec<String>,
+}
+
+/// Stops a running [`Relay::run`] after its current pass.
+#[derive(Clone)]
+pub struct Stop(Arc<(AtomicBool, tokio::sync::Notify)>);
+
+impl Stop {
+    /// Asks the loop to stop; it ends after the pass it is in.
+    pub fn stop(&self) {
+        self.0 .0.store(true, Ordering::SeqCst);
+        self.0 .1.notify_one();
+    }
+}
+
+/// The relay of one application: [`PgApp::relay`].
+pub struct Relay {
+    pool: Pool,
+    cx: Arc<Cx>,
+    plans: BTreeMap<&'static str, SagaDecl>,
+    runners: BTreeMap<&'static str, Runner>,
+    me: String,
+    hold_us: i64,
+    batch: i64,
+    every: std::time::Duration,
+    stop: Stop,
+}
+
+static RELAYS: AtomicU64 = AtomicU64::new(0);
+
+impl<S: AppSpec> PgApp<S> {
+    /// The application's relay, with no ending deed yet ([`Relay::ends`]). Each call makes a relay
+    /// with its own name: several may run at once, in one process or several.
+    pub fn relay(&self) -> Relay {
+        let traces: Vec<mithaq::inspect::DeedTrace> = S::catalog().deeds.iter().map(|d| (d.trace_paths)(20_000)).collect();
+        let plans = mithaq_planner::export::sagas::declarations(&traces).into_iter().map(|d| (d.name, d)).collect();
+        let me = format!("relay-{}-{}", std::process::id(), RELAYS.fetch_add(1, Ordering::SeqCst));
+        Relay { pool: self.pool().clone(), cx: self.cx().clone(), plans, runners: BTreeMap::new(), me, hold_us: 30_000_000, batch: 64, every: std::time::Duration::from_secs(1), stop: Stop(Default::default()) }
+    }
+}
+
+impl Relay {
+    /// The relay runs `deed` where an effect's plan names it, with a request built by
+    /// [`FromEnded`].
+    pub fn ends<D, R, A>(mut self, _deed: D) -> Self
+    where
+        D: Deed<Req = Req<R>, Answer = Out<A>> + 'static,
+        R: DeedRequest + FromEnded + 'static,
+        A: DeedAnswer,
+    {
+        let run: Runner = Box::new(|cx, pool, e| {
+            Box::pin(async move {
+                let r = R::from_ended(e)?;
+                let strat = match D::ISOLATION {
+                    Isolation::Planned => Strategy::Planned,
+                    Isolation::Serializable => Strategy::Serializable,
+                };
+                let mut conn = pool.take().await;
+                let (stats, out) = crate::pg::execute::<D>(cx, &mut conn, &Req::new(r), strat).await;
+                Some(match out {
+                    Some(Ok(_)) => Ok(format!("{} ran", D::NAME)),
+                    Some(Err(rej)) => Ok(format!("{} refused {}", D::NAME, rej.code())),
+                    None => Err(format!("{}: {}", D::NAME, stats.fault.unwrap_or_else(|| "no answer".into()))),
+                })
+            })
+        });
+        self.runners.insert(D::NAME, run);
+        self
+    }
+
+    /// How long a claim holds a row (default 30 s): a relay that dies while sending leaves the row
+    /// to another after this; a send must answer within it.
+    pub fn holding(mut self, d: std::time::Duration) -> Self {
+        self.hold_us = d.as_micros() as i64;
+        self
+    }
+
+    /// How many rows one pass claims at most (default 64).
+    pub fn claiming(mut self, rows: i64) -> Self {
+        self.batch = rows;
+        self
+    }
+
+    /// The wait between two passes of [`Relay::run`] (default 1 s).
+    pub fn every(mut self, d: std::time::Duration) -> Self {
+        self.every = d;
+        self
+    }
+
+    /// The ending deeds the effects' plans name that this relay does not run (none given with
+    /// [`Relay::ends`]): the application requests them.
+    pub fn left_to_app(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = self.plans.values().flat_map(|p| p.endings.iter().map(|e| e.deed.as_str()).chain(p.undetermined.map(|u| u.0))).filter(|d| !self.runners.contains_key(d)).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// A handle that stops [`Relay::run`].
+    pub fn stopper(&self) -> Stop {
+        self.stop.clone()
+    }
+
+    /// Passes until stopped, each at the wall clock's time, [`Relay::every`] apart. A pass that
+    /// fails (the database is away) is tried again at the next.
+    pub async fn run(self) {
+        while !self.stop.0 .0.load(Ordering::SeqCst) {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0);
+            let _ = self.step(now).await;
+            tokio::select! {
+                _ = tokio::time::sleep(self.every) => {}
+                _ = self.stop.0 .1.notified() => {}
+            }
+        }
+    }
+
+    /// Runs [`Relay::run`] on a thread of its own, with a single-threaded runtime: the default way
+    /// to run it beside the application. It ends when stopped ([`Relay::stopper`]).
+    pub fn spawn(self) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("the relay's runtime");
+            tokio::task::LocalSet::new().block_on(&rt, self.run());
+        })
+    }
+
+    /// One pass at `now` (µs since the Unix epoch; a test gives its own clock): claims the rows due,
+    /// and for each sends its step or runs its ending, and records what it did.
+    pub async fn step(&self, now: i64) -> Result<Stepped, String> {
+        let db = self.pool.get_client().await?;
+        let rows = db.query(CLAIM, &[&self.me, &(now + self.hold_us), &now, &self.batch]).await.map_err(|e| format!("claim: {e}"))?;
+        let mut st = Stepped { claimed: rows.len(), ..Default::default() };
+        for r in rows {
+            let text = |i: usize| -> String { r.get::<_, Option<String>>(i).unwrap_or_default() };
+            let vals = |i: usize| -> Vec<(String, Value)> { serde_json::from_str(&text(i)).unwrap_or_default() };
+            let mut row = Row { id: r.get(0), saga: text(1), kind: text(2), op: text(3), key: vals(4), fields: vals(5), mark: vals(6), state: State::parse(&text(7)).unwrap_or(State::Owed), attempts: r.get(8), opened_at: r.get(9) };
+            let mut last = text(10);
+            let (state, next, sent) = match self.plans.get(row.saga.as_str()) {
+                // a step written without a declaration: nothing says how it ends
+                None => {
+                    st.faults.push(format!("row {}: no effect declares `{}`", row.id, row.saga));
+                    (row.state, None, 0)
+                }
+                Some(plan) => {
+                    let mut sent = 0;
+                    let mut todo = act(plan, &row, last.strip_prefix("rejected: ").unwrap_or(""), now);
+                    if todo == Act::Send {
+                        let answer = self.send(&row, now).await;
+                        sent = 1;
+                        last = match &answer {
+                            Ok(Answer::Landed) => "landed".into(),
+                            Ok(Answer::Rejected(why)) => format!("rejected: {why}"),
+                            Ok(Answer::Silence) => "silence".into(),
+                            Err(e) => e.clone(),
+                        };
+                        let (s, next) = match &answer {
+                            Ok(a) => after(plan, &row, a, now, self.hold_us),
+                            Err(e) => {
+                                st.faults.push(format!("row {}: {e}", row.id));
+                                (State::Owed, Some(now + self.hold_us))
+                            }
+                        };
+                        row.state = s;
+                        todo = match s {
+                            State::Owed | State::Ended | State::Silent => Act::Wait(s, next),
+                            _ => act(plan, &row, last.strip_prefix("rejected: ").unwrap_or(""), now),
+                        };
+                    }
+                    let (s, next) = match todo {
+                        Act::Send => unreachable!("sent above"),
+                        Act::Wait(s, next) => (s, next),
+                        Act::End(deed, outcome) => {
+                            let e = Ended { outcome: outcome.clone(), mark: row.mark.clone(), at_us: now };
+                            let ran = match self.runners.get(deed.as_str()) {
+                                Some(run) => run(&self.cx, &self.pool, &e).await,
+                                None => None,
+                            };
+                            match ran {
+                                Some(Ok(what)) => {
+                                    st.ran += 1;
+                                    last = what;
+                                    (State::Ended, None)
+                                }
+                                // the database or the deed failed: the same ending, a lease later
+                                Some(Err(fault)) => {
+                                    st.faults.push(format!("row {}: {fault}", row.id));
+                                    (left(&row, &outcome), Some(now + self.hold_us))
+                                }
+                                // the application's to end; the next bound still runs
+                                None => {
+                                    let s = left(&row, &outcome);
+                                    (s, next_bound(plan, row.opened_at, s, now))
+                                }
+                            }
+                        }
+                    };
+                    (s, next, sent)
+                }
+            };
+            st.sent += sent as usize;
+            st.ended += (state == State::Ended) as usize;
+            db.execute(RECORD, &[&row.id, &self.me, &state.as_str(), &next, &sent, &last]).await.map_err(|e| format!("record row {}: {e}", row.id))?;
+        }
+        Ok(st)
+    }
+
+    /// The row's step, as its adapter's [`Landing`], sent.
+    async fn send(&self, row: &Row, now: i64) -> Result<Answer, String> {
+        let arena = kind_info(&row.kind).map(|k| k.arena).ok_or_else(|| format!("no kind `{}`", row.kind))?;
+        let adapter = self.cx.outside.get(arena)?;
+        let landing = match row.op.as_str() {
+            "insert" | "insert_or_nothing" | "insert_or_same" => Landing::Insert { kind: row.kind.clone(), key: row.key.clone(), values: row.fields.clone() },
+            "delete" | "delete_if_present" => Landing::Delete { kind: row.kind.clone(), key: row.key.clone() },
+            op => return Err(format!("a step `{op}` of `{}` is no landing an outside store makes", row.kind)),
+        };
+        Ok(adapter.land(landing, now).await)
+    }
+}

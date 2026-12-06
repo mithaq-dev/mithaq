@@ -1542,6 +1542,20 @@ pub fn owed_texts(m: &Model, dep: &mithaq_planner::Deployment) -> Vec<String> {
         };
         out.push(crate::landing::vals_text(&key));
         out.push(crate::landing::vals_text(&fields));
+        // the mark's key (`mark_key`), where the step has a mark
+        if let Step::Outbox { mark: Some(i), .. } = &w.step {
+            if let Some(m) = m.2.get(*i).filter(|m| m.mark_of.is_some()) {
+                let key = match &m.write {
+                    Write::Insert { kind, fields, .. } => {
+                        let fs = vals(fields);
+                        kind_info(kind).map(|i| fs.into_iter().filter(|(f, _)| i.key.contains(&f.as_str())).collect()).unwrap_or_default()
+                    }
+                    Write::Set { key, .. } | Write::Delete { key, .. } => vals(key),
+                    _ => vec![],
+                };
+                out.push(crate::landing::vals_text(&key));
+            }
+        }
     }
     out
 }

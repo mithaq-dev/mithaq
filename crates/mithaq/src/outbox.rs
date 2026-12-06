@@ -276,3 +276,62 @@ impl<K: Kind> MarkWrite<K> for SetSpec<K> {
         self.into()
     }
 }
+
+/// How the relay saw an effect end: what it gives an ending deed's request ([`FromEnded`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EndedAs {
+    /// The other store made the step (or had made it, under the same key).
+    Landed,
+    /// The other store definitely refused the step, and why.
+    Rejected(String),
+    /// A bounded ending's bound came (`Within`, `Compensated`).
+    AtBound,
+    /// The undetermined ending's bound came with the instance still open (`UndeterminedBy`).
+    Stuck,
+}
+
+/// What the relay knows when it runs an ending deed: the instance's mark key, how it ended, and
+/// the relay's clock.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ended {
+    /// How it ended.
+    pub outcome: EndedAs,
+    /// The mark's key as recorded with the step (one pair per key field).
+    pub mark: Vec<(String, crate::Value)>,
+    /// The relay's clock when it ended, in microseconds since the Unix epoch.
+    pub at_us: i64,
+}
+
+impl Ended {
+    /// The mark's key, where it is one field, as `T` (a payment's `PaymentId`). `None` where the key
+    /// has several fields or is not a `T`.
+    pub fn key<T: crate::Stored>(&self) -> Option<T::Owned> {
+        match &self.mark[..] {
+            [(_, v)] => T::from_value(v),
+            _ => None,
+        }
+    }
+
+    /// The relay's clock when it ended.
+    pub fn at(&self) -> crate::Instant {
+        crate::Instant(self.at_us)
+    }
+}
+
+/// A request the relay can build for an ending deed: implement it on the deed's request type, and
+/// give the deed to the relay (`app.relay().ends(confirm_payment)`). An ending deed whose request
+/// does not implement it is left to the application (a webhook handler calls
+/// `app.run(confirm_payment, req)`).
+///
+/// ```rust,ignore
+/// impl FromEnded for ConfirmPayment {
+///     fn from_ended(e: &Ended) -> Option<Self> {
+///         Some(ConfirmPayment { payment: e.key::<PaymentId>()?, at: e.at() })
+///     }
+/// }
+/// ```
+pub trait FromEnded: Sized {
+    /// The request, or `None` where this ending cannot be built from `e` (the relay then leaves it
+    /// to the application).
+    fn from_ended(e: &Ended) -> Option<Self>;
+}

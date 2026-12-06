@@ -474,6 +474,8 @@ dependencies = [
  "mithaq",
  "mithaq-cli",
  "mithaq-pg",
+ "mithaq-planner",
+ "mithaq-runtime",
  "tokio",
  "tokio-postgres",
 ]

@@ -15,11 +15,15 @@
 //! card been declined, `cancel_unpaid_booking(P1)` deletes B1 and settles P1; had nothing come
 //! back in a day, `flag_stuck(P1)` sets its `flagged_at`.
 //!
+//! The relay (`mithaq_pg::relay`) runs all three itself: each request implements `FromEnded`, built
+//! from the mark's key (the payment) and the relay's clock. Its run on Postgres, with the gateway
+//! fake, is `tests/pay_for_booking_relay.rs`.
+//!
 //! The charge is written as an insert of `Charge`, a kind kept at the gateway; the export sends it
 //! as a message to that store (`send a<Payments> ..`), the step the relay sends. The case's export
 //! is pinned byte for byte in `golden/pay_for_booking.miq` (`tests/pay_for_booking.rs`).
 
-use mithaq::hooks::{Duration, FieldName, ForwardRecovery, Observed, OnRejection, OutboxEntry, Within};
+use mithaq::hooks::{Duration, Ended, FieldName, ForwardRecovery, FromEnded, Observed, OnRejection, OutboxEntry, Within};
 use mithaq::prelude::*;
 
 #[store(keeper = postgres)]
@@ -117,6 +121,13 @@ pub struct ConfirmPayment {
     pub at: Instant,
 }
 
+/// The relay confirms a charge it saw land: the mark's key is the payment.
+impl FromEnded for ConfirmPayment {
+    fn from_ended(e: &Ended) -> Option<Self> {
+        Some(ConfirmPayment { payment: e.key::<PaymentId>()?, at: e.at() })
+    }
+}
+
 #[deed]
 pub fn confirm_payment(world: &World<Records>, req: ConfirmPayment) -> Result<(), Refuse> {
     let payment = world.require(Payment::key(req.payment), Refuse::NoPayment)?;
@@ -130,6 +141,13 @@ pub fn confirm_payment(world: &World<Records>, req: ConfirmPayment) -> Result<()
 pub struct CancelUnpaidBooking {
     pub payment: PaymentId,
     pub at: Instant,
+}
+
+/// The relay cancels on the gateway's decline.
+impl FromEnded for CancelUnpaidBooking {
+    fn from_ended(e: &Ended) -> Option<Self> {
+        Some(CancelUnpaidBooking { payment: e.key::<PaymentId>()?, at: e.at() })
+    }
 }
 
 #[deed]
@@ -146,6 +164,13 @@ pub fn cancel_unpaid_booking(world: &World<Records>, req: CancelUnpaidBooking) -
 pub struct FlagStuck {
     pub payment: PaymentId,
     pub at: Instant,
+}
+
+/// The relay flags a charge still open at its bound.
+impl FromEnded for FlagStuck {
+    fn from_ended(e: &Ended) -> Option<Self> {
+        Some(FlagStuck { payment: e.key::<PaymentId>()?, at: e.at() })
+    }
 }
 
 #[deed]

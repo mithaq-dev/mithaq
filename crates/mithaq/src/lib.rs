@@ -183,9 +183,9 @@ pub mod hooks {
     };
     pub use crate::model::Absent;
     pub use crate::outbox::{
-        AbsentForm, Compensated, CompensationUnder, Deadline, EndingUnder, EndingsUnder,
-        ForwardRecovery, MarkWrite, NoMark, NotCompensated, NotUndetermined, Observed,
-        OnRejection, OutboxEntry, StepWrite, Tombstone, Undeclared, UndeterminedUnder, Within,
+        AbsentForm, Compensated, CompensationUnder, Deadline, Ended, EndingUnder, EndingsUnder,
+        ForwardRecovery, FromEnded, MarkWrite, NoMark, NotCompensated, NotUndetermined, Observed,
+        OnRejection, EndedAs, OutboxEntry, StepWrite, Tombstone, Undeclared, UndeterminedUnder, Within,
     };
     pub use crate::values::{Date, Day, Duration, FieldName, Few, Int, Key, Raw, Text};
     pub use crate::world::{FenceRelay, Lift, Mark, Marked, Pool, PoolParts, TokenQueue};

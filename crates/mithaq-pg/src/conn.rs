@@ -1172,6 +1172,7 @@ pub fn show_instant(us: i64) -> String {
 
 /// A request takes one alone (`take`, the exclusive checkout), or many requests share a few
 /// (`shared`): "tokio-postgres + deadpool-postgres + sharing + pipelining".
+#[derive(Clone)]
 pub struct Pool {
     pool: deadpool_postgres::Pool,
     rtt: Duration,

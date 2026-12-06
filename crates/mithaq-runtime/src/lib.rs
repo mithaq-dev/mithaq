@@ -520,6 +520,7 @@ pub mod outside;
 pub mod fakes;
 pub mod keyed;
 pub mod prog;
+pub mod relay;
 pub mod store;
 
 pub use app::{prelude, Fault, InMemoryStore, MemoryApp, Seed};

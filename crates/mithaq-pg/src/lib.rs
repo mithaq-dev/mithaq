@@ -61,6 +61,7 @@ pub mod engine;
 pub mod lockplan_sql;
 pub mod pg_process;
 pub mod reads;
+pub mod relay;
 pub mod schema;
 pub mod sql;
 pub mod template;

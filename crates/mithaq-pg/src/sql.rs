@@ -1406,6 +1406,24 @@ pub struct Owed {
     pub key: Vec<(String, Value)>,
     pub fields: Vec<(String, Value)>,
     pub endings: String,
+    /// The effect's declaration (`OutboxEntry`'s type name): the relay's key to its plan.
+    pub saga: String,
+    /// The mark's kind and key, where the step has one.
+    pub mark: Option<(String, Vec<(String, Value)>)>,
+}
+
+/// An owed write's key and fields, as the outbox records them (`landing::owed_texts` the same).
+fn owed_vals(w: &Write) -> (Vec<(String, Value)>, Vec<(String, Value)>) {
+    match w {
+        Write::Insert { kind, fields, .. } => {
+            let fs: Vec<(String, Value)> = fields.iter().filter_map(|(f, e)| wval(e).map(|v| (f.clone(), v))).collect();
+            let key = kind_info(kind).map(|i| fs.iter().filter(|(f, _)| i.key.contains(&f.as_str())).cloned().collect()).unwrap_or_default();
+            (key, fs)
+        }
+        Write::Set { key, sets, .. } => (key_vals_of(key), sets.iter().filter_map(|(f, e)| wval(e).map(|v| (f.clone(), v))).collect()),
+        Write::Delete { key, .. } => (key_vals_of(key), vec![]),
+        _ => (vec![], vec![]),
+    }
 }
 
 /// The landing of one decided request.
@@ -1638,19 +1656,21 @@ pub fn landing(
                 Step::Outbox { endings, .. } => endings.iter().map(|e| format!("{}:{}", e.deed, e.within_us)).collect::<Vec<_>>().join(","),
                 _ => String::new(),
             };
-            let (key, fields) = match &w.write {
-                Write::Insert { kind, fields, .. } => {
-                    let fs: Vec<(String, Value)> = fields.iter().filter_map(|(f, e)| wval(e).map(|v| (f.clone(), v))).collect();
-                    let key = kind_info(kind).map(|i| fs.iter().filter(|(f, _)| i.key.contains(&f.as_str())).cloned().collect()).unwrap_or_default();
-                    (key, fs)
-                }
-                Write::Set { key, sets, .. } => (key_vals_of(key), sets.iter().filter_map(|(f, e)| wval(e).map(|v| (f.clone(), v))).collect()),
-                Write::Delete { key, .. } => (key_vals_of(key), vec![]),
-                _ => (vec![], vec![]),
+            let (key, fields) = owed_vals(&w.write);
+            // the mark written with it: its kind and key, for the relay to name the instance
+            let (saga, mark) = match &w.step {
+                Step::Outbox { mark: Some(i), party, .. } => (party.saga, writes.get(*i).filter(|m| m.mark_of.is_some()).map(|m| (m.write.kind().to_string(), owed_vals(&m.write).0))),
+                Step::Outbox { party, .. } => (party.saga, None),
+                _ => ("", None),
             };
-            let o = Owed { kind: w.write.kind().into(), op: w.write.op().into(), key, fields, endings: ends };
+            let o = Owed { kind: w.write.kind().into(), op: w.write.op().into(), key, fields, endings: ends, saga: saga.into(), mark };
+            let (mark_kind, mark_key) = match &o.mark {
+                Some((k, key)) => (quote(k), quote(&vals_text(key))),
+                None => ("NULL".into(), "NULL".into()),
+            };
             stmts.push((Write::Message { kind: "mithaq_outbox".into(), fields: vec![] }, format!(
-                "INSERT INTO mithaq_outbox (kind, op, key, fields, endings) VALUES ({}, {}, {}, {}, {});",
+                "INSERT INTO mithaq_outbox (saga, kind, op, key, fields, endings, mark_kind, mark_key) VALUES ({}, {}, {}, {}, {}, {}, {mark_kind}, {mark_key});",
+                quote(&o.saga),
                 quote(&o.kind),
                 quote(&o.op),
                 quote(&vals_text(&o.key)),

@@ -1281,9 +1281,34 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
     (st, answer)
 }
 
-/// The tables the runtime itself needs in a database, beside the application's: the messages
-/// owed after a commit (the outbox) and the removals owed to the object store.
-pub const RUNTIME_TABLES: &str = "CREATE TABLE mithaq_outbox (id bigserial PRIMARY KEY, kind text, op text, key text, fields text, endings text, done boolean NOT NULL DEFAULT false);
+/// The tables the runtime itself needs in a database, beside the application's: the steps owed
+/// after a commit (the outbox, read by the relay: `crate::relay`) and the removals owed to the
+/// object store.
+///
+/// An outbox row is written only inside its opener's commit, with `saga`, the step (`kind`, `op`,
+/// `key`, `fields`), its `endings` and its mark (`mark_kind`, `mark_key`). The relay owns the rest:
+/// `state` (`owed`, `landed`, `rejected`, `silent`, `ended`), `next_at` (when it is looked at again;
+/// `NULL`: never, the application ends it), `attempts` (sends), `claimed_by` and
+/// `claimed_until` (the lease of the relay sending it), `last` (the last answer or ending run).
+pub const RUNTIME_TABLES: &str = "CREATE TABLE mithaq_outbox (
+  id bigserial PRIMARY KEY,
+  saga text NOT NULL DEFAULT '',
+  kind text NOT NULL,
+  op text NOT NULL,
+  key text NOT NULL,
+  fields text NOT NULL,
+  endings text NOT NULL,
+  mark_kind text,
+  mark_key text,
+  opened_at timestamptz NOT NULL DEFAULT now(),
+  state text NOT NULL DEFAULT 'owed' CHECK (state IN ('owed', 'landed', 'rejected', 'silent', 'ended')),
+  next_at timestamptz DEFAULT now(),
+  attempts int4 NOT NULL DEFAULT 0,
+  claimed_by text,
+  claimed_until timestamptz,
+  last text
+);
+CREATE INDEX mithaq_outbox_due ON mithaq_outbox (next_at) WHERE state <> 'ended';
 CREATE TABLE mithaq_removals (file text PRIMARY KEY);";
 
 

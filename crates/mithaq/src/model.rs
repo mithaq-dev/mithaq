@@ -3,10 +3,10 @@
 //! An `Expr` is a value as the decision computed it; an `Atom` is a question the decision asked of
 //! the world, its answer picking the path.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// A plain runtime value used by `#[opaque]` / `#[fold]` bodies and concrete evaluation.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Value {
     /// SQL `NULL` / absent optional value.
     Null,
