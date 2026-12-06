@@ -1,0 +1,23 @@
+error[E0277]: `lend` is not a deed of the application `Shop`
+  --> tests/ui/deed_of_another_app.rs:57:20
+   |
+57 |     run_in::<Shop, _>(lend);
+   |                    ^ an application runs only the deeds its `app!` lists
+   |
+   = note: list it in `Shop`'s `app!` (`deeds: [..]`), or run it with the application that lists it
+help: the trait `DeedOf<Shop>` is not implemented for `lend`
+      but trait `DeedOf<Library>` is implemented for it
+  --> tests/ui/deed_of_another_app.rs:38:1
+   |
+38 | / app! {
+39 | |     pub Library {
+40 | |         kinds: [Book],
+41 | |         deeds: [lend],
+   | |____________________^
+   = help: for that trait implementation, expected `Library`, found `Shop`
+note: required by a bound in `run_in`
+  --> tests/ui/deed_of_another_app.rs:53:19
+   |
+53 | fn run_in<App, D: mithaq::DeedOf<App>>(_deed: D) {}
+   |                   ^^^^^^^^^^^^^^^^^^^ required by this bound in `run_in`
+   = note: this error originates in the macro `app` (in Nightly builds, run with -Z macro-backtrace for more info)

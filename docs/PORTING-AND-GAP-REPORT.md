@@ -1208,8 +1208,9 @@ pub fn retouch(world: &World<Media>, req: Retouch) -> Result<(), Refuse> {
   `Objects::version_match()` (`Objects::in_memory()` has it).
 - The runtime sends the replace at the version it read, so it lands only where the object still
   stands as read; the checker credits that as the deed's read-set validation.
-- `PgApp::run` takes only deeds deciding in the application's own store: run it with
-  `mithaq_pg::pg::execute::<retouch>(..)` (`retouch_now` in `replace_pg.rs`).
+- It runs with `app.run(retouch, ..)`, like any deed the application's `app!` lists, once the
+  application is started `.with(..)` the store's adapter; without one the call is
+  `Fault::Outside`, naming the store.
 
 The failure 4c survives:
 
@@ -1329,7 +1330,7 @@ stale", and the version condition is what makes the stale value harmless.
 | what it writes | database rows and the object | the one object only |
 | a conflict is | the rejection ending, after the commit: between T1 and T4 the invoice reads as approved | an error of the request, at once: nothing lands |
 | a crash after the decision | the relay sends the replace again under the same key | the request fails; the client retries |
-| it runs with | `app.run(..)` and the relay | `mithaq_pg::pg::execute::<retouch>(..)` |
+| it runs with | `app.run(..)` and the relay | `app.run(retouch, ..)` |
 
 Choose this recipe where the deed also writes the database and an undo by the rejection ending is
 acceptable; decide in the store where the replace is the whole decision.
@@ -1603,7 +1604,6 @@ on purpose, as `pay_for_booking_relay.rs` does by wrapping the gateway fake.
 |---|---|---|
 | **SQLite has no outbox** | `mithaq-sqlite`'s offer declares no owed work across stores ([its README](../crates/mithaq-sqlite/README.md)), and it has no relay | run an application that sends effects on Postgres (`mithaq-pg`) |
 | **`MemoryApp` and SQLite call no outside adapter** | in-memory unit tests of a deed that sends a step do not reach your adapter | test the deed's decision in memory; test the effect with the relay on Postgres (`pay_for_booking_relay.rs`) |
-| **`PgApp::run` takes only deeds deciding in the app's own store** | `app.run(retouch, ..)` does not compile for a `World<Media>` deed | `mithaq_pg::pg::execute::<retouch>(..)` (`replace_pg.rs`) |
 | **A check reading other records on an outside kind** | `M0010`, the deeds writing the kind left out | check it in the deed with `world.ensure` (recipe 9) |
 | **No undo at a bound** | `.undone_within(..)` does not exist (removed in fx/14: the checker refused its deed, `Sagas / endingKind`) | one completion ending both ways, plus `undone_on_rejection_by` (recipe 2) |
 | **A store silent after a deadline or a cancel delays the ending** | the relay asks again each row hold; the ending runs late, on the answer | `stuck_after(..)` hands it to a person |
@@ -1611,7 +1611,6 @@ on purpose, as `pay_for_booking_relay.rs` does by wrapping the gateway fake.
 | **`M0700`'s help text names the general fix** | for `endingKind` and `opensAndEnds` it suggests declaring the effect, which is already declared | read the `rule:` line; this table names the fix |
 | **Several records replaced atomically in an object store** | a deed deciding in the store that writes two records is refused | one record per deed; or keep the pair in the database |
 | **S3 is not run against a real server in the test suite** | the `s3` test is gated on environment variables | run it yourself ([TESTING.md](TESTING.md#effects-in-another-store-family-06)) before relying on S3 |
-| **The public `mithaq-check` release predates `ifVersion`** | the `0.2.0-alpha.2` binary that `scripts/get-mithaq-check.sh` fetches was built before recipe 5's form (`ifVersion`, `keptAtLanding`) existed | use recipe 4c, or keep recipe 5's deed out of the checked catalog, until the next checker release |
 | **Bounds are whole seconds** | `M0008` | whole seconds |
 | **The outbox keeps keys as JSON text** | `mark_key` holds `[["id",{"Text":"…"}]]` | fine for the relay; query it as text |
 

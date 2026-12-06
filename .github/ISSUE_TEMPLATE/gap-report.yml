@@ -29,7 +29,7 @@ body:
     attributes:
       label: Mithaq commit or version
       description: Run `git rev-parse --short HEAD` in your Mithaq checkout (or paste the Cargo.lock rev).
-      placeholder: "0.2.0-alpha.2 (4ffd5d4)"
+      placeholder: "0.2.0-alpha.3 (abc1234)"
     validations:
       required: true
 

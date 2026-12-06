@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use mithaq::inspect::{register, Isolation, Registry};
-use mithaq::{Answer as DeedAnswer, AppSpec, Deed, Out, Req, Request as DeedRequest};
+use mithaq::{Answer as DeedAnswer, AppSpec, Arena, Deed, DeedOf, Out, Req, Request as DeedRequest};
 use mithaq_planner::{populate_keeper_from_schema, Deployment};
 
 pub use crate::conn::Pool;
@@ -155,14 +155,26 @@ impl<S: AppSpec> PgApp<S> {
         }
     }
 
-    /// Runs a deed with a plain request and returns the plain answer or domain rejection.
+    /// Runs a deed of the application (one its `app!` lists: [`DeedOf`]) with a plain request and
+    /// returns the plain answer or domain rejection. The deed decides in the application's own
+    /// store, or in an outside store the application was started with an adapter for
+    /// ([`Connect::with`]):
+    ///
+    /// ```ignore
+    /// // retouch(world: &World<Media>, ..) replaces an object at the version it read
+    /// let app = Shop::connect(pool).with(objects).await?;
+    /// app.run(retouch, Retouch { key, blob }).await?;
+    /// ```
+    ///
+    /// A deed not listed in the application's `app!` does not compile; one deciding in an outside
+    /// store with no adapter here is [`Fault::Outside`], naming the store.
     pub async fn run<D, R, A>(
         &self,
         deed: D,
         req: R,
     ) -> Result<Result<A, D::Rejection>, Fault>
     where
-        D: Deed<In = S, Req = Req<R>, Answer = Out<A>>,
+        D: DeedOf<S> + Deed<Req = Req<R>, Answer = Out<A>>,
         R: DeedRequest + 'static,
         A: DeedAnswer,
     {
@@ -170,17 +182,21 @@ impl<S: AppSpec> PgApp<S> {
         Ok(outcome)
     }
 
-    /// Runs a deed with a plain request and returns `(Stats, Result<A, D::Rejection>)`.
+    /// [`PgApp::run`], returning `(Stats, Result<A, D::Rejection>)`.
     pub async fn run_with_stats<D, R, A>(
         &self,
         _deed: D,
         req: R,
     ) -> Result<(Stats, Result<A, D::Rejection>), Fault>
     where
-        D: Deed<In = S, Req = Req<R>, Answer = Out<A>>,
+        D: DeedOf<S> + Deed<Req = Req<R>, Answer = Out<A>>,
         R: DeedRequest + 'static,
         A: DeedAnswer,
     {
+        let arena = <D::In as Arena>::NAME;
+        if arena != <S as Arena>::NAME && self.cx.outside.get(arena).is_err() {
+            return Err(Fault::Outside(format!("the deed `{}` decides in the outside store `{arena}`, and this application has no adapter keeping it: start it `.with(..)` an adapter whose `Arena` is `{arena}`", D::NAME)));
+        }
         let strat = self.test_strategy.unwrap_or(match D::ISOLATION {
             Isolation::Planned => Strategy::Planned,
             Isolation::Serializable => Strategy::Serializable,

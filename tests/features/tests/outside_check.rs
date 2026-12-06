@@ -249,13 +249,8 @@ fn the_keeper_of_payments_keeps_the_charge_check() {
 
             // 3. deciding in the gateway: the write is the decision, so the deed is refused
             let direct = |payment: &str, amount: i64| {
-                let req = mithaq::Req::new(ChargeDirectly { payment: PaymentId(payment.into()), amount });
-                let app = &app;
-                async move {
-                    let mut conn = app.pool().take().await;
-                    let (st, out) = mithaq_pg::pg::execute::<charge_directly>(app.cx(), &mut conn, &req, mithaq_pg::pg::Strategy::Planned).await;
-                    out.unwrap_or_else(|| panic!("a fault: {:?}", st.fault)).map(|_| ())
-                }
+                let run = app.run(charge_directly, ChargeDirectly { payment: PaymentId(payment.into()), amount });
+                async move { run.await.unwrap_or_else(|f| panic!("a fault: {f}")) }
             };
             assert_eq!(direct("p-3", 0).await, Err(Refuse::BadAmount));
             assert_eq!((gate.calls.load(Ordering::SeqCst), gate.charges()), (1, 1), "nothing lands");

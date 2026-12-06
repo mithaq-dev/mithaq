@@ -1513,6 +1513,8 @@ pub fn app(input: TokenStream) -> TokenStream {
             }
         }
 
+        #(impl ::mithaq::DeedOf<#store> for #deeds {})*
+
         #[allow(dead_code)]
         impl #store {
             /// Returns the derived application schema (tables, uniques, enforced references).

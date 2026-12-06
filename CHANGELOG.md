@@ -8,6 +8,8 @@ during the alpha, so those paths are not in the public repository.
 
 ## Unreleased
 
+## 0.2.0-alpha.3
+
 - **Effects in another store, end to end.** A deed can charge a payment gateway or put and delete
   files in an object store; the write is recorded in the deciding commit and sent after it.
   `docs/ONBOARDING.md` §11 is the guide.
@@ -91,6 +93,16 @@ during the alpha, so those paths are not in the public repository.
     and backend errors map to answers with `Generic` as silence. Feature `cloud` signs direct-upload
     URLs; feature `s3` enables S3-compatible stores and an environment-gated test (not run against
     a real server here). A deed confirming a direct upload reads it with `world.snapshot`.
+  - **`PgApp::run` takes a deed deciding in an outside store** (fx/17). It ran only deeds
+    deciding in the application's own store (`D: Deed<In = S>`), so `retouch(world:
+    &World<Media>, ..)`, which replaces an object at the version it read, needed
+    `mithaq_pg::pg::execute`. Now `app.run(retouch, req)` runs it: `run` and `run_with_stats` take
+    any deed the application's `app!` lists (`D: DeedOf<S>`, a marker `app!` implements for each
+    of its deeds), deciding in its own store or in one it was started `.with(..)` an adapter for;
+    without that adapter the call is `Fault::Outside`, naming the store. A deed of another
+    application still does not compile. Breaking: a deed deciding in the application's store but
+    not listed in its `app!` no longer runs with `PgApp::run`; `Fault::Outside` displays as
+    `outside store: ..` (was `refused to start: ..`).
   - **A read by key of an outside kind** asks its adapter for that record alone
     (`OutsideStore::read`); only a selection lists the store.
   - **The exporter** sends a step to another store as a message to that store, and refuses a saga

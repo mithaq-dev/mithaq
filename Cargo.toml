@@ -4,21 +4,21 @@ members = ["crates/*", "tests/bench", "tests/features", "tests/races", "bench/re
 
 [workspace.package]
 edition = "2021"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 license = "MIT"
 authors = ["Ahmed Salah (bnnazer)"]
 repository = "https://github.com/mithaq-dev/mithaq"
 rust-version = "1.82"
 
 [workspace.dependencies]
-mithaq = { path = "crates/mithaq", version = "0.2.0-alpha.2" }
-mithaq-ir = { path = "crates/mithaq-ir", version = "0.2.0-alpha.2" }
-mithaq-macros = { path = "crates/mithaq-macros", version = "0.2.0-alpha.2" }
-mithaq-planner = { path = "crates/mithaq-planner", version = "0.2.0-alpha.2" }
-mithaq-runtime = { path = "crates/mithaq-runtime", version = "0.2.0-alpha.2" }
-mithaq-pg = { path = "crates/mithaq-pg", version = "0.2.0-alpha.2" }
-mithaq-sqlite = { path = "crates/mithaq-sqlite", version = "0.2.0-alpha.2" }
-mithaq-cli = { path = "crates/mithaq-cli", version = "0.2.0-alpha.2" }
+mithaq = { path = "crates/mithaq", version = "0.2.0-alpha.3" }
+mithaq-ir = { path = "crates/mithaq-ir", version = "0.2.0-alpha.3" }
+mithaq-macros = { path = "crates/mithaq-macros", version = "0.2.0-alpha.3" }
+mithaq-planner = { path = "crates/mithaq-planner", version = "0.2.0-alpha.3" }
+mithaq-runtime = { path = "crates/mithaq-runtime", version = "0.2.0-alpha.3" }
+mithaq-pg = { path = "crates/mithaq-pg", version = "0.2.0-alpha.3" }
+mithaq-sqlite = { path = "crates/mithaq-sqlite", version = "0.2.0-alpha.3" }
+mithaq-cli = { path = "crates/mithaq-cli", version = "0.2.0-alpha.3" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["full"] }

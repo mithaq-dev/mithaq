@@ -27,7 +27,8 @@ pub enum Fault {
     /// Startup schema verification found a missing or unvalidated unique/FK constraint in Postgres.
     Schema(String),
     /// An outside store the application declares has no adapter, or its adapter does not offer
-    /// what the store's declaration promises (`Outsides::check`).
+    /// what the store's declaration promises (`Outsides::check`, at startup); or a deed deciding
+    /// in an outside store was run by an application with no adapter keeping it (`PgApp::run`).
     Outside(String),
 }
 
@@ -38,7 +39,7 @@ impl fmt::Display for Fault {
             Fault::Runtime(m) => write!(f, "runtime fault: {m}"),
             Fault::Isolation(e) => write!(f, "{e}"),
             Fault::Schema(m) => write!(f, "schema verification failed: {m}"),
-            Fault::Outside(m) => write!(f, "refused to start: {m}"),
+            Fault::Outside(m) => write!(f, "outside store: {m}"),
         }
     }
 }

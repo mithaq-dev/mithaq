@@ -25,6 +25,7 @@ fn guardrails() {
     t.compile_fail("tests/ui/effect_undo_after_nothing_to_undo.rs");
     t.compile_fail("tests/ui/effect_ending_not_a_deed.rs");
     t.compile_fail("tests/ui/effect_give_up_after_honours_deadline_alone.rs");
+    t.compile_fail("tests/ui/deed_of_another_app.rs");
     t.pass("tests/ui/typestate_deed_fn.rs");
     t.pass("tests/ui/schema_builder_pass.rs");
 }

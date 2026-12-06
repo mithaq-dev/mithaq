@@ -1716,8 +1716,9 @@ It has three forms.
    The checker credits this as the deed's read-set validation, **in this shape only**: the deed
    reads one record by key and, on every path that writes, only sets fields of that record. A
    deed deciding there that deletes what it read (no conditional delete), reads two records, or
-   writes another is refused. The deed runs through `mithaq_pg::pg::execute`, since
-   `PgApp::run` takes only deeds deciding in the application's own store.
+   writes another is refused. The deed runs with `app.run(retouch, ..)`, as any deed the
+   application's `app!` lists does, once the application is started `.with(..)` the store's
+   adapter; without one the call is `Fault::Outside`, naming the store.
 
 3. **Versioned replace sent from a deed deciding in the database**, at the version of a snapshot
    read. Example: `approve_invoice` decides in the database (the invoice is open, the approver may

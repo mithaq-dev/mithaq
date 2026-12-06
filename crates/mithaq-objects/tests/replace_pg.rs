@@ -9,6 +9,9 @@
 //! 3. The race it prevents: T1 `retouch` reads the object at v1; T2 another writer replaces it
 //!    (v2); T3 `retouch`'s replace names v1 and the store refuses it (`VersionMismatch`): the
 //!    request fails, the other writer's object stays, ours stays staged.
+//! 4. An application with no adapter for `Media` refuses to run `retouch`, naming the store.
+//!
+//! `retouch` runs with `app.run(..)`, as any deed of the application does.
 //!
 //! Skipped with a note where `initdb` is not on `PATH`. The design is judged by the checker where
 //! `mithaq-check` is built (`the_design_passes_the_checker`): every deed passes, `retouch` on the
@@ -216,18 +219,6 @@ async fn bytes(o: &Objects<Media>, k: &FileKey) -> Vec<u8> {
     o.store().get(&Objects::<Media>::path("File", &k.0)).await.unwrap().bytes().await.unwrap().to_vec()
 }
 
-/// Runs `retouch`, a deed deciding in the object store: through the runtime's entry, as
-/// `PgApp::run` takes only the deeds deciding in the application's own store.
-async fn retouch_now(app: &mithaq_pg::PgApp<Shop>, r: Retouch) -> Result<Result<(), Refuse>, String> {
-    let mut conn = app.pool().take().await;
-    let (st, out) = mithaq_pg::pg::execute::<retouch>(app.cx(), &mut conn, &mithaq::Req::new(r), mithaq_pg::Strategy::Planned).await;
-    match out {
-        Some(Ok(_)) => Ok(Ok(())),
-        Some(Err(rej)) => Ok(Err(rej)),
-        None => Err(st.fault.unwrap_or_default()),
-    }
-}
-
 async fn scenarios(pg: &Pg, db_name: &str) {
     pg.fresh_db(db_name, SCHEMA);
     let url = pg.url(db_name);
@@ -260,19 +251,25 @@ async fn scenarios(pg: &Pg, db_name: &str) {
     // 2. a versioned replace by a deed deciding in the object store
     let blob = objects.stage(b"retouched".to_vec()).await.unwrap();
     let sends = media.sends.load(Ordering::SeqCst);
-    assert_eq!(retouch_now(&app, Retouch { key: key(1), blob: BlobId(blob) }).await, Ok(Ok(())));
+    assert_eq!(app.run(retouch, Retouch { key: key(1), blob: BlobId(blob) }).await, Ok(Ok(())));
     assert_eq!((media.sends.load(Ordering::SeqCst) - sends, bytes(&objects, &key(1)).await, counts(&objects).await), (1, b"retouched".to_vec(), (1, 0)));
-    assert_eq!(retouch_now(&app, Retouch { key: key(2), blob: BlobId("none".into()) }).await, Ok(Err(Refuse::NotUploaded)), "nothing to retouch");
+    assert_eq!(app.run(retouch, Retouch { key: key(2), blob: BlobId("none".into()) }).await, Ok(Err(Refuse::NotUploaded)), "nothing to retouch");
     println!("2. versioned replace deciding in the store: landed, (File, staging) = {:?}", counts(&objects).await);
 
     // 3. T1 retouch reads key 1; T2 another writer replaces it; T3 retouch's replace names the
     //    version T1 read: refused by the store, nothing of ours lands
     let blob = objects.stage(b"ours".to_vec()).await.unwrap();
     *media.race.lock().unwrap() = Some(b"theirs");
-    let why = retouch_now(&app, Retouch { key: key(1), blob: BlobId(blob) }).await.expect_err("the request fails: its replace was refused");
+    let why = app.run(retouch, Retouch { key: key(1), blob: BlobId(blob) }).await.expect_err("the request fails: its replace was refused").to_string();
     assert!(why.contains("VersionMismatch"), "{why}");
     assert_eq!((bytes(&objects, &key(1)).await, counts(&objects).await), (b"theirs".to_vec(), (1, 1)), "their object stays, ours still staged");
     println!("3. a replace racing another writer: refused ({why})");
+
+    // 4. an application with no adapter for `Media` does not run a deed deciding there
+    let bare = mithaq_pg::PgApp::<Shop>::for_test(Pool::new(&url, Duration::ZERO), mithaq_pg::Strategy::Planned);
+    let e = bare.run(retouch, Retouch { key: key(1), blob: BlobId("none".into()) }).await.expect_err("no adapter keeps Media");
+    assert!(matches!(&e, mithaq_pg::Fault::Outside(m) if m.contains("the deed `retouch` decides in the outside store `Media`, and this application has no adapter keeping it")), "{e}");
+    println!("4. no adapter: {e}");
 }
 
 #[test]

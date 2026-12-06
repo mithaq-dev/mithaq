@@ -12,7 +12,7 @@ needs to find it.
 ```sh
 scripts/get-mithaq-check.sh                  # the version matching this checkout, into ~/.local/bin
 scripts/get-mithaq-check.sh --dir ./bin      # somewhere else
-scripts/get-mithaq-check.sh --version 0.2.0-alpha.2
+scripts/get-mithaq-check.sh --version 0.2.0-alpha.3
 ```
 
 The script downloads the release archive and its SHA-256 checksum, verifies the checksum, and
