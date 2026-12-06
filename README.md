@@ -13,7 +13,8 @@ day traffic peaks.
   or nothing at all.
 - **A checker proved sound in Lean 4 confirms** that no ordering of concurrent requests (an
   *interleaving*) can break it.
-- **It's cheap:** on our benchmark, **15× the throughput of hand-written `SELECT … FOR UPDATE`**.
+- **Faster than locking by hand:** in [our benchmark](#measured), with the database 5 ms away,
+  Mithaq served **4,863 requests/s**; the same app with hand-written `SELECT … FOR UPDATE` served 322.
 
 [Quickstart](#quickstart) · [Onboarding](docs/ONBOARDING.md) · [Benchmarks](#measured) ·
 [Porting an app](docs/PORTING-AND-GAP-REPORT.md) · [Common objections](#common-objections)
