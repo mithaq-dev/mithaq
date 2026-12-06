@@ -17,6 +17,11 @@ day traffic peaks.
   *interleaving*) can break it.
 - **The cheapest locking that is still safe:** no lock where none is needed, a re-check where that's
   enough, and otherwise a lock as narrow and as short as the decision allows.
+- **Contention is shown before any load test:** `miq contention` names which commands can make
+  each other wait, and on which record, from the code alone.
+- **Every decision is observable in production:** one record per request, with the decision, each
+  lock and how long it waited, round trips and retries. Request fields appear only where you mark
+  them `#[logged]`.
 
 [Quickstart](#quickstart) · [Onboarding](docs/ONBOARDING.md) · [Benchmarks](#measured) ·
 [Porting an app](docs/PORTING-AND-GAP-REPORT.md) · [Common objections](#common-objections)
