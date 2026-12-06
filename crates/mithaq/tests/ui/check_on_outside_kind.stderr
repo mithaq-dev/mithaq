@@ -1,5 +1,0 @@
-error[E0080]: evaluation panicked: #[check] is for a kind in a database store: an outside store has no check of its own to enforce it
-  --> tests/ui/check_on_outside_kind.rs:15:1
-   |
-15 | #[kind(in = Payments, ids = natural)]
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here

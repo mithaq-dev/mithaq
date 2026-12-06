@@ -175,6 +175,28 @@ pub fn miss_kind(m: &Miss) -> &str {
     }
 }
 
+/// The first `#[check]` of the kind `landing` writes that fails on the record about to land: its
+/// refusal code. An outside store's checks are kept by its keeper, here, before its adapter is
+/// called: through the relay (the effect's rejection ending answers it) and in [`land_fake`] (the
+/// deed is refused). A delete lands no record, so it is never refused by one.
+///
+/// Only a check that reads the record alone is decided here: one that asks for other records (a
+/// miss) is not kept by an outside store, and the planner refuses a design that leans on it
+/// (`mithaq_planner::checks::record_local`). A check that cannot be evaluated on the record (a
+/// field it reads is not in it) refuses: no record lands unchecked.
+pub fn outside_check(cx: &Cx, landing: &Landing) -> Option<&'static str> {
+    let (Landing::Insert { kind, values, .. } | Landing::Replace { kind, values, .. }) = landing else { return None };
+    let rv = crate::outside::as_rec(values.clone());
+    for (g, _, _) in cx.guarantees.iter().filter(|(g, _, _)| g.on.name == kind) {
+        let key = crate::key_of(kind, &rv).into_iter().map(|(c, v)| (c, Expr::Lit(v))).collect();
+        let c = check_constraint(g, RecRef { src: Src::Rec { kind: kind.clone(), key }, vals: Some(rv.clone()), over: None }, Snapshot::default());
+        if c.misses.is_empty() && c.out.ok().and_then(|x| x.ok()) != Some(true) {
+            return Some(g.refuses);
+        }
+    }
+    None
+}
+
 /// The landing in an outside arena (a deed that decides there): its writes, one by one, by the
 /// arena's adapter. Inserts, deletes and replaces (a deed's `update` or `put` of one record: its
 /// field sets at one key, one replace); silence is a fault (the write may or may not be made).
@@ -185,6 +207,9 @@ pub fn miss_kind(m: &Miss) -> &str {
 /// so the record has not changed since the deed read it (the planner credits this as the deed's
 /// read-set validation, `mithaq_planner::export::outside_versions`). A conflict is the adapter's
 /// `Rejected("VersionMismatch: ..")`, a fault here: nothing of the deed landed.
+///
+/// Every landing is tested against its kind's checks ([`outside_check`]) before the first is
+/// sent: a failure is `Err("clause:<code>")`, the deed's refusal, and nothing lands.
 pub async fn land_fake(cx: &Cx, arena: &str, writes: &[W], read: &dyn Fn(&str, &[(String, Value)]) -> Option<crate::outside::Fields>) -> Result<(), String> {
     let adapter = cx.outside.get(arena)?;
     let versions = adapter.offer().clauses.iter().any(|c| c.code == "VersionMismatch");
@@ -234,6 +259,9 @@ pub async fn land_fake(cx: &Cx, arena: &str, writes: &[W], read: &dyn Fn(&str, &
             other => return Err(format!("{} of {} in {arena}: an outside store takes inserts, deletes and replaces", other.op(), other.kind())),
         };
         landings.push(landing);
+    }
+    if let Some(code) = landings.iter().find_map(|l| outside_check(cx, l)) {
+        return Err(format!("clause:{code}"));
     }
     for landing in landings {
         match adapter.land(landing, cx.now()).await {

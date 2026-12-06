@@ -31,6 +31,9 @@ pub struct SagaDecl {
     pub mark_kind: Option<String>,
     pub lease_us: Option<i64>,
     pub forward: bool,
+    /// `give_up_after(d)`: the deadline (µs from the opener's commit) after which the store makes
+    /// no first commit.
+    pub deadline_us: Option<i64>,
     pub endings: Vec<mithaq::inspect::Ending>,
     pub open: &'static [&'static str],
     pub undetermined: Option<(&'static str, i64)>,
@@ -69,6 +72,10 @@ pub fn declarations(traces: &[DeedTrace]) -> Vec<SagaDecl> {
                     mark_kind: None,
                     lease_us: party.lease_us,
                     forward: party.absent == Some(mithaq::inspect::Absent::DriveForward),
+                    deadline_us: match party.absent {
+                        Some(mithaq::inspect::Absent::Deadline(us)) => Some(us),
+                        _ => None,
+                    },
                     endings: endings.clone(),
                     open: party.open,
                     undetermined: party.undetermined,

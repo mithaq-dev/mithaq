@@ -1397,6 +1397,44 @@ runs on Postgres with the relay (`tests/features/tests/pay_for_booking_relay.rs`
 - **The older API,** `hooks::OutboxEntry` and `world.outbox`, is deprecated. `pay_for_booking`
   written with it exports byte for byte the same design (`tests/features/tests/pay_for_booking.rs`).
 
+### A check on a kind kept in another store
+
+A `#[check]` belongs to the store that holds its kind, and is kept by that store's keeper. For a
+kind kept in an outside store, the runtime tests the check on the record about to land, just
+before it calls the adapter. It is never tested in the deciding database's commit.
+
+```rust
+#[kind(in = Payments, ids = natural)]
+#[check(amount > 0, refuses = Refuse::BadAmount)]
+pub struct Charge {
+    #[key]
+    pub id: PaymentId,
+    pub amount: i64,
+}
+```
+
+`book_paid_room` sends `Charge { amount: price - discount }`. With a price of 100 and a discount
+of 100:
+
+1. **T1:** `book_paid_room` commits the booking, the payment and the owed charge of 0.
+2. **T2:** the relay takes the row and tests `amount > 0` on the charge. It fails, so the step is
+   `Rejected("BadAmount")`. The gateway is not called.
+3. **T3:** the relay runs the effect's rejection ending, `cancel_unpaid_booking`.
+
+A deed that decides in the outside store itself (`World<Payments>`) is refused with the check's
+code instead, and nothing lands: there, the write is the decision.
+
+**The trade-off.** A check of a sent step fires after the decision has committed: the booking
+existed between T1 and T3. A refusal you want before the commit belongs in the deed:
+`world.ensure(req.price > req.discount, Refuse::BadAmount)?`.
+
+**Only a check on the record's own fields is kept.** The keeper tests a check on the record it is
+writing, with nothing else to read. A check that reads other records (another kind, a selection)
+is not kept: `miq check` leaves every deed writing the kind out with `M0010`, "the keeper of
+`Payments` cannot check it when the record is written". Check it in the deed instead.
+
+Tested in `tests/features/tests/outside_check.rs`.
+
 ### Running the relay
 
 The relay runs in the application's process, on a thread of its own (a deed's run is not `Send`).
@@ -1408,16 +1446,39 @@ let stop = r.stopper();
 let thread = r.spawn();
 // ..
 stop.stop();
-thread.join().expect("the relay's thread stops");
+thread.join().expect("the relay's thread stops").expect("the relay starts");
 ```
 
 | Knob | Default | What it sets |
 |---|---|---|
 | `.every(d)` | 1 s | the wait between two passes |
-| `.holding(d)` | 30 s | how long a claim holds a row; a send must answer within it |
+| `.holding(d)` | 30 s | how long a claim holds a row; every send is cut at the hold minus 5 s (`.send_timeout()`) |
 | `.claiming(n)` | 64 | how many rows one pass claims at most |
 | `.left_to_app()` | | the ending deeds the relay cannot run (their request has no `FromEnded`): the application requests them |
 | `.step(now)` | | one pass, for tests: claimed, sent, ran, ended, faults |
+
+**Timeouts and deadlines nest.** Whenever a bound's ending runs, the answer of every send of its
+row is already recorded. Each level sits inside the one above:
+
+| Level | Set by | Rule | Checked |
+|---|---|---|---|
+| send timeout `s` | the relay: the hold minus 5 s (25 s by default) | an adapter may only declare a shorter bound of its own (`answers_within`) | the relay cuts every send at `s` as silence; it refuses to start where an adapter declares `>= s` |
+| row hold `H` | `.holding(d)` (30 s) | `s < H` | the relay refuses to start where `H` is 5 s or less |
+| effect bound `B` (`done_within`, `undone_within`, `give_up_after`, `stuck_after`) | the effect's plan | `B >= H + lease` under `keep_asking(lease)`, else `B > H` | `miq check` refuses `B <= lease` (both in the plan); the relay refuses the rest as it starts, naming both values |
+
+The 5 s margin is a fixed time, not a fraction of the hold: it covers recording the answer and the
+drift between two relays' clocks, and neither grows with the hold. The sends of one pass share
+their rows' claim, so a send is not started when less time is left than the adapter's own bound.
+
+A bound's ending never races a send of its row. With `.undone_within(60 s, release_seat)`:
+
+1. **T1 (55 s):** the relay claims the row until 85 s and sends the step.
+2. **T2 (60 s):** the bound comes. Another relay cannot claim the row: its claim runs to 85 s.
+3. **T3 (62 s):** the store answers "done"; the relay records it and releases the row.
+4. **T4 (next pass):** the row is landed, so the bounded undo is skipped and the completion runs.
+
+The ending can run up to `s` after its bound (here at 62 s, not 60 s), never while the send is in
+flight. That holds because the claim is the only way to the row, and a send always ends inside it.
 
 **What the relay guarantees,** each tested in `pay_for_booking_relay.rs`:
 

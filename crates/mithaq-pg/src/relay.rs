@@ -10,7 +10,7 @@
 //! let thread = relay.spawn();    // its own thread, in the application's process
 //! // ..
 //! stop.stop();                   // the loop ends after its current pass
-//! thread.join().unwrap();
+//! thread.join().unwrap()?;      // Err: the relay may not start ([`Relay::check`])
 //! ```
 //!
 //! A deed's run is not `Send` (its records are shared by `Rc`), so neither is [`Relay::run`]: on a
@@ -37,13 +37,24 @@
 //! - `providerAnswersOnceInBound` (the store's half): a resend is the same step under the same key,
 //!   so a store declared `once_per_key` acts at most once per instance (checked at startup against
 //!   the adapter's offer). A resend happens only after silence, or after a claim's lease ran out
-//!   with no answer recorded: a send must answer within [`Relay::holding`].
+//!   with no answer recorded (a relay that died). A live relay's send always ends inside its
+//!   row's hold: it is cut at the send timeout ([`Relay::send_timeout`], the hold minus 5 s, from
+//!   the moment the pass claimed its rows) and taken as silence; a send is not started when less
+//!   of that time is left than the adapter's own bound (`OutsideStore::answers_within`); and
+//!   [`Relay::check`] refuses to start where an adapter declares a bound not under the send timeout.
 //! - `sagaEndingRequested` and `sagaHelpersTimely`: on each answer the relay requests the ending
 //!   the plan names (a completion on landing, a compensation on rejection), and on each pass the
 //!   ending whose bound came (`flag_stuck` after its 86 400 s). Bounds are measured from the
 //!   opener's commit (`opened_at`), so an ending runs at most one pass interval
-//!   ([`Relay::every`]) after its bound. These hold for the endings the relay can run; the others
-//!   are the application's to request.
+//!   ([`Relay::every`]), plus a send in flight on its row (at most the send timeout), after its
+//!   bound. These hold for the endings the relay can run; the others are the application's to
+//!   request.
+//! - A bound's ending never runs while its row's step is in flight: both run only in a pass that
+//!   holds the row's claim (`CLAIM` skips a row whose `claimed_until` is still ahead), the pass
+//!   decides a due bound before a send (`mithaq_runtime::relay::act`), and a send ends inside the
+//!   hold (above). So when an ending runs, the answer of every send of its row is recorded:
+//!   landed, rejected, or silence. [`Relay::check`] also refuses an effect whose bound leaves no
+//!   room for the hold (`B >= hold + lease` under `keep_asking`, else `B > hold`).
 //! - `ActsForAfterDecided` and `NoActsForWhileHeld`: the relay reads only committed rows, so it
 //!   acts for a request only after that request's commit, which released every lock it held. An
 //!   ending deed is an ordinary request with its own locks.
@@ -60,7 +71,7 @@ use mithaq::hooks::FromEnded;
 use mithaq::inspect::{kind_info, Isolation, Value};
 use mithaq::{AppSpec, Deed, EachDeed, Rejection as _};
 use mithaq_runtime::outside::{Answer, Landing};
-use mithaq_runtime::relay::{act, after, left, next_bound, Act, Row, SagaDecl, State};
+use mithaq_runtime::relay::{act, after, bounds_fit, left, next_bound, send_timeout_us, Act, Row, SagaDecl, State, SEND_MARGIN_US};
 
 use crate::app::PgApp;
 use crate::conn::Pool;
@@ -169,7 +180,8 @@ impl EachDeed for Runners {
 
 impl Relay {
     /// How long a claim holds a row (default 30 s): a relay that dies while sending leaves the row
-    /// to another after this; a send must answer within it.
+    /// to another after this. Every send is cut at the send timeout, the hold minus 5 s
+    /// ([`Relay::send_timeout`]), so it is answered or taken as silence while its row is held.
     pub fn holding(mut self, d: std::time::Duration) -> Self {
         self.hold_us = d.as_micros() as i64;
         self
@@ -196,14 +208,37 @@ impl Relay {
         out
     }
 
+    /// The send timeout: the hold ([`Relay::holding`]) minus a fixed margin of 5 s
+    /// (`mithaq_runtime::relay::SEND_MARGIN_US`). A send not answered by then is silence. The
+    /// sends of one pass share it: their rows were claimed together, so a send starts only while
+    /// the time left of it covers the adapter's own bound (`OutsideStore::answers_within`).
+    pub fn send_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_micros(send_timeout_us(self.hold_us).max(0) as u64)
+    }
+
+    /// Whether this relay may start, as [`Relay::run`] and [`Relay::step`] check: a send timeout
+    /// above zero (a hold above 5 s), no adapter declaring it may answer only after the send
+    /// timeout, and every effect's bound leaving room for the hold
+    /// (`mithaq_runtime::relay::bounds_fit`: `B >= hold + lease` under `keep_asking(lease)`, else
+    /// `B > hold`). `Err`: why, naming the values.
+    pub fn check(&self) -> Result<(), String> {
+        if self.hold_us <= SEND_MARGIN_US {
+            return Err(format!("the relay holds rows for {:?}, not more than its 5 s margin: no time is left for a send (`Relay::holding`)", std::time::Duration::from_micros(self.hold_us.max(0) as u64)));
+        }
+        self.cx.outside.check_send_timeout(self.send_timeout())?;
+        self.plans.values().try_for_each(|p| bounds_fit(p, self.hold_us))
+    }
+
     /// A handle that stops [`Relay::run`].
     pub fn stopper(&self) -> Stop {
         self.stop.clone()
     }
 
     /// Passes until stopped, each at the wall clock's time, [`Relay::every`] apart. A pass that
-    /// fails (the database is away) is tried again at the next.
-    pub async fn run(self) {
+    /// fails (the database is away) is tried again at the next. `Err` without a pass where the
+    /// relay may not start ([`Relay::check`]).
+    pub async fn run(self) -> Result<(), String> {
+        self.check()?;
         while !self.stop.0 .0.load(Ordering::SeqCst) {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0);
             let _ = self.step(now).await;
@@ -212,22 +247,28 @@ impl Relay {
                 _ = self.stop.0 .1.notified() => {}
             }
         }
+        Ok(())
     }
 
     /// Runs [`Relay::run`] on a thread of its own, with a single-threaded runtime: the default way
-    /// to run it beside the application. It ends when stopped ([`Relay::stopper`]).
-    pub fn spawn(self) -> std::thread::JoinHandle<()> {
+    /// to run it beside the application. It ends when stopped ([`Relay::stopper`]), or at once
+    /// with [`Relay::run`]'s `Err` where the relay may not start.
+    pub fn spawn(self) -> std::thread::JoinHandle<Result<(), String>> {
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("the relay's runtime");
-            tokio::task::LocalSet::new().block_on(&rt, self.run());
+            tokio::task::LocalSet::new().block_on(&rt, self.run())
         })
     }
 
     /// One pass at `now` (µs since the Unix epoch; a test gives its own clock): claims the rows due,
-    /// and for each sends its step or runs its ending, and records what it did.
+    /// and for each sends its step or runs its ending, and records what it did. `Err` without a
+    /// claim where the relay may not start ([`Relay::check`]).
     pub async fn step(&self, now: i64) -> Result<Stepped, String> {
+        self.check()?;
         let db = self.pool.get_client().await?;
         let rows = db.query(CLAIM, &[&self.me, &(now + self.hold_us), &now, &self.batch]).await.map_err(|e| format!("claim: {e}"))?;
+        // the rows' claims began here: every send of this pass ends by `claimed + send_timeout`
+        let claimed = std::time::Instant::now();
         let mut st = Stepped { claimed: rows.len(), ..Default::default() };
         for r in rows {
             let text = |i: usize| -> String { r.get::<_, Option<String>>(i).unwrap_or_default() };
@@ -244,7 +285,16 @@ impl Relay {
                     let mut sent = 0;
                     let mut todo = act(plan, &row, last.strip_prefix("rejected: ").unwrap_or(""), now);
                     if todo == Act::Send {
-                        let answer = self.send(&row, now).await;
+                        let answer = match self.send(&row, now, claimed).await {
+                            Ok(Some(a)) => Ok(a),
+                            Err(e) => Err(e),
+                            // the pass's time ran out before this send: the row goes back as it
+                            // was, to the next pass
+                            Ok(None) => {
+                                db.execute(RECORD, &[&row.id, &self.me, &row.state.as_str(), &Some(now), &0i32, &last]).await.map_err(|e| format!("record row {}: {e}", row.id))?;
+                                continue;
+                            }
+                        };
                         sent = 1;
                         last = match &answer {
                             Ok(Answer::Landed) => "landed".into(),
@@ -303,8 +353,10 @@ impl Relay {
         Ok(st)
     }
 
-    /// The row's step, as its adapter's [`Landing`], sent.
-    async fn send(&self, row: &Row, now: i64) -> Result<Answer, String> {
+    /// The row's step, as its adapter's [`Landing`], sent and waited for until `claimed` plus the
+    /// send timeout: no answer by then is silence. `None`: not sent, too little of that time is
+    /// left (less than the adapter's own bound, or none).
+    async fn send(&self, row: &Row, now: i64, claimed: std::time::Instant) -> Result<Option<Answer>, String> {
         let arena = kind_info(&row.kind).map(|k| k.arena).ok_or_else(|| format!("no kind `{}`", row.kind))?;
         let adapter = self.cx.outside.get(arena)?;
         let landing = match row.op.as_str() {
@@ -322,6 +374,15 @@ impl Relay {
             }
             op => return Err(format!("a step `{op}` of `{}` is no landing an outside store makes", row.kind)),
         };
-        Ok(adapter.land(landing, now).await)
+        // the kind's checks, kept by its own keeper: a record that fails one is refused here, and
+        // the adapter is not called
+        if let Some(code) = mithaq_runtime::cx::outside_check(&self.cx, &landing) {
+            return Ok(Some(Answer::Rejected(code.into())));
+        }
+        let left = self.send_timeout().saturating_sub(claimed.elapsed());
+        if left.is_zero() || adapter.answers_within().is_some_and(|b| left < b) {
+            return Ok(None);
+        }
+        Ok(Some(tokio::time::timeout(left, adapter.land(landing, now)).await.unwrap_or(Answer::Silence)))
     }
 }

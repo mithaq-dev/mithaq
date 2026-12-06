@@ -210,9 +210,10 @@ impl<A: Arena> Objects<A> {
         self
     }
 
-    /// How long a write may take before it is taken as silence (default 10 s). Keep it well under
-    /// the relay's claim (`Relay::holding` in `mithaq-pg`, 30 s by default), so an answer never
-    /// arrives after another relay has taken the row.
+    /// How long a write may take before it is taken as silence (default 10 s). It is the
+    /// adapter's declared bound (`OutsideStore::answers_within`): the relay refuses to start
+    /// where it is not shorter than its send timeout (`Relay::send_timeout` in `mithaq-pg`, the
+    /// row hold minus 5 s: 25 s by default).
     pub fn answering_within(mut self, d: Duration) -> Self {
         self.within = d;
         self
@@ -452,6 +453,11 @@ impl<A: Arena> OutsideStore for Objects<A> {
     /// backend gives it ([`Objects::version_match`]).
     fn offer(&self) -> Offer {
         mithaq_planner::promised(Promises { once_per_key: true, written_once: true, readable: true, version_match: self.version_match, ..Default::default() })
+    }
+
+    /// [`Objects::answering_within`].
+    fn answers_within(&self) -> Option<Duration> {
+        Some(self.within)
     }
 
     async fn land(&self, write: Landing, _now: i64) -> Answer {

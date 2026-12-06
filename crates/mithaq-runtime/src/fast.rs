@@ -575,7 +575,14 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
                     st.outcome = "ok".into();
                     answer = Some(Ok(out));
                 }
-                Err(e) => st.fault = Some(format!("{decides_in}: {e}")),
+                // the keeper's check refused the record: the deed's refusal
+                Err(e) => match e.strip_prefix("clause:").and_then(|c| crate::clause_refusal::<D::Rejection>(&cx.guarantees, c)) {
+                    Some(rej) => {
+                        st.outcome = format!("refused {}", rej.code());
+                        answer = Some(Err(rej));
+                    }
+                    None => st.fault = Some(format!("{decides_in}: {e}")),
+                },
             }
             break;
         }

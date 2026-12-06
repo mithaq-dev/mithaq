@@ -10,6 +10,10 @@
 //! 5. Two relays over 40 rows at once: no step is in flight twice, every row ends, 40 charges.
 //! 6. Stuck: no answer for a day; the relay runs `flag_stuck` at the bound and sends no more.
 //! 7. No unowed sends: a request that rolls back leaves no row, and nothing is sent for it.
+//! 8. A send that hangs is cut at the send timeout (the hold minus 5 s) as silence, and its row is
+//!    recorded before its hold ends; asked again, it is charged once.
+//! 9. The relay refuses to start where an effect's bound leaves no room for its hold, or the hold
+//!    no room for a send.
 //!
 //! Skipped with a note where `initdb` is not on `PATH`.
 
@@ -261,6 +265,34 @@ fn the_relay_sends_each_owed_charge_once_and_runs_its_ending() {
             assert_eq!(charged, [pay(7)], "nothing sent for payment 8");
             println!("no unowed sends: charged {charged:?}");
 
+            // 8. a send that hangs: silence at the send timeout, recorded while the row is held
+            let gate = Gate::new(0.0);
+            gate.hang_once.store(true, Ordering::SeqCst);
+            let (app, db) = start("relay_hang", gate.clone()).await;
+            app.run(book_paid_room, book(10)).await.unwrap().unwrap();
+            let r = relay(&app).holding(Duration::from_secs(6));
+            assert_eq!(r.send_timeout(), Duration::from_secs(1));
+            let started = std::time::Instant::now();
+            let t0 = now();
+            let st = r.step(t0).await.unwrap();
+            let took = started.elapsed();
+            assert!(took >= Duration::from_secs(1) && took < Duration::from_secs(6), "cut at the send timeout, inside the hold: {took:?}");
+            assert_eq!((st.sent, st.ran, st.faults.len()), (1, 0, 0), "{st:?}");
+            assert_eq!(one(&db, "SELECT state, attempts::text, last, (claimed_by IS NULL)::text FROM mithaq_outbox").await, [s("owed"), s("1"), s("silence"), s("true")]);
+            let st = r.step(t0 + 30 * SEC).await.unwrap();
+            assert_eq!((st.sent, st.ran, st.ended), (1, 1, 1), "{st:?}");
+            assert_eq!(gate.charges(), 1, "asked again under the same key: charged once");
+            println!("hung send: cut after {took:?}, charges {}", gate.charges());
+
+            // 9. the relay refuses to start: a day's bound under a day's hold plus the lease, and a
+            // hold that leaves no time for a send
+            let e = relay(&app).holding(Duration::from_secs(86_400)).step(now()).await.unwrap_err();
+            assert!(e.contains("bounds stuck_after `flag_stuck` at 86400 s, under the relay's row hold of 86400 s plus its lease of 30 s"), "{e}");
+            let e = relay(&app).holding(Duration::from_secs(5)).step(now()).await.unwrap_err();
+            assert!(e.contains("not more than its 5 s margin"), "{e}");
+            let refused = relay(&app).holding(Duration::from_secs(86_400)).spawn().join().expect("the thread ends");
+            assert!(refused.is_err(), "run refuses to start");
+
             // the relay runs on its own thread and stops
             let gate = Gate::new(0.0);
             let (app, db) = start("relay_thread", gate.clone()).await;
@@ -275,7 +307,7 @@ fn the_relay_sends_each_owed_charge_once_and_runs_its_ending() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             stop.stop();
-            thread.join().expect("the relay's thread stops");
+            thread.join().expect("the relay's thread stops").expect("the relay starts");
             assert_eq!(gate.charges(), 1);
         });
     }));

@@ -24,6 +24,45 @@ pub use mithaq_planner::export::sagas::SagaDecl;
 
 use crate::outside::Answer;
 
+/// What the relay keeps between its send timeout and its row hold (`Relay::holding`): the send
+/// timeout is the hold minus this. It covers what a send's answer still needs before the row is
+/// released (recording it, one round trip) and the drift between the clocks of two relays (a claim's
+/// end is one relay's clock, read by another's): neither grows with the hold, so the margin is a
+/// fixed time, not a fraction.
+pub const SEND_MARGIN_US: i64 = 5_000_000;
+
+/// The relay's send timeout under the row hold `hold_us`: every send to an outside store is cut
+/// (taken as silence) after it.
+pub fn send_timeout_us(hold_us: i64) -> i64 {
+    hold_us - SEND_MARGIN_US
+}
+
+/// Do the bounds of `plan` leave room for the relay holding rows `hold_us`? Every bound `B` (a
+/// `done_within`, `undone_within`, `give_up_after` or `stuck_after`) is at least the hold plus the
+/// lease where the plan asks again (`keep_asking(lease)`: `B >= H + lease`), else longer than the
+/// hold (`B > H`): a send started before the bound is answered, or taken as silence, while its row
+/// is held. Checked as the relay starts; the message names both values.
+pub fn bounds_fit(plan: &SagaDecl, hold_us: i64) -> Result<(), String> {
+    let mut named: Vec<(String, i64)> = plan.endings.iter().filter(|e| !e.observed && e.within_us > 0).map(|e| (format!("{} `{}`", if e.completion { "done_within" } else { "undone_within" }, e.deed), e.within_us)).collect();
+    named.extend(plan.undetermined.map(|(d, s)| (format!("stuck_after `{d}`"), s * 1_000_000)));
+    named.extend(plan.deadline_us.map(|d| ("give_up_after".to_string(), d)));
+    let s = |us: i64| format!("{} s", us as f64 / 1e6);
+    for (what, b) in named {
+        let lease = plan.lease_us.filter(|_| plan.forward);
+        let fits = match lease {
+            Some(l) => b >= hold_us + l,
+            None => b > hold_us,
+        };
+        if !fits {
+            return Err(match lease {
+                Some(l) => format!("the effect `{}` bounds {what} at {}, under the relay's row hold of {} plus its lease of {} (`keep_asking`): a bound must be at least the hold plus the lease, so a send and its retry are answered before it; lengthen the bound or hold rows for less (`Relay::holding`)", plan.name, s(b), s(hold_us), s(l)),
+                None => format!("the effect `{}` bounds {what} at {}, not longer than the relay's row hold of {}: a send started before the bound could still be unanswered at it; lengthen the bound or hold rows for less (`Relay::holding`)", plan.name, s(b), s(hold_us)),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Where an owed row stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -166,6 +205,7 @@ mod tests {
             mark_kind: Some("Payment".into()),
             lease_us: Some(30_000_000),
             forward: true,
+            deadline_us: None,
             endings: vec![Ending { completion: true, deed: "confirm_payment".into(), within_us: 0, observed: true }, Ending { completion: false, deed: "cancel_unpaid_booking".into(), within_us: 0, observed: true }],
             open: &[],
             undetermined: Some(("flag_stuck", 86_400)),
@@ -198,6 +238,26 @@ mod tests {
         // not driven forward: silence sends no more and waits for the bound
         let q = SagaDecl { forward: false, ..p };
         assert_eq!(after(&q, &r, &Answer::Silence, 2_000, 5), (State::Silent, Some(day)));
+    }
+
+    #[test]
+    fn a_bound_leaves_room_for_the_hold() {
+        let hold = 30_000_000;
+        // a day, against 30 s held plus a 30 s lease
+        assert_eq!(bounds_fit(&pay_for_booking(), hold), Ok(()));
+        let p = SagaDecl { undetermined: Some(("flag_stuck", 50)), ..pay_for_booking() };
+        let e = bounds_fit(&p, hold).unwrap_err();
+        assert!(e.contains("bounds stuck_after `flag_stuck` at 50 s, under the relay's row hold of 30 s plus its lease of 30 s"), "{e}");
+        assert_eq!(bounds_fit(&SagaDecl { undetermined: Some(("flag_stuck", 60)), ..pay_for_booking() }, hold), Ok(()));
+        // no lease: longer than the hold
+        let done = |s: i64| SagaDecl { forward: false, lease_us: None, undetermined: None, endings: vec![Ending { completion: true, deed: "sweep".into(), within_us: s * 1_000_000, observed: false }], ..pay_for_booking() };
+        let e = bounds_fit(&done(20), hold).unwrap_err();
+        assert!(e.contains("bounds done_within `sweep` at 20 s, not longer than the relay's row hold of 30 s"), "{e}");
+        assert!(bounds_fit(&done(30), hold).is_err());
+        assert_eq!(bounds_fit(&done(31), hold), Ok(()));
+        let give_up = SagaDecl { deadline_us: Some(10_000_000), ..done(3600) };
+        assert!(bounds_fit(&give_up, hold).unwrap_err().contains("bounds give_up_after at 10 s"));
+        assert_eq!(send_timeout_us(hold), 25_000_000);
     }
 
     #[test]

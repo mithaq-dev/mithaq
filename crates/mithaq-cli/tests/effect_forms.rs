@@ -1,6 +1,6 @@
 //! The effect API's forms beyond `pay_for_booking`: an effect with no in-flight record
-//! (`type Mark = NoMark`, sent with `NoMark`), and a bound that is not whole seconds, refused while
-//! tracing (the design stores seconds).
+//! (`type Mark = NoMark`, sent with `NoMark`), a bound that is not whole seconds, and a bound not
+//! longer than the lease of `keep_asking`, each refused while tracing.
 
 use mithaq::hooks::{Effect, NoMark, Planned, Unplanned};
 use mithaq::prelude::*;
@@ -104,6 +104,36 @@ mod sub_second {
     }
 }
 
+/// Asked again every 30 s, and bounded by 20 s: no ask again fits before the bound.
+mod bound_within_lease {
+    use super::*;
+
+    #[store(keeper = postgres)]
+    pub struct Records;
+
+    pub struct RemoveAgain;
+    impl Effect for RemoveAgain {
+        type Step = File;
+        type Mark = NoMark;
+        fn plan(e: Unplanned<Self>) -> impl Planned<Self> {
+            e.keep_asking(Duration::from_secs(30)).done_within(Duration::from_secs(20), super::sweep_files)
+        }
+    }
+
+    #[deed]
+    pub fn detach_again(world: &World<super::Records>, req: Detach) -> Result<(), Refuse> {
+        world.send(RemoveAgain, File::delete_if_present(req.key), NoMark);
+        Ok(())
+    }
+
+    app! {
+        pub Records {
+            kinds: [Attachment, File],
+            deeds: [detach_again],
+        }
+    }
+}
+
 fn export(catalog: &mithaq::inspect::Catalog) -> mithaq_cli::Exported {
     mithaq_cli::export(catalog, &mithaq_pg::deployment(&[("Attachment", "attachments")], &[])).unwrap_or_else(|e| panic!("exports: {e:?}"))
 }
@@ -129,4 +159,19 @@ fn a_bound_below_a_second_is_refused() {
         _ => None,
     }).collect();
     assert!(broken.iter().any(|m| m.contains("`.done_within(..)` takes whole seconds (the design stores seconds), not 1.5s")), "{broken:?}");
+}
+
+/// A bound of 20 s after `keep_asking(30 s)`: left out (`M0008`), its path broken with the plan's
+/// message naming both values.
+#[test]
+fn a_bound_within_the_lease_is_refused() {
+    let cat = bound_within_lease::Records::catalog();
+    let e = export(&cat);
+    assert!(e.deeds.is_empty() && e.left_out.iter().any(|x| x.code == "M0008"), "{:?}", e.left_out);
+    let t = (cat.deeds[0].trace_paths)(100);
+    let broken: Vec<String> = t.paths.iter().filter_map(|p| match &p.outcome {
+        mithaq::inspect::Outcome::Broken { message } => Some(message.clone()),
+        _ => None,
+    }).collect();
+    assert!(broken.iter().any(|m| m.contains("`.done_within(20s)` is not longer than the lease of `.keep_asking(30s)`")), "{broken:?}");
 }

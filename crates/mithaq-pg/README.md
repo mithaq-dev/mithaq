@@ -29,7 +29,7 @@ let stop = relay.stopper();
 let thread = relay.spawn();    // its own thread: a deed's run is not `Send`
 // ..
 stop.stop();
-thread.join().unwrap();
+thread.join().unwrap()?;      // Err: the relay may not start (`Relay::check`)
 ```
 
 - **Claims** due rows with `FOR UPDATE SKIP LOCKED` and a lease (`holding`, 30 s by default), so two

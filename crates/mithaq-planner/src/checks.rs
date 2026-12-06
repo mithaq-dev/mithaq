@@ -928,7 +928,30 @@ pub fn guarantees(ix: &Index, dep: &Deployment, cat: &Catalog, traces: &[&DeedTr
                 out.lines.push(format!("  {} give-back of {} ({}): cannot break it (it lowers the bounded field)", f.deed, f.kind, f.at));
                 continue;
             }
-            let how = if landing_checks(&f.arena, &kinds) && f.step == Step::Deciding {
+            // an outside kind's check is its own keeper's: tested by the runtime on the record about
+            // to land, before the adapter is called (`mithaq_runtime::cx::outside_check`), where it
+            // reads that record alone
+            let how = if let Some(keeper) = outside_keeper(g.on.name) {
+                if record_local(&alts, depth) {
+                    let refusal = match &f.step {
+                        Step::Outbox { party, .. } if !party.saga.is_empty() => format!("a refusal reaches {}'s rejection ending", party.saga),
+                        Step::Outbox { .. } => "a refusal is the step's rejection".to_string(),
+                        _ => {
+                            out.codes.entry(f.deed.clone()).or_default().insert((g.refuses.to_string(), format!("guarantee {} at {}", g.name, f.at)));
+                            format!("a refusal refuses {} (code {})", f.deed, g.refuses)
+                        }
+                    };
+                    format!("kept by the keeper of {} ({keeper}) when the {} is written; {refusal}", g.on.arena, g.on.name)
+                } else {
+                    out.findings.push(Finding {
+                        deed: f.deed.clone(),
+                        what: "guarantee not kept",
+                        at: f.at.clone(),
+                        text: format!("{} of {} can make guarantee {} false: it reads other records than the {} written, and the keeper of `{}` cannot check it when the record is written", op_of(f), f.kind, g.name, g.on.name, g.on.arena),
+                    });
+                    "REFUSED".into()
+                }
+            } else if landing_checks(&f.arena, &kinds) && f.step == Step::Deciding {
                 out.codes.entry(f.deed.clone()).or_default().insert((g.refuses.to_string(), format!("guarantee {} at {}", g.name, f.at)));
                 format!("checked at the landing by {} (clause After, code {})", dep.keeper(&f.arena).map(|k| k.name).unwrap_or("?"), g.refuses)
             } else {
@@ -996,6 +1019,32 @@ pub fn guarantees(ix: &Index, dep: &Deployment, cat: &Catalog, traces: &[&DeedTr
         }
     }
     out
+}
+
+/// The keeper named for an outside store's kind (`#[store(keeper = gateway)]`): `None` for a kind
+/// of a database store.
+pub fn outside_keeper(kind: &str) -> Option<&'static str> {
+    kind_info(kind).and_then(|k| k.outside).map(|o| o.keeper)
+}
+
+/// Does a traced guarantee read only fields of the record it is on (traced at `depth`)? No
+/// selection, no existence, no other record, keyed or the same kind's. Only such a check is kept by
+/// an outside store's keeper: the runtime tests it on the record about to land, with nothing else
+/// to read.
+pub fn record_local(alts: &[Vec<Lit>], depth: u32) -> bool {
+    alts.iter().flatten().all(|l| {
+        !matches!(l.atom, Atom::NonEmpty(_) | Atom::Exists { .. })
+            && sels_of(&l.atom).is_empty()
+            && l.atom.exprs().into_iter().all(|x| {
+                let mut leaves = Vec::new();
+                deep_leaves(x, &mut leaves);
+                leaves.iter().all(|e| match e {
+                    Expr::Field { src: Src::Elem { depth: d, .. }, .. } => *d == depth,
+                    Expr::Field { .. } | Expr::Agg { .. } => false,
+                    _ => true,
+                })
+            })
+    })
 }
 
 /// The deed and accepted gap a guarantee is tolerated through: a gap of the same world rule (`rule

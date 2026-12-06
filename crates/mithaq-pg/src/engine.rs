@@ -1089,7 +1089,14 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                     st.outcome = "ok".into();
                     answer = Some(Ok(out));
                 }
-                Err(e) => st.fault = Some(format!("{decides_in}: {e}")),
+                // the keeper's check refused the record: the deed's refusal
+                Err(e) => match e.strip_prefix("clause:").and_then(|c| mithaq_runtime::clause_refusal::<D::Rejection>(&cx.guarantees, c)) {
+                    Some(rej) => {
+                        st.outcome = format!("refused {}", rej.code());
+                        answer = Some(Err(rej));
+                    }
+                    None => st.fault = Some(format!("{decides_in}: {e}")),
+                },
             }
             break;
         }

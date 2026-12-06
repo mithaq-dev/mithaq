@@ -241,6 +241,19 @@ async fn no_answer_in_time_is_silence() {
     assert_eq!(o.land(replace("k1", "b", None), 0).await, Answer::Silence);
 }
 
+/// The adapter declares its bound, and the relay's startup check refuses one that is not shorter
+/// than the send timeout (25 s under the default 30 s hold).
+#[test]
+fn a_bound_not_under_the_send_timeout_is_refused_at_startup() {
+    use mithaq_runtime::outside::Outsides;
+    let send = Duration::from_secs(25);
+    let o = Objects::<Media>::in_memory();
+    assert_eq!(o.answers_within(), Some(Duration::from_secs(10)));
+    assert_eq!(Outsides::default().with(o).check_send_timeout(send), Ok(()));
+    let e = Outsides::default().with(Objects::<Media>::in_memory().answering_within(send)).check_send_timeout(send).unwrap_err();
+    assert!(e.contains("may answer after 25s, which is not shorter than the relay's send timeout of 25s"), "{e}");
+}
+
 #[test]
 fn each_error_maps_to_its_answer() {
     use mithaq_objects::answer;

@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use mithaq::inspect::{KindInfo, Value};
 use mithaq::Arena;
@@ -99,6 +100,14 @@ pub trait OutsideStore: Send + Sync + 'static {
     fn read(&self, kind: &str, key: &[(String, Value)], now: i64) -> impl Future<Output = Result<Option<Fields>, String>> {
         async move { Ok(self.records(now).await?.find(kind, key).map(|r| r.iter().map(|(f, v)| (f.clone(), v.clone())).collect())) }
     }
+    /// The longest [`OutsideStore::land`] takes before it answers (silence included), where the
+    /// adapter bounds it itself (`mithaq-objects`: `answering_within`). The relay refuses to start
+    /// where this is not shorter than its send timeout ([`Outsides::check_send_timeout`]), and
+    /// never starts a send it could not wait this long for. `None` (the default): no bound of its
+    /// own; the relay's send timeout cuts it.
+    fn answers_within(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// One record's fields, as an adapter reads it.
@@ -122,6 +131,8 @@ pub trait Adapter: Send + Sync {
     fn records(&self, now: i64) -> Pin<Box<dyn Future<Output = Result<Memory, String>> + '_>>;
     /// [`OutsideStore::read`].
     fn read<'a>(&'a self, kind: &'a str, key: &'a [(String, Value)], now: i64) -> Read<'a>;
+    /// [`OutsideStore::answers_within`].
+    fn answers_within(&self) -> Option<Duration>;
 }
 
 impl<S: OutsideStore> Adapter for S {
@@ -136,6 +147,9 @@ impl<S: OutsideStore> Adapter for S {
     }
     fn read<'a>(&'a self, kind: &'a str, key: &'a [(String, Value)], now: i64) -> Read<'a> {
         Box::pin(OutsideStore::read(self, kind, key, now))
+    }
+    fn answers_within(&self) -> Option<Duration> {
+        OutsideStore::answers_within(self)
     }
 }
 
@@ -155,6 +169,18 @@ impl Outsides {
     /// The adapter of `arena`.
     pub fn get(&self, arena: &str) -> Result<&dyn Adapter, String> {
         self.by_arena.get(arena).map(|(_, a)| &**a).ok_or_else(|| format!("no adapter keeps the arena `{arena}`"))
+    }
+
+    /// Refuses to start a relay whose send timeout is `send`, with a plain message, where an
+    /// adapter declares it may answer only after it ([`OutsideStore::answers_within`] `>= send`):
+    /// such an answer would come after the relay took the send as silence.
+    pub fn check_send_timeout(&self, send: Duration) -> Result<(), String> {
+        for (arena, (name, a)) in &self.by_arena {
+            if let Some(b) = a.answers_within().filter(|b| *b >= send) {
+                return Err(format!("the adapter `{name}` of `{arena}` may answer after {b:?}, which is not shorter than the relay's send timeout of {send:?}: declare a shorter bound in the adapter, or hold rows longer (`Relay::holding`)"));
+            }
+        }
+        Ok(())
     }
 
     /// Refuses to start, with a plain message, where a kind of `kinds` is kept in an outside store
@@ -180,5 +206,37 @@ impl Outsides {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[mithaq::store(keeper = gateway, once_per_key)]
+    pub struct Slow;
+
+    /// An adapter that declares the bound it answers within.
+    struct Bounded(Duration);
+    impl OutsideStore for Bounded {
+        type Arena = Slow;
+        fn offer(&self) -> Offer {
+            mithaq_planner::promised(mithaq::Promises { once_per_key: true, ..Default::default() })
+        }
+        async fn land(&self, _write: Landing, _now: i64) -> Answer {
+            Answer::Silence
+        }
+        fn answers_within(&self) -> Option<Duration> {
+            Some(self.0)
+        }
+    }
+
+    #[test]
+    fn an_adapter_answering_no_sooner_than_the_send_timeout_is_refused() {
+        let send = Duration::from_secs(25);
+        assert_eq!(Outsides::default().with(Bounded(Duration::from_secs(10))).check_send_timeout(send), Ok(()));
+        let e = Outsides::default().with(Bounded(send)).check_send_timeout(send).unwrap_err();
+        assert!(e.contains("may answer after 25s, which is not shorter than the relay's send timeout of 25s"), "{e}");
+        assert!(Outsides::default().with(Bounded(Duration::from_secs(40))).check_send_timeout(send).is_err());
     }
 }

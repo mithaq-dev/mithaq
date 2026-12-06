@@ -143,7 +143,12 @@ fn export_with(cats: &[(&str, &Catalog)], dep: &Deployment, with_controls: bool)
                 }
             }
             // a deed that cannot be exported is said with its place, and the others are still exported
-            let bad = spans::export_errors(&traces, &ix, &mut src);
+            let mut bad = spans::export_errors(&traces, &ix, &mut src);
+            for e in spans::unkept_checks(&cat.constraints, &traces, &ix, &mut src) {
+                if !bad.iter().any(|b| b.deed == e.deed) {
+                    bad.push(e);
+                }
+            }
             if !bad.is_empty() {
                 for t in &traces {
                     if bad.iter().any(|e| e.deed == t.name) {

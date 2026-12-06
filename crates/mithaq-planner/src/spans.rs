@@ -131,7 +131,8 @@ fn is_zero(n: &usize) -> bool {
 /// A deed that could not be exported, as a diagnostic: a stable code, the deed, and where.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportError {
-    /// `M0007` (a write no path reaches), `M0008` (no path commits), `M0009` (anything else).
+    /// `M0007` (a write no path reaches), `M0008` (no path commits), `M0009` (anything else),
+    /// `M0010` (a write of an outside kind whose `#[check]` its keeper cannot keep).
     pub code: String,
     pub deed: String,
     pub message: String,
@@ -644,6 +645,39 @@ pub fn export_errors(traces: &[DeedTrace], ix: &Index, src: &mut Sources) -> Vec
                 message: format!("this {op} of `{kind}` is never reached"),
                 span: site.map(|s| src.at(s.file, s.line, None)).or_else(|| src.span(t.file, &f.at)),
                 label: if t.truncated { "the trace ran out of budget before a path reached this write".into() } else { "no explored path reaches this write".into() },
+            });
+        }
+    }
+    out
+}
+
+/// The deeds that write a kind of an outside store whose `#[check]` reads other records than the
+/// one written (`M0010`): the store's keeper tests a check only on the record about to land
+/// (`mithaq_runtime::cx::outside_check`), so that check is not kept. One error per deed, at its
+/// first such write. A tolerated check (`rule = ".."` under an accepted gap) is not claimed.
+pub fn unkept_checks(constraints: &[mithaq::inspect::Constraint], traces: &[DeedTrace], ix: &Index, src: &mut Sources) -> Vec<ExportError> {
+    let all: Vec<&DeedTrace> = traces.iter().collect();
+    let mut out: Vec<ExportError> = Vec::new();
+    for g in constraints {
+        let Some(keeper) = crate::checks::outside_keeper(g.on.name) else { continue };
+        if crate::checks::tolerated(g, &all).is_some() {
+            continue;
+        }
+        let (depth, alts) = mithaq::inspect::trace_constraint(g);
+        if crate::checks::record_local(&alts, depth) {
+            continue;
+        }
+        for f in ix.of(g.on.name) {
+            let Some(t) = traces.iter().find(|t| t.name == f.deed) else { continue };
+            if out.iter().any(|e| e.deed == f.deed) {
+                continue;
+            }
+            out.push(ExportError {
+                code: "M0010".into(),
+                deed: f.deed.clone(),
+                message: format!("the keeper of `{}` cannot check `{}` when the record is written", g.on.arena, g.name),
+                span: src.span(t.file, &f.at).or_else(|| deed_at(t, src)),
+                label: format!("this write of `{}` lands in the outside store `{}` (keeper `{keeper}`), which tests a check only on the record it writes; `{}` ({}) reads other records", g.on.name, g.on.arena, g.name, g.at),
             });
         }
     }

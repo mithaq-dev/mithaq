@@ -94,6 +94,19 @@ pub const PAGES: &[Page] = &[
         fixes: &["read the message: it names the kind, the write or the declaration it could not export", "docs/PORTING-AND-GAP-REPORT.md, steps 2 and 3, lists the forms a deed is exported from"],
     },
     Page {
+        code: "M0010",
+        rule: "export",
+        lack: "checkNotKept",
+        headline: "a `#[check]` of an outside store's kind is not kept",
+        plain: "A deed writes a kind kept in an outside store (a payment gateway, an object store), and a `#[check]` on that kind reads other records than the one written. A check belongs to the store that holds the kind, and an outside store's keeper tests a check only on the record about to land, before its adapter is called: it cannot read other records at that moment. Whether the store is a database plays no part; what its keeper offers does.",
+        timeline: &[],
+        consequence: "the deed is left out; the rest of the catalog is checked without it.",
+        fixes: &[
+            "state the check on the record's own fields only (`#[check(amount > 0, refuses = Refuse::BadAmount)]`): the keeper then tests it as the record is written",
+            "check what needs other records in the deed, before it sends the step: `world.ensure(cond, Refuse::..)?`",
+        ],
+    },
+    Page {
         code: "M0100",
         rule: "WellFormedness",
         lack: "",

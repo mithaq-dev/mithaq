@@ -21,10 +21,23 @@ during the alpha, so those paths are not in the public repository.
   - **`OutsideStore::records` (the listing) is async**, like `land` and `read`; a failed listing
     is an error, no longer an empty store. Its future and `read`'s are no longer `Send` (a deed's
     run is not either).
-  - **`#[check]` on a kind in an outside store is a compile error.** It was dropped from the
-    export without a word; no outside store can enforce it.
+  - **A `#[check]` on a kind in an outside store is kept by that store's keeper.** The runtime
+    tests it on the record about to land, before it calls the adapter: through the relay, a
+    failure is the step's `Rejected(<code>)` and the effect's rejection ending runs; for a deed
+    deciding in the outside store, the deed is refused with the code. It is never tested in the
+    deciding database's commit. A check that reads other records than the one written is not kept:
+    `miq check` leaves the deeds writing the kind out with `M0010`. (Before, such a check was a
+    compile error.) `tests/features/tests/outside_check.rs`.
   - **`mithaq-objects` takes a write as silence after 10 s** (was 30 s, the relay's claim), so
     an answer never arrives after another relay has taken the row.
+  - **Timeouts and deadlines nest, and the relay enforces it.** It cuts every send at its send
+    timeout (`Relay::send_timeout`: the hold minus 5 s) as silence, and starts a send only while
+    its pass's claim leaves the adapter's own bound (`OutsideStore::answers_within`, new; given by
+    `mithaq-objects`). `Relay::check` (run by `run` and `step`) refuses to start where an adapter
+    declares a bound not under the send timeout, where the hold is 5 s or less, or where an effect's
+    bound leaves no room for the hold (`B >= hold + lease` under `keep_asking`, else `B > hold`).
+    A plan whose bound is not longer than its `keep_asking` lease is refused while tracing.
+    `Relay::run` and `Relay::spawn` now return the refusal (`Result<(), String>`).
   - **`impl Effect` and `world.send`:** an effect is declared once, `type Step` (sent), `type Mark`
     (the in-flight record, or `NoMark`) and a `plan` whose first word is its answer to silence:
     `keep_asking(lease)` (needs `once_per_key`), `give_up_after(d)` (`honours_deadline`),

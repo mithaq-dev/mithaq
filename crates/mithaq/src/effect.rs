@@ -260,6 +260,14 @@ pub trait Planned<E> {
 impl<E: Effect, S> Planned<E> for Plan<E, S, Ends> {
     fn lowered(mut self) -> Lowered {
         self.lowered.endings.extend(self.undo);
+        // a bound after `keep_asking(lease)` leaves room for at least one ask again: `B > lease`
+        // (the relay checks the rest as it starts, `B >= hold + lease`, the hold being its own)
+        if let Some(lease) = self.lowered.lease_us {
+            let bounds = self.lowered.endings.iter().filter(|e| !e.observed && e.within_us > 0).map(|e| (if e.completion { "done_within" } else { "undone_within" }, e.within_us));
+            for (word, b) in bounds.chain(self.lowered.undetermined.map(|(_, s)| ("stuck_after", s * 1_000_000))) {
+                assert!(b > lease, "`.{word}({}s)` is not longer than the lease of `.keep_asking({}s)`: the step could not be asked again before the bound", b / 1_000_000, lease / 1_000_000);
+            }
+        }
         self.lowered.open = if self.open.is_empty() { &[] } else { Box::leak(self.open.into_boxed_slice()) };
         self.lowered
     }
