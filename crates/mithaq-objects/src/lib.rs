@@ -30,9 +30,17 @@
 //!   - A staged blob already gone with an object at `File/<k>` is `Landed`. The staged copy is
 //!     removed only after its copy landed, so this is a resend whose first send landed and lost
 //!     its answer.
-//! - **Insert naming a version** (a field `version` holding the version read): with
-//!   [`Objects::version_match`], the object at `File/<k>` is replaced only while its version is
-//!   that one (`PutMode::Update`). Otherwise it is `Rejected` (`VersionMismatch`).
+//! - **Replace** (a step `File::put(..)`, or a deed deciding in the store that updates a record
+//!   it read): the field `staged` names the new bytes' blob. With no version, the object at
+//!   `File/<k>` is overwritten whatever is there (`PutMode::Overwrite`). Naming a version (the
+//!   landing's `version`: the version the deed read, or a step's field `version`), with
+//!   [`Objects::version_match`], it is replaced only while its version is that one
+//!   (`PutMode::Update`); otherwise `Rejected` (`VersionMismatch`), an object gone included.
+//!   - A resend after silence lands once: a staged blob already gone is `Landed` (as for an
+//!     insert), and a version conflict where the object already holds the staged bytes is
+//!     `Landed` (the first send landed, its staged copy not yet removed).
+//!   - Naming a version on a backend without [`Objects::version_match`] is `Rejected`
+//!     (`NotSupported`).
 //! - **Delete**: removes `File/<k>`. An object already gone is `Landed`: a delete is idempotent.
 //! - **Read by key** ([`OutsideStore::read`]): one `HEAD` of `File/<k>`. The record's fields are
 //!   its key, `size` (bytes), `version` (the backend's ETag) and `written_at` (µs since the Unix
@@ -47,7 +55,7 @@
 //! |---|---|
 //! | done | `Landed` |
 //! | `AlreadyExists` on an insert | `Landed` when the stored object has the staged bytes, else `Rejected("ObjectExists: ..")` |
-//! | `Precondition` (a version match failed) | `Rejected("VersionMismatch: ..")` |
+//! | `Precondition` or `NotFound` on a replace naming a version (the object moved, or is gone) | `Rejected("VersionMismatch: ..")`, unless the object holds the staged bytes (`Landed`) |
 //! | `NotFound` on a delete | `Landed` |
 //! | `NotFound` of the staged blob, with no object at the key | `Rejected("StagedMissing: ..")` |
 //! | `PermissionDenied`, `Unauthenticated`, `InvalidPath`, `NotSupported`, `NotImplemented`, `UnknownConfigurationKey`, `NotModified` | `Rejected` (the store definitely did not act) |
@@ -116,8 +124,17 @@
 //! `object_store` 0.12 has no conditional delete (`ObjectStore::delete` takes no version), so a
 //! delete never names a version. The offer ([`Objects::offer`]) declares `version_match` only
 //! where [`Objects::version_match`] was called: call it only on a backend of the table that
-//! gives it. The design credits `version_match` with no protection (no runtime path re-checks a
-//! version at a deed's commit): it serves a step that names a version itself.
+//! gives it.
+//!
+//! # What `version_match` buys a design
+//!
+//! A deed deciding in the object store itself (`World<Media>`) that reads one record by key and,
+//! on every path that writes, only replaces that record: the runtime sends the version it read
+//! with the replace, so the replace lands only where the record still stands as read. The
+//! planner credits that as the deed's read-set validation, and nothing wider: a deed deciding
+//! elsewhere (in the database) gets no protection of its reads of the object store from it, and
+//! a step it sends naming a version is checked only when the relay sends it, after the deed
+//! committed (a conflict there is answered by the effect's endings, never by refusing the deed).
 
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -273,22 +290,8 @@ impl<A: Arena> Objects<A> {
     }
 
     /// The insert of the staged `blob` at `to`.
-    async fn insert(&self, to: &Path, blob: &str, version: Option<String>) -> Result<Answer, Error> {
+    async fn insert(&self, to: &Path, blob: &str) -> Result<Answer, Error> {
         let from = Self::staged(blob);
-        if let Some(v) = version {
-            if !self.version_match {
-                return Ok(Answer::Rejected("NotSupported: this backend does not replace by version".into()));
-            }
-            let bytes = match self.store.get(&from).await {
-                Ok(g) => g.bytes().await?,
-                Err(Error::NotFound { .. }) => return self.gone(to, blob).await,
-                Err(e) => return Err(e),
-            };
-            let mode = PutMode::Update(UpdateVersion { e_tag: Some(v), version: None });
-            self.store.put_opts(to, bytes.into(), PutOptions { mode, ..Default::default() }).await?;
-            ignore_gone(self.store.delete(&from).await)?;
-            return Ok(Answer::Landed);
-        }
         let copied = match self.store.copy_if_not_exists(&from, to).await {
             Err(Error::NotImplemented | Error::NotSupported { .. }) => self.create(&from, to).await,
             r => r,
@@ -301,6 +304,40 @@ impl<A: Arena> Objects<A> {
                 }
             }
             Err(Error::NotFound { .. }) => return self.gone(to, blob).await,
+            Err(e) => return Err(e),
+        }
+        // the staged copy goes once the object is stored; a failure here leaves it to the sweep
+        let _ = self.store.delete(&from).await;
+        Ok(Answer::Landed)
+    }
+
+    /// The replace of the object at `to` by the staged `blob`: whatever is there
+    /// (`PutMode::Overwrite`), or, naming a `version`, only while the object is at that version
+    /// (`PutMode::Update`).
+    async fn replace(&self, to: &Path, blob: &str, version: Option<String>) -> Result<Answer, Error> {
+        if version.is_some() && !self.version_match {
+            return Ok(Answer::Rejected("NotSupported: this backend does not replace by version".into()));
+        }
+        let from = Self::staged(blob);
+        let bytes = match self.store.get(&from).await {
+            Ok(g) => g.bytes().await?,
+            Err(Error::NotFound { .. }) => return self.gone(to, blob).await,
+            Err(e) => return Err(e),
+        };
+        let mode = match version {
+            Some(v) => PutMode::Update(UpdateVersion { e_tag: Some(v), version: None }),
+            None => PutMode::Overwrite,
+        };
+        match self.store.put_opts(to, bytes.into(), PutOptions { mode, ..Default::default() }).await {
+            Ok(_) => {}
+            // the object moved since the version was read, or is gone; unless it already holds
+            // our bytes (a resend after silence whose first send landed, its staged copy not yet
+            // removed)
+            Err(e @ (Error::Precondition { .. } | Error::NotFound { .. })) => {
+                if !self.same(&from, to).await.unwrap_or(false) {
+                    return Ok(Answer::Rejected(format!("VersionMismatch: {e}")));
+                }
+            }
             Err(e) => return Err(e),
         }
         // the staged copy goes once the object is stored; a failure here leaves it to the sweep
@@ -343,11 +380,13 @@ impl<A: Arena> Objects<A> {
                 let Some(Value::Text(blob)) = write.get("staged") else {
                     return Ok(Answer::Rejected(format!("an insert of `{kind}` names its staged blob in the field `staged`")));
                 };
-                let version = match write.get("version") {
-                    Some(Value::Text(v)) => Some(v.clone()),
-                    _ => None,
+                self.insert(&Self::path(kind, &key), blob).await
+            }
+            Landing::Replace { kind, version, .. } => {
+                let Some(Value::Text(blob)) = write.get("staged") else {
+                    return Ok(Answer::Rejected(format!("a replace of `{kind}` names its staged blob in the field `staged`")));
                 };
-                self.insert(&Self::path(kind, &key), blob, version).await
+                self.replace(&Self::path(kind, &key), blob, version.clone()).await
             }
             Landing::Delete { kind, .. } => {
                 ignore_gone(self.store.delete(&Self::path(kind, &key)).await)?;

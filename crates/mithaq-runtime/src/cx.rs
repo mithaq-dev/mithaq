@@ -176,10 +176,28 @@ pub fn miss_kind(m: &Miss) -> &str {
 }
 
 /// The landing in an outside arena (a deed that decides there): its writes, one by one, by the
-/// arena's adapter. Only inserts and deletes; silence is a fault (the write may or may not be made).
-pub async fn land_fake(cx: &Cx, arena: &str, writes: &[W]) -> Result<(), String> {
+/// arena's adapter. Inserts, deletes and replaces (a deed's `update` or `put` of one record: its
+/// field sets at one key, one replace); silence is a fault (the write may or may not be made).
+///
+/// `read` gives the record the deed read at a key (`None`: not read). Where the arena's adapter
+/// offers `version_match` (the clause `VersionMismatch`), a replace of a record the deed read
+/// names the version it read: the store lands it only while the record stands at that version,
+/// so the record has not changed since the deed read it (the planner credits this as the deed's
+/// read-set validation, `mithaq_planner::export::outside_versions`). A conflict is the adapter's
+/// `Rejected("VersionMismatch: ..")`, a fault here: nothing of the deed landed.
+pub async fn land_fake(cx: &Cx, arena: &str, writes: &[W], read: &dyn Fn(&str, &[(String, Value)]) -> Option<crate::outside::Fields>) -> Result<(), String> {
     let adapter = cx.outside.get(arena)?;
+    let versions = adapter.offer().clauses.iter().any(|c| c.code == "VersionMismatch");
     let vals = |v: &[(String, Expr)]| v.iter().map(|(f, e)| (f.clone(), e.val().unwrap_or(Value::Null))).collect::<Vec<_>>();
+    let set_into = |values: &mut Vec<(String, Value)>, sets: &[(String, Expr)]| {
+        for (f, v) in vals(sets) {
+            match values.iter_mut().find(|(g, _)| *g == f) {
+                Some(slot) => slot.1 = v,
+                None => values.push((f, v)),
+            }
+        }
+    };
+    let mut landings: Vec<Landing> = Vec::new();
     for w in writes {
         let landing = match &w.write {
             Write::Insert { kind, fields, .. } => {
@@ -188,8 +206,36 @@ pub async fn land_fake(cx: &Cx, arena: &str, writes: &[W]) -> Result<(), String>
                 Landing::Insert { kind: kind.clone(), key: values.iter().filter(|(f, _)| key.contains(&f.as_str())).cloned().collect(), values }
             }
             Write::Delete { kind, key, .. } => Landing::Delete { kind: kind.clone(), key: vals(key) },
-            other => return Err(format!("{} of {} in {arena}: an outside store takes inserts and deletes", other.op(), other.kind())),
+            Write::Set { kind, key, sets, .. } => {
+                if let Some((f, _)) = sets.iter().find(|(_, e)| e.val().is_none()) {
+                    return Err(format!("set of {kind}.{f} in {arena}: an outside store replaces a record with values, not with a change of the value it holds"));
+                }
+                let key = vals(key);
+                // the field sets of one record (an `update` of several fields): one replace
+                if let Some(Landing::Replace { values, .. }) = landings.iter_mut().find(|l| matches!(l, Landing::Replace { kind: k, key: at, .. } if k == kind && *at == key)) {
+                    set_into(values, sets);
+                    continue;
+                }
+                let held = read(kind, &key);
+                let version = match held.as_ref().filter(|_| versions) {
+                    None => None,
+                    // a record read in a version-matching store replaces only at its version; one
+                    // read with none would land blind under a validation the planner credited
+                    Some(r) => match r.iter().find(|(f, _)| f == "version") {
+                        Some((_, Value::Text(t))) => Some(t.clone()),
+                        _ => return Err(format!("replace of {kind} in {arena}: the record read has no version, so the replace cannot be made conditional")),
+                    },
+                };
+                // the record as read, its fields set: the whole record the replace writes
+                let mut values: Vec<(String, Value)> = held.unwrap_or_else(|| key.clone());
+                set_into(&mut values, sets);
+                Landing::Replace { kind: kind.clone(), key, values, version }
+            }
+            other => return Err(format!("{} of {} in {arena}: an outside store takes inserts, deletes and replaces", other.op(), other.kind())),
         };
+        landings.push(landing);
+    }
+    for landing in landings {
         match adapter.land(landing, cx.now()).await {
             Answer::Landed => {}
             Answer::Rejected(why) => return Err(why),

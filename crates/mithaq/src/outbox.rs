@@ -280,6 +280,13 @@ impl<K: Kind> StepWrite<K> for SetSpec<K> {
         self.into()
     }
 }
+/// A replace of a record at another store (`File::put(..)`, `File::at(k).set(..)`): the step
+/// overwrites the record at its key (an object store's `PUT`).
+impl<K: Kind> StepWrite<K> for crate::schema::SetSpec<K> {
+    fn spec(self) -> Spec {
+        self.into()
+    }
+}
 impl<K: Kind> MarkWrite<K> for SpecOf<K> {
     fn spec(self) -> Option<Spec> {
         Some(self.0)

@@ -187,11 +187,14 @@ impl Deployment {
 /// | `written_once` | clause `ObjectExists` (a put over an existing key is refused); realizes `Uniqueness`, written once by key |
 /// | `honours_deadline` | clause `PastDeadline` (no first commit after the deadline a request names) |
 /// | `cancel_wins` | clause `Cancelled` (a cancel by the key refuses a later create) |
-/// | `version_match` | clause `VersionMismatch` only: it realizes no need, so the design gives the arena no `readValidation` |
+/// | `version_match` | clause `VersionMismatch`; it realizes no need (no conditional landing) |
 ///
-/// `version_match` grants no optimistic protection: no runtime path re-checks a version on an
-/// outside store at a deed's commit (a step carries a version only where the adapter's own code
-/// sets one). Crediting it would pass a design on a check nothing performs.
+/// `version_match` is credited in one shape only ([`export::outside_versions`]): a deed deciding
+/// in the store that reads one record by key and replaces that record, which the runtime sends
+/// at the version it read (`mithaq_runtime::cx::land_fake`). The arena then runs and offers
+/// `readValidation` and `readSetValidation`, and every other deed deciding there is exported
+/// without its `readSetValidation`. A step sent from a deed deciding elsewhere is checked only
+/// when the relay sends it, after that deed's commit: no protection of the deed's reads.
 pub fn promised(p: mithaq::Promises) -> Offer {
     let clause = |test: &str, code: &str| Clause { test: test.into(), after: false, defers: false, code: code.into() };
     let mut o = Offer {

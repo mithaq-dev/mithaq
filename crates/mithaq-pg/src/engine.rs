@@ -1079,7 +1079,8 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
         };
         if decides_in != "Records" {
             // a deed that decides in a fake arena: its landing there, the reads' locks held across it
-            let res = land_fake(cx, decides_in, &r.writes).await;
+            let read = |kind: &str, key: &[(String, Value)]| snap.recs.get(&(kind.to_string(), key_text(key))).cloned().flatten().map(|r| r.iter().map(|(f, v)| (f.clone(), v.clone())).collect());
+            let res = land_fake(cx, decides_in, &r.writes, &read).await;
             if in_tx {
                 let _ = conn.exec("COMMIT").await;
             }

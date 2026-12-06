@@ -28,7 +28,8 @@
 //! - `relayRunsOnlyOwed`: the relay sends only rows of `mithaq_outbox`, and a row is written only
 //!   by the landing of its opener, in the same transaction as its decision and mark: a request
 //!   that rolls back leaves no row. Each row is sent as its own `op` of its own `kind` at its own
-//!   `key`, as recorded.
+//!   `key`, as recorded: an insert, a delete, or a replace (`set`, `upsert`), the last naming a
+//!   version only where the step's field `version` holds one.
 //! - `sagaStepLands`: an owed row is claimed again until it is answered: after silence under forward
 //!   recovery at `next_at` (the declared lease later), and after a relay died holding it once its
 //!   claim's lease (`claimed_until`, [`Relay::holding`]) passed. Two relays never hold one row at
@@ -309,6 +310,16 @@ impl Relay {
         let landing = match row.op.as_str() {
             "insert" | "insert_or_nothing" | "insert_or_same" => Landing::Insert { kind: row.kind.clone(), key: row.key.clone(), values: row.fields.clone() },
             "delete" | "delete_if_present" => Landing::Delete { kind: row.kind.clone(), key: row.key.clone() },
+            // a replace (`File::put(..)`, `File::at(k).set(..)`): whatever is there, or only at the
+            // version the step names in its field `version`
+            "set" | "upsert" => {
+                let version = row.fields.iter().find(|(f, _)| f == "version").and_then(|(_, v)| match v {
+                    Value::Text(t) => Some(t.clone()),
+                    _ => None,
+                });
+                let values = row.key.iter().chain(&row.fields).cloned().collect();
+                Landing::Replace { kind: row.kind.clone(), key: row.key.clone(), values, version }
+            }
             op => return Err(format!("a step `{op}` of `{}` is no landing an outside store makes", row.kind)),
         };
         Ok(adapter.land(landing, now).await)

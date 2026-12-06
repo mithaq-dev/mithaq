@@ -234,6 +234,8 @@ pub struct Object {
     pub size: i64,
     pub head: String,
     pub written_at: i64,
+    /// Raised by each write of the object: what a replace naming a version compares.
+    pub version: u64,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -241,6 +243,8 @@ pub struct MediaCounts {
     pub puts: u32,
     pub overwrites_refused: u32,
     pub overwritten: u32,
+    /// replaces refused: the object was not at the version named
+    pub version_mismatches: u32,
     pub deletes: u32,
     pub delayed: u32,
     pub failed: u32,
@@ -281,7 +285,25 @@ impl ObjectStore {
             return Err("exists");
         }
         self.n.puts += 1;
-        self.files.insert(key.into(), Object { size, head: head.into(), written_at: now });
+        self.files.insert(key.into(), Object { size, head: head.into(), written_at: now, version: 1 });
+        Ok(())
+    }
+
+    /// Replaces the object at `key`, or writes it where none is. With a `version`, only while the
+    /// object is at that version (`If-Match`): refused `VersionMismatch` otherwise, an absent
+    /// object included.
+    pub fn replace(&mut self, key: &str, version: Option<&str>, size: i64, head: &str, now: i64) -> Result<(), &'static str> {
+        self.tick(now);
+        let held = self.files.get(key).map(|o| o.version);
+        if let Some(v) = version {
+            if held.map(|h| h.to_string()).as_deref() != Some(v) {
+                self.n.version_mismatches += 1;
+                return Err("VersionMismatch");
+            }
+        }
+        self.n.overwritten += u32::from(held.is_some());
+        self.n.puts += u32::from(held.is_none());
+        self.files.insert(key.into(), Object { size, head: head.into(), written_at: now, version: held.unwrap_or(0) + 1 });
         Ok(())
     }
 
@@ -314,7 +336,7 @@ impl ObjectStore {
         self.n.reads_while_deleting += self.deleting.keys().filter(|k| self.files.contains_key(*k)).count() as u32;
         let mut m = Memory::default();
         for (k, o) in &self.files {
-            m.put("File", rec(&[("key", Value::Text(k.clone())), ("size", Value::Int(o.size)), ("head", Value::Text(o.head.clone())), ("written_at", Value::Int(o.written_at))]));
+            m.put("File", rec(&[("key", Value::Text(k.clone())), ("size", Value::Int(o.size)), ("head", Value::Text(o.head.clone())), ("written_at", Value::Int(o.written_at)), ("version", Value::Text(o.version.to_string()))]));
         }
         m.recs.entry("File".into()).or_default();
         m
@@ -325,7 +347,7 @@ impl ObjectStore {
     /// The object store's profile: its requests counted by kind, no plans.
     pub fn profile(&self) -> crate::store::Profiled {
         let n = &self.n;
-        let requests = [("put", n.puts), ("put refused (exists)", n.overwrites_refused), ("delete", n.deletes), ("delete failed", n.failed), ("read", n.reads)];
+        let requests = [("put", n.puts), ("put refused (exists)", n.overwrites_refused), ("replace", n.overwritten), ("replace refused (version)", n.version_mismatches), ("delete", n.deletes), ("delete failed", n.failed), ("read", n.reads)];
         crate::store::Profiled { store: "object store fake".into(), can: crate::store::Profiling::Counts, statements: vec![], requests: requests.iter().map(|(k, v)| (k.to_string(), *v as u64)).collect(), notes: vec![] }
     }
 }
@@ -342,7 +364,7 @@ impl Gateway {
 use mithaq_planner::{Keeper, Offer};
 
 /// An object store: one write per message; an object is written once (a put over an existing key
-/// is refused) and a delete may name the version it read (`If-Match`); a listing is readable. Its
+/// is refused) and a replace may name the version it read (`If-Match`); a listing is readable. Its
 /// offer is a store declared `written_once, readable, version_match`.
 pub fn objects() -> Keeper {
     let offer = mithaq_planner::promised(mithaq::Promises { written_once: true, readable: true, version_match: true, ..Default::default() });
@@ -414,6 +436,7 @@ impl<A: mithaq::Arena> OutsideStore for Fake<A, Gateway> {
                 }
             }
             Landing::Delete { .. } => answer(g.refund(&key, now)),
+            Landing::Replace { .. } => Answer::Rejected("a charge is not replaced".into()),
         }
     }
     async fn records(&self, now: i64) -> Result<Memory, String> {
@@ -421,7 +444,8 @@ impl<A: mithaq::Arena> OutsideStore for Fake<A, Gateway> {
     }
 }
 
-/// The object store: an insert is a put under the key (its `size` and `head`), a delete a delete.
+/// The object store: an insert is a put under the key (its `size` and `head`), a replace an
+/// overwrite (only at the version it names, where it names one), a delete a delete.
 impl<A: mithaq::Arena> OutsideStore for Fake<A, ObjectStore> {
     type Arena = A;
     fn offer(&self) -> Offer {
@@ -441,6 +465,17 @@ impl<A: mithaq::Arena> OutsideStore for Fake<A, ObjectStore> {
                     _ => String::new(),
                 };
                 answer(o.put(&key, size, &head, now))
+            }
+            Landing::Replace { version, .. } => {
+                let size = match write.get("size") {
+                    Some(Value::Int(n)) => *n,
+                    _ => 0,
+                };
+                let head = match write.get("head") {
+                    Some(Value::Text(t)) => t.clone(),
+                    _ => String::new(),
+                };
+                answer(o.replace(&key, version.as_deref(), size, &head, now))
             }
             Landing::Delete { .. } => answer(o.delete(&key, now)),
         }

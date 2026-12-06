@@ -269,6 +269,12 @@ pub fn build_arena_offers(dep: &Deployment, shared: &SharedIds) -> Vec<ArenaOffe
         if offer.realizes.contains_key(&Need::ConditionalLanding) {
             optimistic.extend(["readValidation", "preconditionValidation"]);
         }
+        // an outside store's version match: the read-set validation of a deed that replaces, at
+        // the version read, the record it read (each other deed's is taken away,
+        // `outside_versions`)
+        if super::outside_versions::versions_only(offer) {
+            optimistic.extend(["readValidation", "readSetValidation"]);
+        }
         // A granule validation is a lock checked at commit: only a store that holds locks offers it.
         if locks {
             optimistic.push("granuleValidation");

@@ -161,9 +161,11 @@ note where `initdb` is not on `PATH`; the checker ones where `mithaq-check` is n
 | `crates/mithaq-runtime/src/relay.rs` (unit tests) | the relay's decisions per answer and plan, with no store |
 | `crates/mithaq-pg/tests/outside_stores.rs` | both outside stores declared without stand-ins; startup refuses a store with no adapter and an adapter short of a property; a deed reads an outside record by key, never a listing; the design passes the checker |
 | `crates/mithaq-cli/tests/effect_forms.rs` | an effect with no mark exports; a sub-second bound leaves the deed out |
-| `crates/mithaq-cli/tests/outside_version_match.rs` | `version_match` gives the design no `readValidation`: the same design with and without it exports the same text; the checker refuses each read of the object store |
+| `crates/mithaq-cli/tests/outside_version_match.rs` | `version_match` credits one shape: with it, the checker passes `shrink` (deciding in the object store, replacing the record it read) and still refuses `confirm`, `trim`, `drop_big`; without it, all four are refused |
+| `crates/mithaq-cli/tests/outside_versioned_step.rs` | a replace step carrying a version read from the object store, sent by a deed deciding in the database, is refused (`readNotLocked` at the outbox) |
 | `crates/mithaq/tests/ui/effect_*.rs` | five invalid plans fail to compile, each with a plain message |
-| `crates/mithaq-objects/tests/adapter.rs` | the adapter alone on memory and a local directory, objects counted: a staged put, its resend, `ObjectExists`, a crash between copy and removal, `StagedMissing`, an idempotent delete, a version match, a listing, silence after a timeout, the error table |
+| `crates/mithaq-objects/tests/adapter.rs` | the adapter alone on memory and a local directory, objects counted: a staged put, its resend, `ObjectExists`, a crash between copy and removal, `StagedMissing`, an idempotent delete, a blind replace, a replace at its version (conflict refused, resend lands once), a listing, silence after a timeout, the error table |
+| `crates/mithaq-objects/tests/replace_pg.rs` | replaces on Postgres: blind through the relay after silence, versioned by a deed deciding in the store, the race refused `VersionMismatch`; the design passes the checker |
 | `crates/mithaq-objects/tests/relay_pg.rs` | files through the relay on Postgres, on memory and a local directory: a staged put, its resend after silence, a written-once refusal, a confirmed direct upload, a delete asked again; the design passes the checker |
 
 **Run them:**
@@ -172,7 +174,7 @@ note where `initdb` is not on `PATH`; the checker ones where `mithaq-check` is n
 cargo test -p mithaq-features --test pay_for_booking --test pay_for_booking_relay
 cargo test -p mithaq-objects
 cargo test -p mithaq-pg --test outside_stores
-cargo test -p mithaq-cli --test effect_forms --test outside_version_match
+cargo test -p mithaq-cli --test effect_forms --test outside_version_match --test outside_versioned_step
 ```
 
 **The S3-compatible test** runs only with the feature `s3` and four environment variables.

@@ -1091,7 +1091,7 @@ pub fn emit_clauses_and_side(
 
     // 1. Arena `Notes` capability.
     for (aname, keeper) in &dep.keepers {
-        if keeper.offer.realizes.contains_key(&Need::ConditionalLanding) {
+        if keeper.offer.realizes.contains_key(&Need::ConditionalLanding) || super::outside_versions::versions_only(&keeper.offer) {
             let aid = env.shared.arena_id(aname);
             push_clause(&mut side.arena_runs, aid, Clause::Optimistic { mech: OptimisticClause::Notes { code: NOTES_CODE } });
         }

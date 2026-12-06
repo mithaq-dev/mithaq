@@ -174,8 +174,19 @@ pub fn translate_path_writes(
                     }
                     Step::Outbox { .. } => {
                         // an insert of a kind kept in another arena is a message to that arena,
-                        // carrying the kind and the insert's fields: the step the relay sends
+                        // carrying the kind and the insert's fields: the step the relay sends. So
+                        // is a replace of a whole record there (`File::put(..)`, an upsert: one
+                        // `set .. else {record}` per field), carrying the record it writes. The
+                        // kind's declared changes still come from the write itself (`Index`).
                         let a = env.shared.arena_of_kind(w.write.kind(), &env.decides_arena_name);
+                        let replaced = match translated.first() {
+                            Some(Write::Set { if_absent: Some(record), .. }) if a != env.decides_arena && translated.iter().all(|t| matches!(t, Write::Set { if_absent: Some(r), .. } if r == record)) => Some(record.clone()),
+                            _ => None,
+                        };
+                        if let Some(payload) = replaced {
+                            out.owed.push(Write::Message { arena: a, kind: env.shared.message_kind_id(w.write.kind()), payload });
+                            continue;
+                        }
                         for t in translated {
                             out.owed.push(match t {
                                 Write::Insert { fields, .. } if a != env.decides_arena => Write::Message { arena: a, kind: env.shared.message_kind_id(w.write.kind()), payload: fields },

@@ -53,7 +53,29 @@ during the alpha, so those paths are not in the public repository.
   verdict depended on it (the checker refused every probed read of the store either way), but the
   design said something false. It now adds only its `VersionMismatch` clause, for the adapter's own
   use; `crates/mithaq-cli/tests/outside_version_match.rs` exports a design with and without it and
-  finds the same text.
+  finds the same text. (Superseded below: it now protects one shape, which the runtime performs.)
+
+- **Replacing a record in an outside store.** `mithaq_runtime::outside::Landing::Replace { kind,
+  key, values, version }` joins `Insert` and `Delete`; `mithaq-objects` lands it with
+  `PutMode::Overwrite`, or `PutMode::Update` at the version named, a conflict (or the object gone)
+  `Rejected("VersionMismatch: ..")`. The fakes replace too.
+  - **Blind replace:** `world.send(SetAvatar, File::put(..), mark)` (`StepWrite` for the
+    `K::put` / `K::at` builder); the relay sends a `set`/`upsert` step as a replace, and the
+    exporter sends it as a message to the store, as it does an insert.
+  - **Versioned replace by a deed deciding in the store** (`World<Media>` that reads one `File` by
+    key and updates it): the runtime sends the replace at the version it read, and the planner
+    credits that, and only that, as the deed's `readSetValidation` (new pass
+    `mithaq_planner::export::outside_versions`). The arena of a `version_match` store now runs and
+    offers `readValidation` and `readSetValidation`; every deed's locks there are dropped (the
+    store takes none), and any other deed deciding there loses its validation.
+    `outside_version_match.rs`: `shrink` passes with `version_match`, is refused without it;
+    `drop_big` (deletes what it read) is refused either way.
+  - **Not done: a versioned replace sent from a deed deciding in the database.** The step is
+    checked by the store only after the deed's commit; the checker refuses a step carrying a
+    version read from another store (`readNotLocked` at the outbox,
+    `crates/mithaq-cli/tests/outside_versioned_step.rs`). Accepting it is a checker change.
+  - **Breaking:** the object-store adapter's "insert naming a version" (an insert with a field
+    `version`) is gone; a replace names its version in `Landing::Replace::version`.
 
 - **First-hour fixes from a fresh-user audit.** The README's first `miq check` command now shows its
   export step; ONBOARDING §2 holds the whole crate setup (`cargo new`, `Cargo.toml`, the export

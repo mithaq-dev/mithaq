@@ -10,8 +10,10 @@
 //! 5. A put whose blob is still staged and already copied lands (a crash between copy and removal).
 //! 6. A put whose blob was never staged is refused `StagedMissing`.
 //! 7. A delete lands, and lands again (idempotent); the read then finds nothing.
-//! 8. A put naming the version it read: replaced on memory while the version holds, refused
-//!    `VersionMismatch` once it moved; refused on the filesystem.
+//! 8. A replace: (a) a blind one overwrites whatever is there, on both backends, and a resend
+//!    lands once; (b) one naming the version it read lands on memory while the version holds, is
+//!    refused `VersionMismatch` once it moved or the object is gone, lands once when resent after
+//!    silence, and is refused `NotSupported` on the filesystem.
 //! 9. A listing gives the records of each kind; `older_than` finds an upload never confirmed.
 //! 10. A write with no answer in time is silence; the error mapping.
 //! 11. An S3-compatible store (feature `s3`), only where `MITHAQ_S3_ENDPOINT`, `MITHAQ_S3_BUCKET`,
@@ -157,43 +159,77 @@ async fn on_the_filesystem() {
     suite(local("suite"), "filesystem").await;
 }
 
+/// 8a. A blind replace overwrites whatever is there, on both backends; a resend lands once.
 #[tokio::test]
-async fn a_put_naming_its_version_lands_only_while_it_holds() {
-    let mut key_with = put("k1", "");
+async fn a_blind_replace_overwrites() {
+    for (o, label) in [(Objects::<Media>::in_memory(), "memory"), (local("replace"), "filesystem")] {
+        let first = o.stage(b"v1".to_vec()).await.unwrap();
+        assert_eq!(o.land(put("k1", &first), 0).await, Answer::Landed);
+        let second = o.stage(b"v2".to_vec()).await.unwrap();
+        assert_eq!(o.land(replace("k1", &second, None), 0).await, Answer::Landed, "{label}");
+        assert_eq!((bytes(&o, "k1").await, counts(&o).await), (b"v2".to_vec(), (1, 0)), "{label}: overwritten, the staged copy gone");
+        assert_eq!(o.land(replace("k1", &second, None), 0).await, Answer::Landed, "{label}: a resend after silence, the blob gone");
+        // over no object at all: written
+        let third = o.stage(b"v3".to_vec()).await.unwrap();
+        assert_eq!(o.land(replace("k2", &third, None), 0).await, Answer::Landed, "{label}");
+        assert_eq!((bytes(&o, "k2").await, counts(&o).await), (b"v3".to_vec(), (2, 0)), "{label}");
+    }
+}
+
+/// 8b. A replace naming the version it read: replaced while the version holds, refused
+/// `VersionMismatch` once it moved (or the object is gone); a resend after silence lands once;
+/// refused `NotSupported` on the filesystem.
+#[tokio::test]
+async fn a_replace_naming_its_version_lands_only_while_it_holds() {
     let o = Objects::<Media>::in_memory();
     let first = o.stage(b"v1".to_vec()).await.unwrap();
     assert_eq!(o.land(put("k1", &first), 0).await, Answer::Landed);
-    let read = |o: &Objects<Media>| {
-        let o = o.clone();
-        async move {
-            let f = o.read("File", &[("key".into(), Value::Text("k1".into()))], 0).await.unwrap().unwrap();
-            f.into_iter().find(|(n, _)| n == "version").map(|(_, v)| v).unwrap()
-        }
-    };
-    let v1 = read(&o).await;
-    let second = o.stage(b"v2".to_vec()).await.unwrap();
-    if let Landing::Insert { values, .. } = &mut key_with {
-        values.retain(|(f, _)| f != "staged");
-        values.push(("staged".into(), Value::Text(second)));
-        values.push(("version".into(), v1.clone()));
-    }
-    assert_eq!(o.land(key_with.clone(), 0).await, Answer::Landed, "the version read is the stored one");
-    assert_eq!(bytes(&o, "k1").await, b"v2");
-    assert_eq!(o.land(key_with.clone(), 0).await, Answer::Landed, "a resend after silence: the blob is gone, the object there");
-    // a third object, written over the version read before the second: refused, kept staged
-    let third = o.stage(b"v3".to_vec()).await.unwrap();
-    if let Landing::Insert { values, .. } = &mut key_with {
-        values.retain(|(f, _)| f != "staged");
-        values.push(("staged".into(), Value::Text(third)));
-    }
-    let Answer::Rejected(why) = o.land(key_with.clone(), 0).await else { panic!("the version moved") };
-    assert_eq!((bytes(&o, "k1").await, o.count("File").await.unwrap(), o.count("staging").await.unwrap()), (b"v2".to_vec(), 1, 1));
+    let v1 = version(&o, "k1").await;
+    // T1 A reads k1 at v1; T2 B overwrites k1; T3 A's replace naming v1 is refused, B's kept
+    let theirs = o.stage(b"theirs".to_vec()).await.unwrap();
+    let ours = o.stage(b"ours".to_vec()).await.unwrap();
+    assert_eq!(o.land(replace("k1", &theirs, None), 0).await, Answer::Landed);
+    let Answer::Rejected(why) = o.land(replace("k1", &ours, Some(&v1)), 0).await else { panic!("the version moved") };
     assert!(why.starts_with("VersionMismatch"), "{why}");
+    assert_eq!((bytes(&o, "k1").await, counts(&o).await), (b"theirs".to_vec(), (1, 1)), "B's object kept, ours still staged");
+    // at the version now stored: replaced
+    let v2 = version(&o, "k1").await;
+    assert_eq!(o.land(replace("k1", &ours, Some(&v2)), 0).await, Answer::Landed);
+    assert_eq!((bytes(&o, "k1").await, counts(&o).await), (b"ours".to_vec(), (1, 0)));
+    // a resend after silence: the blob gone, landed once
+    assert_eq!(o.land(replace("k1", &ours, Some(&v2)), 0).await, Answer::Landed);
+    // a resend whose first send landed before its staged copy was removed: the object holds
+    // the staged bytes, so the version conflict is the first send's own write
+    let again = o.stage(b"again".to_vec()).await.unwrap();
+    let v3 = version(&o, "k1").await;
+    o.store().put(&Objects::<Media>::path("File", "k1"), PutPayload::from_static(b"again")).await.unwrap();
+    assert_eq!(o.land(replace("k1", &again, Some(&v3)), 0).await, Answer::Landed);
+    assert_eq!(counts(&o).await, (1, 0));
+    // the object gone: refused
+    let late = o.stage(b"late".to_vec()).await.unwrap();
+    let v4 = version(&o, "k1").await;
+    assert_eq!(o.land(delete("k1"), 0).await, Answer::Landed);
+    let Answer::Rejected(why) = o.land(replace("k1", &late, Some(&v4)), 0).await else { panic!("the object is gone") };
+    assert!(why.starts_with("VersionMismatch"), "{why}");
+    assert_eq!(counts(&o).await, (0, 1));
     // the filesystem cannot replace by version: refused, nothing written
     let fs = local("versions");
-    let Answer::Rejected(why) = fs.land(key_with, 0).await else { panic!("no version match on the filesystem") };
+    let Answer::Rejected(why) = fs.land(replace("k1", "b", Some(&v1)), 0).await else { panic!("no version match on the filesystem") };
     assert!(why.starts_with("NotSupported"), "{why}");
     assert_eq!(fs.count("").await.unwrap(), 0);
+}
+
+fn replace(key: &str, blob: &str, version: Option<&str>) -> Landing {
+    let k = ("key".to_string(), Value::Text(key.into()));
+    Landing::Replace { kind: "File".into(), key: vec![k.clone()], values: vec![k, ("staged".into(), Value::Text(blob.into())), ("size".into(), Value::Int(0))], version: version.map(String::from) }
+}
+
+async fn version(o: &Objects<Media>, key: &str) -> String {
+    let f = o.read("File", &[("key".into(), Value::Text(key.into()))], 0).await.unwrap().unwrap();
+    match f.into_iter().find(|(n, _)| n == "version").map(|(_, v)| v) {
+        Some(Value::Text(v)) => v,
+        v => panic!("no version: {v:?}"),
+    }
 }
 
 #[tokio::test]
@@ -202,11 +238,7 @@ async fn no_answer_in_time_is_silence() {
     let o = Objects::<Media>::new(Arc::new(slow)).answering_within(Duration::from_millis(50));
     o.store().put(&Path::from("staging/b"), PutPayload::from_static(b"x")).await.unwrap();
     // the copy itself is not throttled; a put through the slow path is
-    let mut w = put("k1", "b");
-    if let Landing::Insert { values, .. } = &mut w {
-        values.push(("version".into(), Value::Text("v".into())));
-    }
-    assert_eq!(o.version_match().land(w, 0).await, Answer::Silence);
+    assert_eq!(o.land(replace("k1", "b", None), 0).await, Answer::Silence);
 }
 
 #[test]

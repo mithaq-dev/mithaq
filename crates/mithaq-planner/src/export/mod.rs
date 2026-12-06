@@ -33,6 +33,7 @@ pub mod whole_parent_version;
 // General whole-design perRow, groupOfWhere/selected, and groupOfTarget intent locks
 // Whole-design Rules 2 + 4 (disjoint groupOf combine + call-valued each-insert values locks)
 pub mod parent_region;
+pub mod outside_versions;
 pub mod wf_check;
 mod plan_claims;
 mod postpass;
@@ -190,6 +191,10 @@ fn build_whole(ix: &Index, dep: &Deployment, traces: &[DeedTrace]) -> Result<Who
     pass("proposal", &mut design, |design| proposal::apply(&id, design));
     // the records a lock on their owner keeps: declared, written as the owner's, not locked
     pass("parent_region", &mut design, |design| parent_region::apply(design, &shared, ix));
+    // a deed deciding in an outside store that replaces, at the version read, the record it read
+    pass("outside_versions", &mut design, |design| {
+        outside_versions::apply(design, dep, &shared);
+    });
     wf_check::finished("export_whole", &design);
     Ok(WholeExport { design, shared, calls, unnamed })
 }

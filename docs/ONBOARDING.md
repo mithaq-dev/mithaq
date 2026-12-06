@@ -1474,7 +1474,7 @@ An adapter is a type that implements `OutsideStore` for one declared store.
    | `written_once` | a write over an existing key is refused | uniqueness by key |
    | `honours_deadline` | no first commit after the deadline a request names | `give_up_after` |
    | `cancel_wins` | a cancel by the key refuses a later create | `cancel_first` |
-   | `version_match` | a write may name the version it read, and lands only while it is current | the adapter's own use; it grants no protection (no runtime path re-checks a version at a commit) |
+   | `version_match` | a write may name the version it read, and lands only while it is current | the read-set validation of a deed deciding in the store that replaces the one record it read (see "Replacing an object") |
 
 2. **Implement `OutsideStore`.** `offer` states the properties; `land` makes one write and maps
    the gateway's result to an `Answer`.
@@ -1587,6 +1587,54 @@ impl Effect for RemoveFile {
 world.send(RemoveFile, File::delete_if_present(req.key), Removal::insert(Removal::new().key(req.key)));
 ```
 
+**Replacing an object.** A replace writes new bytes at a key that may already hold an object.
+It has two forms.
+
+1. **Blind replace**, sent as a step: the object is overwritten, whatever is there. Quoted from
+   `crates/mithaq-objects/tests/replace_pg.rs`:
+
+   ```rust
+   world.send(SetAvatar, File::put(File::new().key(req.key).staged(req.blob).size(req.size)), Change::insert(Change::new().id(req.id).file(req.key)));
+   ```
+
+   The relay sends it after the commit; the adapter overwrites `File/<k>` with the staged blob. A
+   resend after silence lands once: the staged blob is gone after the first landing, and an object
+   at the key is `Landed`.
+
+2. **Versioned replace**, by a deed deciding in the object store itself (`World<Media>`):
+
+   ```rust
+   #[deed]
+   pub fn retouch(world: &World<Media>, req: Retouch) -> Result<(), Refuse> {
+       let f = world.require(File::key(req.key), Refuse::NotUploaded)?;
+       world.ensure(f.size > 0, Refuse::Empty)?;
+       world.update(f, |f| f.staged.set(req.blob));
+       Ok(())
+   }
+   ```
+
+   The runtime sends the replace with the version it read (`version_match`), so it lands only
+   where the object still stands as read:
+
+   - T1 `retouch` reads `File/u1` at version v1 and decides to replace it;
+   - T2 another writer replaces `File/u1`, now v2;
+   - T3 `retouch`'s replace names v1: the store refuses it (`VersionMismatch`), and the request
+     fails with nothing landed. Without the condition, T3 would silently discard T2's object.
+
+   The checker credits this as the deed's read-set validation, **in this shape only**: the deed
+   reads one record by key and, on every path that writes, only sets fields of that record. A
+   deed deciding there that deletes what it read (no conditional delete), reads two records, or
+   writes another is refused. The deed runs through `mithaq_pg::pg::execute`, since
+   `PgApp::run` takes only deeds deciding in the application's own store.
+
+**A versioned replace sent from a deed deciding in the database is refused.** A step carrying
+the version a deed read (`File::put(..version(f.version))` after `world.snapshot(File::key(k), ..)`)
+is checked by the store only when the relay sends it, after the deed committed: a conflict there
+can only end the effect (`undone_on_rejection_by`), never refuse the deed. The checker has no rule
+for that yet and refuses the step (`readNotLocked` at the outbox entry,
+`crates/mithaq-cli/tests/outside_versioned_step.rs`). Decide in the object store instead, as
+`retouch` does.
+
 **Reads.** A deed's read by key is one `HEAD` of `File/<k>`. A selection over the store lists every
 object: its cost grows with everything the store holds, so read by key.
 
@@ -1610,7 +1658,7 @@ server in this repository.
 |---|---|
 | done; `NotFound` on a delete | `Landed` |
 | `AlreadyExists` on an insert | `Landed` with the same bytes, else `Rejected("ObjectExists")` |
-| `Precondition` (a version moved) | `Rejected("VersionMismatch")` |
+| `Precondition` or `NotFound` on a replace naming a version (the object moved, or is gone) | `Rejected("VersionMismatch")`, unless the object holds the staged bytes (a resend): `Landed` |
 | `PermissionDenied`, `Unauthenticated`, `InvalidPath`, `NotSupported`, .. | `Rejected` |
 | `Generic` (a network or server error), a timeout (10 s by default), anything else | `Silence` |
 
@@ -1624,7 +1672,7 @@ That is the safe side: the step is sent again, and the conditional create lands 
 | **Postgres only.** The outbox table and the relay exist in `mithaq-pg` alone | an application on `mithaq-sqlite` that sends a charge | run it on Postgres; SQLite's offer lists no outbox |
 | **The outbox keeps keys as JSON text** | `mark_key` holds `[["id",{"Text":"…"}]]` | fine for the relay; a native key layout is on the [roadmap](ROADMAP-0.3.md#pillar-5-more-stores-and-a-keeper-ecosystem) |
 | **Bounds are whole seconds** | `.done_within(Duration::from_millis(1500), ..)` | `miq check` leaves the deed out as `M0008` ("no path that commits"); only `miq show <deed>` prints why: "`.done_within(..)` takes whole seconds (the design stores seconds), not 1.5s" |
-| **`version_match` grants no protection** | a deed hoping the object store re-checks a version at its commit | read with `world.snapshot`, as `confirm_upload` does |
+| **`version_match` protects one shape** | a deed deciding in the database that reads a `File` and sends a replace naming its version: refused (`readNotLocked`) | decide in the object store and replace the one record read (`retouch`); or read with `world.snapshot`, as `confirm_upload` does |
 | **A selection lists the whole store** | `world.get(File::filter(..))` over an object store | read by key |
 
 ---

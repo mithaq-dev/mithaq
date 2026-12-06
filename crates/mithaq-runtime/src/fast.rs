@@ -566,7 +566,11 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
             Ok(Ok(a)) => a,
         };
         if decides_in != "Records" {
-            match pgm::land_fake(cx, decides_in, &r.writes).await {
+            let read = |kind: &str, key: &[(String, Value)]| {
+                let info = kind_info(kind)?;
+                snap.recs.get(&(info.name, CSnap::key_vals(info, key))).cloned().flatten().map(|r| r.iter().map(|(f, v)| (f.clone(), v.clone())).collect())
+            };
+            match pgm::land_fake(cx, decides_in, &r.writes, &read).await {
                 Ok(()) => {
                     st.outcome = "ok".into();
                     answer = Some(Ok(out));

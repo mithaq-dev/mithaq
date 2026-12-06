@@ -41,13 +41,16 @@ pub enum Landing {
     Insert { kind: String, key: Vec<(String, Value)>, values: Vec<(String, Value)> },
     /// Delete the record of `kind` at `key`.
     Delete { kind: String, key: Vec<(String, Value)> },
+    /// Replace the record of `kind` at `key` with `values`. With a `version`, only while the
+    /// stored record is at that version (the version the deed read); else whatever is there.
+    Replace { kind: String, key: Vec<(String, Value)>, values: Vec<(String, Value)>, version: Option<String> },
 }
 
 impl Landing {
     /// The value of `field` (an insert's field, or a key field).
     pub fn get(&self, field: &str) -> Option<&Value> {
         let (key, values) = match self {
-            Landing::Insert { key, values, .. } => (key, &values[..]),
+            Landing::Insert { key, values, .. } | Landing::Replace { key, values, .. } => (key, &values[..]),
             Landing::Delete { key, .. } => (key, &[][..]),
         };
         values.iter().chain(key).find(|(f, _)| f == field).map(|(_, v)| v)
@@ -55,7 +58,7 @@ impl Landing {
 
     /// The key as one text (its first field): what an outside store keys by.
     pub fn key_text(&self) -> Option<String> {
-        let (Landing::Insert { key, .. } | Landing::Delete { key, .. }) = self;
+        let (Landing::Insert { key, .. } | Landing::Delete { key, .. } | Landing::Replace { key, .. }) = self;
         match key.first().map(|(_, v)| v) {
             Some(Value::Text(t)) => Some(t.clone()),
             Some(Value::Int(n)) => Some(n.to_string()),

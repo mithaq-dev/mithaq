@@ -1,12 +1,15 @@
-//! An outside store's `version_match` buys no protection in the design. No runtime path re-checks
-//! a version on an outside store at a deed's commit, so a design crediting it (the arena `runs`
-//! and offers `readValidation`) would pass on a check nothing performs.
+//! What an outside store's `version_match` buys a design: exactly one shape. A deed deciding in
+//! the object store itself that reads one record by key and replaces that record (`shrink`): the
+//! runtime sends the version it read with the replace (`mithaq_runtime::cx::land_fake`), so the
+//! replace lands only where the record stands as read, its read-set validation. Nothing wider.
 //!
-//! The same design is exported with its object store declared with and without `version_match`:
-//! the two exports are the same text. Its deeds read the object store three ways: a plain read
-//! decided on here (`confirm`), a read that decides a step sent to the object store (`trim`), and
-//! a deed that decides in the object store itself (`shrink`). The checker refuses all three either
-//! way (`readElsewhere`; for `shrink`, no lock and no read-set validation offered).
+//! The same design is exported with its object store declared with and without `version_match`.
+//! Its deeds read the object store four ways: a plain read decided on here (`confirm`), a read
+//! that decides a step sent to the object store (`trim`), a deed deciding in the object store
+//! that replaces what it read (`shrink`), and one that deletes what it read (`drop_big`: the store
+//! has no conditional delete). With `version_match` the checker passes `shrink` alone; without it,
+//! it refuses all four (`readElsewhere`; for the two deciding in the store, no lock and no
+//! read-set validation offered).
 
 use mithaq::hooks::{Effect, NoMark, Planned, Unplanned};
 use mithaq::prelude::*;
@@ -76,9 +79,18 @@ macro_rules! design {
                 Ok(())
             }
 
-            /// A deed that decides in the object store itself.
+            /// A deed that decides in the object store itself and replaces what it read.
             #[deed]
             pub fn shrink(world: &World<Media>, req: Key) -> Result<(), Refuse> {
+                let f = world.require(File::key(req.key), Refuse::NotUploaded)?;
+                world.ensure(f.size > 100, Refuse::Big)?;
+                world.update(f, |f| f.size.set(100));
+                Ok(())
+            }
+
+            /// A deed that decides in the object store and deletes what it read.
+            #[deed]
+            pub fn drop_big(world: &World<Media>, req: Key) -> Result<(), Refuse> {
                 let f = world.require(File::key(req.key), Refuse::NotUploaded)?;
                 world.ensure(f.size > 100, Refuse::Big)?;
                 world.delete(f);
@@ -88,7 +100,7 @@ macro_rules! design {
             app! {
                 pub Records {
                     kinds: [Attachment, File],
-                    deeds: [confirm, trim, shrink],
+                    deeds: [confirm, trim, shrink, drop_big],
                 }
             }
         }
@@ -114,27 +126,47 @@ fn whole(cat: &mithaq::inspect::Catalog) -> String {
 }
 
 #[test]
-fn version_match_buys_no_protection() {
+fn version_match_credits_the_replace_of_what_was_read_alone() {
     let (with, without) = (whole(&with_match::Records::catalog()), whole(&without_match::Records::catalog()));
-    // before the fix: the object store's arena `runs: [optimistic(readValidation(1))]` and its
-    // offer lists `optimistic: ["readValidation", "preconditionValidation"]`
-    assert!(with.contains("name: \"Media (objects)\"\n  pessimistic: []\n  optimistic: []"), "{with}");
-    assert_eq!(with, without);
+    // without it, as before: the arena offers no validation, `shrink` and `drop_big` keep a lock
+    assert!(without.contains("name: \"Media (objects)\"\n  pessimistic: []\n  optimistic: []"), "{without}");
+    // with it: the arena runs and offers the read validation
+    assert!(with.contains("name: \"Media (objects)\"\n  pessimistic: []\n  optimistic: [\"readValidation\", \"readSetValidation\"]"), "{with}");
+    // the deeds deciding in the store, as exported (the shared values named, not blanked)
+    let raw = mithaq_cli::export(&with_match::Records::catalog(), &mithaq_pg::deployment(&[("Attachment", "attachments")], &[])).unwrap().whole;
+    let validated = raw.split("\n").find(|l| l.ends_with(": DeedProtections = deedProtections(optimistic=[")).and_then(|l| l.split(':').next()).expect("the shared readSetValidation()");
+    assert!(raw.contains(&format!("{validated}: DeedProtections = deedProtections(optimistic=[\n  readSetValidation()\n])")), "{raw}");
+    let deeds: Vec<&str> = raw.split("\n  deed {").skip(1).collect();
+    let shrink = deeds.iter().find(|d| d.contains("set k0[in0].1 = 100")).expect("shrink");
+    let drop_big = deeds.iter().find(|d| d.contains("delete k0[in0]\n")).expect("drop_big");
+    assert!(shrink.contains("locked: false") && shrink.contains(&format!("protections: {validated}\n")), "shrink: no lock, its read-set validation: {shrink}");
+    assert!(drop_big.contains("locked: false") && drop_big.contains("protections: deedProtections()\n"), "drop_big: neither the lock the store never took nor a validation: {drop_big}");
 }
 
 /// The checker's refusals of each deed, by rule and lack (where `mithaq-check` is built).
+fn lacks(cat: &mithaq::inspect::Catalog) -> Option<Vec<Vec<String>>> {
+    let checker = mithaq_cli::checker_path()?;
+    let x = mithaq_cli::export(cat, &mithaq_pg::deployment(&[("Attachment", "attachments")], &[])).unwrap();
+    assert_eq!(x.deeds, ["confirm", "trim", "shrink", "drop_big"]);
+    let answer = mithaq_cli::check_batch(&checker, &x.whole).expect("mithaq-check answers").remove(0);
+    let (by_deed, _) = mithaq_cli::refusals_by_deed(&answer, x.deeds.len());
+    Some(by_deed.iter().map(|rs| rs.iter().map(|r| format!("{}: {}", r["lack"]["name"].as_str().unwrap(), r["lack"]["detail"].as_str().unwrap())).collect()).collect())
+}
+
 #[test]
-fn the_checker_refuses_each_read_of_the_object_store() {
-    let Some(checker) = mithaq_cli::checker_path() else {
+fn the_checker_passes_shrink_with_version_match_alone() {
+    let (Some(with), Some(without)) = (lacks(&with_match::Records::catalog()), lacks(&without_match::Records::catalog())) else {
         eprintln!("skipped: mithaq-check is not built");
         return;
     };
-    let x = mithaq_cli::export(&with_match::Records::catalog(), &mithaq_pg::deployment(&[("Attachment", "attachments")], &[])).unwrap();
-    let answer = mithaq_cli::check_batch(&checker, &x.whole).expect("mithaq-check answers").remove(0);
-    let (by_deed, _) = mithaq_cli::refusals_by_deed(&answer, x.deeds.len());
-    let lacks: Vec<Vec<String>> = by_deed.iter().map(|rs| rs.iter().map(|r| format!("{}: {}", r["lack"]["name"].as_str().unwrap(), r["lack"]["detail"].as_str().unwrap())).collect()).collect();
-    assert_eq!(x.deeds, ["confirm", "trim", "shrink"]);
-    assert!(lacks[0].iter().all(|l| l == "readElsewhere: read 0") && !lacks[0].is_empty(), "{lacks:?}");
-    assert!(lacks[1].contains(&"readElsewhere: read 0".to_string()), "{lacks:?}");
-    assert_eq!(lacks[2], ["notOffered: arena 1: key", "notOffered: arena 1: readSetValidation"]);
+    for l in [&with, &without] {
+        assert!(l[0].iter().all(|l| l == "readElsewhere: read 0") && !l[0].is_empty(), "{l:?}");
+        assert!(l[1].contains(&"readElsewhere: read 0".to_string()), "{l:?}");
+    }
+    assert_eq!(with[2], Vec::<String>::new(), "shrink passes with version_match: {with:?}");
+    assert_eq!(without[2], ["notOffered: arena 1: key", "notOffered: arena 1: readSetValidation"]);
+    // with version_match, drop_big holds neither the lock the store never took nor a validation
+    assert_eq!(with[3], ["recordsLeave: read 0", "readsFact: read 0"], "drop_big is still refused");
+    assert_eq!(without[3], ["notOffered: arena 1: key", "notOffered: arena 1: readSetValidation"]);
+    println!("with version_match: {with:?}\nwithout: {without:?}");
 }
