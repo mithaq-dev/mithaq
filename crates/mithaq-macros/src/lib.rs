@@ -50,8 +50,9 @@ mod util;
 ///   - `cancel_wins`: a cancel by the key refuses a later create;
 ///   - `version_match`: a write may name the version it read, and lands only while that version
 ///     is the stored one (`If-Match`).
-///     The design credits it in one shape: a deed deciding in the store that replaces the one
-///     record it read, sent at the version read (its read-set validation).
+///     The design credits it in two shapes: a deed deciding in the store that replaces the one
+///     record it read, sent at the version read (its read-set validation); and a step replacing a
+///     record a deed read as a snapshot, at the version read (kept where the step lands).
 ///
 ///   Three of them allow an effect's answer to silence (`mithaq::hooks::Effect`): `once_per_key`
 ///   allows `e.keep_asking(..)`, `honours_deadline` allows `e.give_up_after(..)`, and `cancel_wins`

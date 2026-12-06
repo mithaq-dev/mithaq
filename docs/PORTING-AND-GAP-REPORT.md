@@ -764,54 +764,791 @@ needs no such escape hatch.) Use it when no key or group lock can protect the co
 | hook | for |
 |---|---|
 | `hooks::Pool::parts` (`take`, `give_back`, `set_total_cap`) | a heavily contended counter with a hard cap; see [below](#three-ways-to-cap-uses) |
-| `hooks::Effect` with `world.send` | a write in another store (a charge, a file), recorded with the commit and sent by the relay; see [below](#a-payment-gateway-or-an-object-store) (`hooks::OutboxEntry` is deprecated) |
+| `hooks::Effect` with `world.send` | a write in another store (a charge, a file), recorded with the commit and sent by the relay; see [the recipes below](#effects-in-another-store-recipes) (`hooks::OutboxEntry` is deprecated) |
 | `hooks::message` | messages to other systems, sent with the commit |
 | `hooks::state_machine` | typed state machines |
 
-#### A payment gateway or an object store
+#### Effects in another store: recipes
 
-The original handler usually calls the other store in the middle of its transaction, or right after
-it. Neither survives a crash or a timeout:
+The original handler often calls another store in the middle of its transaction, or right after
+it: it charges a card, puts a file, deletes an object. Neither survives a crash or a timeout:
 
 1. **T1:** the handler inserts the booking and commits.
-2. **T2:** it calls the gateway; the gateway charges the card; the process dies before it records
-   the charge.
-3. **T3:** the booking stands with no record of its payment, and nothing will ever retry or undo it.
+2. **T2:** it calls the payment gateway; the gateway charges the card; the process dies before it
+   records the charge.
+3. **T3:** the booking stands with no record of its payment, and nothing will retry or undo it.
 
-In Mithaq the call becomes an **effect**: written in the same commit as the decision, and sent after
-it by the relay. [ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store) has the whole model;
-the port goes like this.
+In Mithaq that call becomes an **effect**: a write in another store, recorded in the same commit
+as the decision, and sent after it by the **relay**. A request that rolls back leaves nothing to
+send. [ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store) explains the model and why
+it is safe; this section is the how-to, one recipe per case.
 
-**A payment flow** (`book_paid_room`, `tests/features/src/pay_for_booking_send.rs`):
+**Terms used below** (each also in [GLOSSARY.md](GLOSSARY.md)):
 
-1. **Declare the gateway as an outside store,** with what it really does:
-   `#[store(keeper = gateway, once_per_key, readable)] pub struct Payments;`, and the charge as a
-   kind kept there (`#[kind(in = Payments, ids = natural)] pub struct Charge { #[key] id, amount }`).
-   Its key is the idempotency key you sent the gateway before.
-2. **Keep or add the in-flight record** (the mark): the original's `payments` row with a nullable
-   `settled_at` is one.
-3. **Write the effect:** `impl Effect for PayForBooking { type Step = Charge; type Mark = Payment; .. }`
-   with `keep_asking(lease)` and the endings: `done_by(confirm_payment)`,
-   `undone_on_rejection_by(cancel_unpaid_booking)`, `stuck_after(1 day, flag_stuck)`.
-4. **Replace the call** with `world.send(PayForBooking, Charge::insert(..), Payment::insert(..))`.
-5. **Port the webhook handler** to `app.run(confirm_payment, req)`, and make `confirm_payment`
-   `ensure` the payment is still open: webhooks arrive more than once.
-6. **Write the adapter** (`impl OutsideStore`) over your gateway client, mapping a timeout to
-   `Answer::Silence`, never to `Rejected`. Start the relay: `app.relay().spawn()`.
+| Term | What it is | Example |
+|---|---|---|
+| **outside store** | a store a deed never commits in, declared on a type with what it promises | `#[store(keeper = gateway, once_per_key, readable)] pub struct Payments;` |
+| **step** | the write an effect sends, of a kind kept in the outside store | `Charge::insert(..)` |
+| **mark** | a record here, written with the decision, that says the effect is in flight | a `Payment` whose `settled_at` is empty |
+| **plan** | the effect's declaration: its answer to silence, then the deeds that end it | `e.keep_asking(30 s).done_by(confirm_payment)` |
+| **silence** | the store gave no answer (a timeout, a lost response): the step may or may not be made | a charge whose response was lost |
+| **ending deed** | an ordinary deed that closes the effect: completes it, undoes it, or flags it | `confirm_payment`, `cancel_unpaid_booking` |
+| **adapter** | your code that talks to the store (`impl OutsideStore`), given at startup | a gateway client wrapped in `impl OutsideStore` |
+| **relay** | the loop that sends owed steps and runs ending deeds (`mithaq_pg::relay`, Postgres only) | `app.relay().spawn()` |
 
-**An upload flow** (`crates/mithaq-objects/tests/relay_pg.rs`):
+Every Rust snippet below is quoted from a file that compiles and runs in `cargo test --workspace`;
+each recipe names it. Snippets marked `ignore` show code that is yours (an HTTP handler, a
+provider's client), and say so on their first line.
 
-| The original | The port |
-|---|---|
-| the handler puts the bytes to the bucket, then inserts the row | the handler stages the bytes (`objects.stage(bytes)`), then runs a deed that inserts the row and sends `File::insert(..staged(blob))`; the relay copies the blob into place |
-| a presigned URL, then a "confirm" endpoint | `objects.upload_url(..)` (feature `cloud`), then a `confirm_upload` deed that reads `world.snapshot(File::key(req.key), ..)` and writes the request's key |
-| a delete of the row, then a delete of the object | a deed deletes the row and sends `File::delete_if_present(key)`; the relay asks again after silence |
-| a cron that removes orphans | `objects.sweep_staged(age, now)` for staged blobs; `objects.older_than("File", age, now)` for uploads never confirmed |
+##### Which recipe
 
-- **Keep the sweep's `age` longer** than the effect's `stuck_after`, and longer than the URL's
-  expiry plus the confirmation window.
-- **A key is one path segment:** the object of `File` at key `k` is `File/<k>`.
-- **The relay and the outbox run on Postgres only** (`mithaq-pg`).
+| You are porting | Recipe | Plan or form |
+|---|---|---|
+| a charge under an idempotency key | [1](#recipe-1-charge-a-payment-for-a-booking) | `keep_asking(lease)`, `done_by`, `undone_on_rejection_by` |
+| a payment link or hold that expires | [2](#recipe-2-a-payment-that-must-not-land-after-a-deadline) | `give_up_after(d)` |
+| a create that a cancel by the same key can beat | [3](#recipe-3-a-cancel-that-wins-over-a-late-create) | `cancel_first()` (partly supported) |
+| a user's avatar: upload, replace, remove | [4](#recipe-4-a-users-avatar-upload-replace-remove) | staging, `world.snapshot`, `File::put`, `retouch` |
+| a decision here that also replaces a file there | [5](#recipe-5-an-invoice-approval-and-its-stamped-pdf) | `world.snapshot` + a replace at the version read |
+| deleting files after their records go | [6](#recipe-6-deleting-files-when-their-records-go) | `nothing_to_undo()`, `done_within` |
+| a provider's callback (webhook) | [7](#recipe-7-webhooks) | an ending deed run by your handler |
+| several steps, each undone if a later one fails | [8](#recipe-8-sagas-of-several-steps) | not supported as a chain; see the recipe |
+| a constraint on a record kept in the other store | [9](#recipe-9-checks-on-a-kind-kept-in-another-store) | `#[check]` on the outside kind, `world.ensure` |
+| timeouts, retries, deadlines | [10](#recipe-10-timeouts-and-deadlines) | `Relay::holding`, `OutsideStore::answers_within` |
+| a provider Mithaq has no adapter for | [11](#recipe-11-writing-an-adapter-for-your-own-service) | `impl OutsideStore` |
+
+##### Recipe 1: charge a payment for a booking
+
+**Use it when** the provider takes an idempotency key: a second request with the same key does
+nothing new. Most payment gateways do.
+
+Source: `tests/features/src/pay_for_booking_send.rs` (the design), run on Postgres by
+`tests/features/tests/pay_for_booking_relay.rs`.
+
+1. **Declare the gateway and the kind kept there.** The key of `Charge` is the idempotency key you
+   send the gateway.
+
+   ```rust
+   #[store(keeper = gateway, once_per_key, readable)]
+   pub struct Payments;
+
+   /// The step: a charge at the gateway, keyed by our payment id (its idempotency key).
+   #[kind(in = Payments, ids = natural)]
+   pub struct Charge {
+       #[key]
+       pub id: PaymentId,
+       pub amount: i64,
+   }
+   ```
+
+2. **Keep the in-flight record (the mark).** The original's `payments` row with a nullable
+   `settled_at` is one: the effect is open while `settled_at` and `flagged_at` are empty.
+
+3. **Declare the effect once.**
+
+   ```rust
+   pub struct PayForBooking;
+   impl Effect for PayForBooking {
+       type Step = Charge;
+       type Mark = Payment;
+       fn plan(e: Unplanned<Self>) -> impl Planned<Self> {
+           e.keep_asking(Duration::from_secs(30)) // the relay asks again after 30 s without an answer
+               .open_while_absent(Payment::settled_at)
+               .open_while_absent(Payment::flagged_at)
+               .done_by(confirm_payment)
+               .undone_on_rejection_by(cancel_unpaid_booking)
+               .stuck_after(Duration::from_secs(86_400), flag_stuck)
+       }
+   }
+   ```
+
+   - `keep_asking(30 s)`: after silence, send again 30 s later, under the same key; never undo on
+     silence. It compiles only for a store declared `once_per_key`.
+   - `done_by(confirm_payment)`: run when the gateway answers "charged".
+   - `undone_on_rejection_by(cancel_unpaid_booking)`: run when the gateway definitely declines.
+   - `stuck_after(1 day, flag_stuck)`: run if the effect is still open after a day, for a person.
+
+4. **Replace the call with `world.send`.** The step and the mark commit with the booking, or not
+   at all.
+
+   ```rust
+   #[deed]
+   pub fn book_paid_room(world: &World<Records>, req: BookPaidRoom) -> Result<(), Refuse> {
+       world.insert(Booking::new().id(req.booking).room(req.room).price(req.price));
+       world.send(
+           PayForBooking,
+           Charge::insert(Charge::new().id(req.payment).amount(req.price)),
+           Payment::insert(Payment::new().id(req.payment).booking(req.booking).amount(req.price)),
+       );
+       Ok(())
+   }
+   ```
+
+5. **Write the ending deeds** as ordinary deeds, each refusing once the payment is no longer open
+   (an ending can be requested twice: by the relay and by a webhook). Implement `FromEnded` on
+   their request so the relay can build it and run the deed itself:
+
+   ```rust
+   impl FromEnded for ConfirmPayment {
+       fn from_ended(e: &Ended) -> Option<Self> {
+           Some(ConfirmPayment { payment: e.key::<PaymentId>()?, at: e.at() })
+       }
+   }
+
+   #[deed]
+   pub fn confirm_payment(world: &World<Records>, req: ConfirmPayment) -> Result<(), Refuse> {
+       let payment = world.require(Payment::key(req.payment), Refuse::NoPayment)?;
+       world.ensure(payment.settled_at.is_none() && payment.flagged_at.is_none(), Refuse::NotOpen)?;
+       world.update(payment, |p| p.settled_at.set(req.at));
+       Ok(())
+   }
+   ```
+
+6. **Wire the adapter and the relay at startup.** The application refuses to start without an
+   adapter for `Payments`, or with one whose offer gives less than `once_per_key, readable`. From
+   `pay_for_booking_relay.rs` (`gate` is the gateway fake wrapped as an adapter):
+
+   ```rust
+   let app = Records::connect(Pool::new(&url, Duration::ZERO)).with(gate).await.unwrap_or_else(|e| panic!("connect: {e:?}"));
+   ```
+
+   ```rust
+   let r = relay(&app).every(Duration::from_millis(20));
+   let stop = r.stopper();
+   let thread = r.spawn();
+   // ..
+   stop.stop();
+   thread.join().expect("the relay's thread stops").expect("the relay starts");
+   ```
+
+   `relay(&app)` is `app.relay()`. `spawn()` runs the relay on a thread of its own (a deed's run
+   is not `Send`), and its result is `Err` where the relay refuses to start
+   ([recipe 10](#recipe-10-timeouts-and-deadlines)).
+
+**`miq check tests/features`** (the same design, exported as `pay_for_booking`) prints:
+
+```text
+ok       book_paid_room
+ok       confirm_payment
+ok       cancel_unpaid_booking
+ok       flag_stuck
+```
+
+**The failure it survives:** a lost answer.
+
+1. **T1:** `book_paid_room` commits the booking, the `Payment` mark and the owed charge.
+2. **T2:** relay A sends the charge. The gateway charges the card; the response is lost (silence).
+3. **T3:** 30 s later, relay A (or relay B, if A died: its claim on the row expired) sends the
+   same charge under the same key. The gateway answers "charged" without charging again.
+4. **T4:** the relay runs `confirm_payment`. One charge, one confirmation.
+
+Tested: silence three times, then "charged", is four sends and one charge; two relays over 40 rows
+make 40 charges (`pay_for_booking_relay.rs`, scenarios 3 to 5).
+
+**Limits:**
+
+- The relay runs on Postgres only (`mithaq-pg`); see [the gaps](#gaps-what-does-not-fit-yet).
+- An adapter must answer `Silence`, never `Rejected`, when it does not know: a wrong `Rejected`
+  runs `cancel_unpaid_booking` for a card that was charged.
+
+##### Recipe 2: a payment that must not land after a deadline
+
+**Use it when** a step is worthless after some time, and the provider can be told so: a payment
+link that expires, a seat hold of 60 s. After the deadline the step is known not made, so the seat
+can be released safely.
+
+Source: `tests/features/tests/effect_recipes.rs` (`PayByLink`, `reserve_seat`,
+`close_reservation`, `LinkGateway`).
+
+1. **Declare the store `honours_deadline`.** It promises that the service itself makes no first
+   commit from the deadline a request names.
+
+   ```rust
+   #[store(keeper = gateway, once_per_key, honours_deadline)]
+   pub struct Links;
+   ```
+
+2. **Plan with `give_up_after(d)`.**
+
+   ```rust
+   pub struct PayByLink;
+   impl Effect for PayByLink {
+       type Step = LinkCharge;
+       type Mark = Reservation;
+       fn plan(e: Unplanned<Self>) -> impl Planned<Self> {
+           e.give_up_after(Duration::from_secs(60)) // the service makes no first charge from 60 s on
+               .open_while_absent(Reservation::paid_at)
+               .open_while_absent(Reservation::released_at)
+               .done_within(Duration::from_secs(120), close_reservation) // on landing, or at 120 s
+               .undone_on_rejection_by(release_seat) // the service declined
+       }
+   }
+   ```
+
+   - The relay sends the step once. On silence it does not ask again: it waits for a bound.
+   - **One completion ends it both ways.** On "charged", the relay runs `close_reservation` at
+     once with the outcome `Landed`; at 120 s, with the step still unanswered, it runs it with
+     `AtBound`. The request carries which:
+
+     ```rust
+     impl FromEnded for Close {
+         fn from_ended(e: &Ended) -> Option<Self> {
+             Some(Close { order: e.key::<OrderId>()?, paid: e.outcome == EndedAs::Landed, at: e.at() })
+         }
+     }
+     ```
+
+     `close_reservation` sets `paid_at` where `req.paid`, else releases the seat.
+   - **Put that completion's bound after the deadline** (120 s here, after 60 s). Mithaq refuses an
+     *undo* bound shorter than `give_up_after` (`M0008`, "`.undone_within(30s)` is shorter than
+     `.give_up_after(60s)`", `crates/mithaq-cli/tests/effect_forms.rs`), but does not know that
+     this completion releases the seat.
+   - **Why not `.undone_within(60 s, release_seat)`?** It compiles, but the checker refuses its undo
+     deed (`M0700`, `Sagas / endingKind`): it accepts an undo only for an effect undone on a
+     rejection. `effect_recipes.rs` keeps that refused shape (`hold_seat`, `release_held`).
+
+3. **Pass the deadline to the service** in the adapter. Every landing of a `give_up_after` effect
+   names it (`Landing::deadline()`: the row's commit time plus `d`, in µs of the runtime's clock):
+
+   ```rust
+   async fn land(&self, write: Landing, now: i64) -> Answer {
+       let (Landing::Insert { .. }, Some(key), Some(Value::Int(amount))) = (&write, write.key_text(), write.get("amount")) else {
+           return Answer::Rejected("not a charge".into());
+       };
+       match self.service.charge(&key, *amount, write.deadline(), now) {
+           Ok(()) => Answer::Landed,
+           Err("expired") => Answer::Rejected("PastDeadline: the link expired".into()),
+           Err(_) => Answer::Silence,
+       }
+   }
+   ```
+
+   With a real provider, set the request's expiry no later than the deadline, minus the drift you
+   allow between the two clocks.
+
+**`miq check`** of that catalog prints `ok` for `reserve_seat`, `close_reservation` and
+`release_seat`.
+
+**The failure it survives:** an answer lost just before the deadline.
+
+1. **T1 (0 s):** `reserve_seat` holds the seat and commits the owed charge.
+2. **T2 (55 s):** the relay sends the charge with deadline 60 s. The service receives it; the
+   response is lost.
+3. **T3 (60 s):** the relay sends nothing more: the deadline came.
+4. **T4 (61 s):** the service, slow, tries to commit the charge. The request named its deadline,
+   so the service refuses it.
+5. **T5 (120 s):** the relay runs `close_reservation` with `paid = false`: the seat is released. No
+   card was charged.
+
+Tested: `a_charge_after_its_deadline_is_never_made` (`crates/mithaq-runtime/src/relay.rs`), with
+the gateway fake; `the_link_adapter_passes_the_deadline_to_the_service` (`effect_recipes.rs`).
+
+**Limits:**
+
+- **An adapter that only checks the deadline itself is not enough.** At T4 the service, not the
+  adapter, decides. If the service cannot take an expiry, do not offer `honours_deadline`; use
+  recipe 1.
+- `mithaq-objects` does not offer `honours_deadline`.
+
+##### Recipe 3: a cancel that wins over a late create
+
+**Use it when** the provider lets a cancel by the request's key refuse a create that arrives later
+(a "void" by key before the "create"). The store is declared `cancel_wins`.
+
+Source: `tests/features/tests/effect_recipes.rs` (`PlaceOrder`, `place_order`).
+
+```rust
+pub struct PlaceOrder;
+impl Effect for PlaceOrder {
+    type Step = ProviderOrder;
+    type Mark = Order;
+    fn plan(e: Unplanned<Self>) -> impl Planned<Self> {
+        e.cancel_first()
+            .open_while_absent(Order::placed_at)
+            .open_while_absent(Order::refused_at)
+            .done_within(Duration::from_secs(3600), order_placed)
+            .undone_on_rejection_by(order_refused)
+    }
+}
+```
+
+- **What works today:** the plan compiles only for a store declared `cancel_wins`, and the design
+  passes the checker (`place_order`, `order_placed`, `order_refused` print `ok`).
+- **What is missing:** **the relay sends no cancel.** It sends the create once; on silence it waits
+  for the bound. Nor can an ending deed send the cancel as a second effect: a deed that ends one
+  effect and sends another is refused (`M0700`, `Sagas / opensAndEnds`; `void_order` in
+  `effect_recipes.rs`).
+- **So, for now:** use recipe 2 where the provider takes an expiry, or recipe 1 where it takes an
+  idempotency key. Both give the same safety without a cancel.
+
+The failure `cancel_first` is meant to survive, once the cancel is sent:
+
+1. **T1:** `place_order` commits; the relay sends the create; the answer is lost.
+2. **T2:** the bound comes; a cancel by the order's key is sent and lands first.
+3. **T3:** the late create reaches the provider, which refuses it: the cancel won.
+
+##### Recipe 4: a user's avatar: upload, replace, remove
+
+**Use it when** files live in an object store and their records here. `mithaq-objects` is the
+adapter: a record of kind `File` at key `k` is the object `File/<k>`, so a key is one path segment.
+
+**4a. A direct upload, confirmed.** Source: `crates/mithaq-objects/tests/relay_pg.rs`.
+
+1. The handler signs an upload URL: `objects.upload_url("File", key, expires_in)` (feature
+   `cloud`). The client puts the bytes there itself.
+2. The client calls "confirm"; a deed reads the object and records it:
+
+   ```rust
+   #[deed]
+   pub fn confirm_upload(world: &World<Shop>, req: ConfirmUpload) -> Result<(), Refuse> {
+       let f = world.snapshot(File::key(req.key), "an object is written once, and only this application removes it").ok_or(Refuse::NotUploaded)?;
+       world.insert(Upload::new().key(req.key).size(f.size));
+       Ok(())
+   }
+   ```
+
+   - **It reads with `world.snapshot`,** stating why a stale read is acceptable. No lock or
+     validation protects a read of another store while this deed commits here; a plain
+     `world.require` is refused (`readElsewhere`) where some deed deletes `File`.
+   - **It writes the request's key,** not the key read back (a copied key is refused, `readsFact`).
+
+- **A server upload goes through staging** instead: the handler stages the bytes
+  (`objects.stage(bytes)`, which returns a blob id) and runs a deed that sends
+  `File::insert(File::new().key(req.key).staged(req.blob).size(req.size))` (`attach_file`); the
+  relay copies the blob to `File/<k>` only if nothing is there.
+
+**4b. Replacing it, blind.** Source: `crates/mithaq-objects/tests/replace_pg.rs`
+(`change_avatar`). The new avatar overwrites whatever is there:
+
+```rust
+world.send(SetAvatar, File::put(File::new().key(req.key).staged(req.blob).size(req.size)), Change::insert(Change::new().id(req.id).file(req.key)));
+```
+
+- `File::put(..)` is sent as a replace with no version (`Landing::Replace { version: None, .. }`).
+- A resend after silence lands once: the staged blob is gone after the first landing.
+
+**4c. Replacing it only where it is unchanged, decided in the object store.** Source:
+`replace_pg.rs` (`retouch`). The deed decides in the object store itself (`World<Media>`), reads
+the file by key and updates it:
+
+```rust
+#[deed]
+pub fn retouch(world: &World<Media>, req: Retouch) -> Result<(), Refuse> {
+    let f = world.require(File::key(req.key), Refuse::NotUploaded)?;
+    world.ensure(f.size > 0, Refuse::Empty)?;
+    world.update(f, |f| f.staged.set(req.blob));
+    Ok(())
+}
+```
+
+- The store must be declared `version_match`, and the adapter built with
+  `Objects::version_match()` (`Objects::in_memory()` has it).
+- The runtime sends the replace at the version it read, so it lands only where the object still
+  stands as read; the checker credits that as the deed's read-set validation.
+- `PgApp::run` takes only deeds deciding in the application's own store: run it with
+  `mithaq_pg::pg::execute::<retouch>(..)` (`retouch_now` in `replace_pg.rs`).
+
+The failure 4c survives:
+
+1. **T1:** `retouch` reads `File/u1` at version v1 and decides to replace it.
+2. **T2:** another writer replaces `File/u1`; it is now v2.
+3. **T3:** `retouch`'s replace names v1. The store refuses it (`VersionMismatch`), and the request
+   fails with nothing landed. Without the condition, T3 would silently discard T2's avatar.
+
+**4d. Removing the old file:** see [recipe 6](#recipe-6-deleting-files-when-their-records-go).
+
+**Limits:**
+
+- A deed deciding in the object store may replace only the one record it read; deleting what it
+  read (no conditional delete), reading two records, or writing another is refused.
+- `retouch` refuses at once; a replace sent as a step (recipe 5) is undone after the commit.
+- **Sweep what is never confirmed:** `objects.sweep_staged(age, now)` removes staged blobs (keep
+  `age` longer than the effect's `stuck_after`), and `objects.older_than("File", age, now)` lists
+  uploads to delete if you hold no record of them (keep `age` longer than the URL's expiry plus
+  the confirmation window).
+
+##### Recipe 5: an invoice approval and its stamped PDF
+
+**Use it when** a deed decides in the database (the invoice is open, the approver may approve it)
+and must also replace a file in the object store, but only if that file has not changed since the
+deed read it.
+
+Source: `tests/features/tests/effect_recipes.rs` (`approve_invoice`, `StampPdf`,
+`stamp_refused`); the same shape runs on Postgres in `crates/mithaq-objects/tests/versioned_step_pg.rs`
+(`trim`).
+
+1. **The PDF is a kind of a `version_match` store, with a `version` field** (the store's ETag):
+
+   ```rust
+   #[store(keeper = objects, once_per_key, written_once, readable, version_match)]
+   pub struct Documents;
+   ```
+
+   ```rust
+   #[kind(in = Documents, ids = natural)]
+   pub struct Pdf {
+       #[key]
+       pub id: InvoiceId,
+       pub staged: BlobId,
+       pub size: i64,
+       pub version: String,
+   }
+   ```
+
+2. **The deed snapshots the PDF and sends the replace at the version read:**
+
+   ```rust
+   #[deed]
+   pub fn approve_invoice(world: &World<Records>, req: ApproveInvoice) -> Result<(), Refuse> {
+       let invoice = world.require(Invoice::key(req.invoice), Refuse::NoInvoice)?;
+       world.ensure(!invoice.approved, Refuse::NotOpen)?;
+       let pdf = world.snapshot(Pdf::key(req.invoice), "the stamped copy lands only at the version read").ok_or(Refuse::NoPdf)?;
+       world.update(invoice, |i| i.approved.set(true));
+       world.send(
+           StampPdf,
+           Pdf::put(Pdf::new().id(req.invoice).staged(req.stamped).size(req.size).version(pdf.version)),
+           Stamp::insert(Stamp::new().id(req.invoice)),
+       );
+       Ok(())
+   }
+   ```
+
+3. **The effect has a rejection ending, which undoes the approval:**
+
+   ```rust
+   e.keep_asking(Duration::from_secs(30))
+       .open_while_absent(Stamp::stamped_at)
+       .open_while_absent(Stamp::refused_at)
+       .done_by(pdf_stamped)
+       .undone_on_rejection_by(stamp_refused) // the PDF changed since it was read
+   ```
+
+   `stamp_refused` sets `approved` back to `false` and closes the mark.
+
+**`miq check`** prints (the read is the snapshot, numbered 1; the step is outbox entry 0):
+
+```text
+ok       approve_invoice
+           kept at landing: outbox 0, the replace at the version read 1 found: the store refuses it if that record changed since the snapshot, and the effect's rejection ending undoes it (stepLandsOnlyAtItsVersion)
+```
+
+- **Kept at landing:** the version the deed read is checked again where the step lands, so it
+  need not be held until the deed commits. The pass rests on the named assumption
+  `stepLandsOnlyAtItsVersion` ([ASSUMPTIONS.md](ASSUMPTIONS.md#outside-stores-and-the-relay)).
+- The exporter writes the condition as `ifVersion: r0.3 key .0` ([MITHAQ-IR.md](MITHAQ-IR.md#a-step-conditioned-on-a-version-ifversion)).
+
+**The failure it survives:** the PDF is edited between the approval and the replace.
+
+1. **T1:** `approve_invoice` reads `Pdf/42` at v1 (a snapshot), approves the invoice, and commits
+   the mark and the owed replace.
+2. **T2:** an accountant uploads a corrected PDF; `Pdf/42` is now v2.
+3. **T3:** the relay sends the stamped copy naming v1. The store refuses it (`VersionMismatch`).
+4. **T4:** the relay runs `stamp_refused`: the approval is undone, and the corrected PDF stands.
+   Without the condition, T3 would overwrite the correction with a stamped copy of the old one.
+
+**Why a plain read is refused.** With `world.require(Pdf::key(..))` instead of `world.snapshot`,
+the checker refuses the deed (`M0401`, `readNotLocked` at the precondition and at the outbox entry;
+`trim_read` in `crates/mithaq-cli/tests/outside_versioned_step.rs`). A plain read says "this value
+holds until I commit", which nothing in another store can keep. A snapshot says "this value may be
+stale", and the version condition is what makes the stale value harmless.
+
+**The shape must be exact.** Each of these is refused (`outside_versioned_step.rs`):
+
+- the step replaces another key than the one read (`trim_other`);
+- the step copies another value read from the PDF, such as its `size` (`trim_size`);
+- the version sent is not the one read (`trim_blind`);
+- the effect has no rejection ending, or the store does not declare `version_match`.
+
+**Decide here or decide in the store** (recipe 4c):
+
+| | Decide in the database, replace at the version read (this recipe) | Decide in the object store (`retouch`, 4c) |
+|---|---|---|
+| what it writes | database rows and the object | the one object only |
+| a conflict is | the rejection ending, after the commit: between T1 and T4 the invoice reads as approved | an error of the request, at once: nothing lands |
+| a crash after the decision | the relay sends the replace again under the same key | the request fails; the client retries |
+| it runs with | `app.run(..)` and the relay | `mithaq_pg::pg::execute::<retouch>(..)` |
+
+Choose this recipe where the deed also writes the database and an undo by the rejection ending is
+acceptable; decide in the store where the replace is the whole decision.
+
+##### Recipe 6: deleting files when their records go
+
+**Use it when** a file must go once its record is deleted, and nothing here needs to be undone if
+the delete is slow.
+
+Source: `crates/mithaq-cli/tests/effect_forms.rs` (`RemoveFile`, `detach`); asked again on
+Postgres in `crates/mithaq-objects/tests/relay_pg.rs` (`detach`).
+
+```rust
+/// Removes a file once its record is gone: nothing marks it, a sweep ends it within an hour.
+pub struct RemoveFile;
+impl Effect for RemoveFile {
+    type Step = File;
+    type Mark = NoMark;
+    fn plan(e: Unplanned<Self>) -> impl Planned<Self> {
+        e.nothing_to_undo().done_within(Duration::from_secs(3600), sweep_files)
+    }
+}
+```
+
+```rust
+#[deed]
+pub fn detach(world: &World<Records>, req: Detach) -> Result<(), Refuse> {
+    let a = world.require(Attachment::key(req.key), Refuse::NoAttachment)?;
+    world.delete(a);
+    world.send(RemoveFile, File::delete_if_present(req.key), NoMark);
+    Ok(())
+}
+```
+
+- `nothing_to_undo()`: whatever the store answers, nothing here is undone. An undo after it does
+  not compile (`crates/mithaq/tests/ui/effect_undo_after_nothing_to_undo.rs`).
+- `type Mark = NoMark`, sent with `NoMark`: no in-flight record.
+- `done_within(1 h, sweep_files)`: the bounded ending; the effect is over within an hour.
+- A delete is idempotent: an object already gone is `Landed`.
+- Where you want the delete asked again until it lands, use `keep_asking` with a mark, as
+  `relay_pg.rs`'s `RemoveFile` does with `Removal`.
+
+**The failure it survives:**
+
+1. **T1:** `detach` deletes the attachment and commits the owed delete.
+2. **T2:** the relay sends the delete; the object store times out (silence).
+3. **T3:** no record points at the file any more, so the stale object harms no request; the sweep
+   ends the effect at its bound.
+
+Had the deed deleted the object first and then failed to commit, the record would point at a
+missing file. The order (commit, then delete) makes the failure harmless.
+
+##### Recipe 7: webhooks
+
+**Use it when** the provider calls you back when a step settles. The handler is yours; it runs the
+same ending deed as the relay. Pattern and timeline: [ONBOARDING.md §11, "The webhook
+pattern"](ONBOARDING.md#the-webhook-pattern).
+
+```rust,ignore
+// ignore: the HTTP framework and the event's parsing are yours; only the `app.run` line is Mithaq's
+async fn on_payment_settled(event: GatewayEvent) -> Result<(), Error> {
+    let req = ConfirmPayment { payment: PaymentId(event.idempotency_key), at: event.settled_at };
+    app.run(confirm_payment, req).await?; // Ok(Err(Refuse::NotOpen)) when already settled
+    Ok(())
+}
+```
+
+- **The ending deed must refuse once the effect is closed** (`world.ensure(.. settled_at.is_none()
+  ..)` in `confirm_payment`, recipe 1). Webhooks arrive more than once, and the relay may see the
+  same landing.
+- **Answer the provider with success on `NotOpen`:** the event was already applied.
+- **An ending deed whose request has no `FromEnded`** is never run by the relay;
+  `relay.left_to_app()` lists it, and your webhook (or a poll) must run it. Until then the row
+  waits for its next bound.
+
+The failure it survives, with two actors:
+
+1. **T1:** the relay sends the charge; the gateway charges and answers "charged".
+2. **T2:** the relay runs `confirm_payment`: `settled_at` is set.
+3. **T3:** the gateway's webhook for the same charge arrives; the handler runs `confirm_payment`,
+   which is refused `NotOpen`. `settled_at` keeps its T2 value.
+
+##### Recipe 8: sagas of several steps
+
+A **saga** here means a sequence of steps in other stores where a failure of a later step undoes
+the earlier ones (charge the card, then reserve the stock; if the stock fails, refund the card).
+
+**What 0.2 supports:**
+
+- **One step per effect, with its own undo here.** Recipe 1's `cancel_unpaid_booking` is a
+  compensation: it undoes this application's side (the booking) when the gateway declines.
+- **One effect per deed.** A deed sends at most one effect.
+- **Several independent effects from several deeds,** each with its own mark kind and endings.
+
+**What it does not support:**
+
+- **A chain of effects through ending deeds.** An ending deed that sends the next effect (a refund
+  after a failed reservation, a cancel after a silent create) is refused: `M0700`,
+  `Sagas / opensAndEnds` (`void_order` in `tests/features/tests/effect_recipes.rs`).
+- **A compensation that is itself a step in the other store** (a refund sent by the undo).
+
+**What to do now:**
+
+- **Keep the chain in your workflow engine,** and let each Mithaq deed send one effect with its own
+  endings. The engine starts the next deed after the previous effect's ending ran.
+- **Or end with a person:** an ending that cannot be automated flags the record (`stuck_after`,
+  `flag_stuck`) for an operator.
+- Report the case ([the gap report](#the-gap-report)); compensation chains are a known gap.
+
+##### Recipe 9: checks on a kind kept in another store
+
+**Use it when** the original enforces a rule on the record it sends (an amount above zero).
+
+Source: `tests/features/tests/outside_check.rs`.
+
+```rust
+/// The step, with a check its own keeper keeps.
+#[kind(in = Payments, ids = natural)]
+#[check(amount > 0, refuses = Refuse::BadAmount)]
+pub struct Charge {
+    #[key]
+    pub id: PaymentId,
+    pub amount: i64,
+}
+```
+
+- **The keeper of `Payments` keeps it,** not the database. The runtime tests the check on the
+  record about to land, just before it calls the adapter.
+- **Through the relay,** a failed check is the step's `Rejected("BadAmount")`: the gateway is not
+  called, and the effect's rejection ending runs.
+- **For a deed deciding in the gateway itself** (`World<Payments>`, `charge_directly`), the deed
+  is refused with `BadAmount`, and nothing lands.
+
+The timeline, with price 100 and discount 100:
+
+1. **T1:** `book_paid_room` commits the booking, the payment and the owed charge of 0.
+2. **T2:** the relay takes the row and tests `amount > 0`. It fails: the step is
+   `Rejected("BadAmount")`. The gateway is not called.
+3. **T3:** the relay runs `cancel_unpaid_booking`. The booking existed between T1 and T3.
+
+**For a refusal before the commit,** check in the deed too:
+`world.ensure(req.price > req.discount, Refuse::BadAmount)?`. Then the booking is never made.
+
+**Only a check on the record's own fields is kept.** A check that reads other records (another
+kind, a selection) cannot be tested by the keeper when it writes the record: `miq check` leaves
+every deed writing the kind out with `M0010`, "the keeper of `Payments` cannot check
+`charge_paid_for` when the record is written" (`a_check_reading_other_records_is_not_kept`).
+Move that rule into the deed with `world.ensure`.
+
+##### Recipe 10: timeouts and deadlines
+
+Every time bound nests inside the one above it, so that when a bound's ending runs, every send of
+its row has been answered or taken as silence:
+
+| Level | Set by | Default | Rule | Who refuses, and how |
+|---|---|---|---|---|
+| adapter bound | `OutsideStore::answers_within`; for `mithaq-objects`, `Objects::answering_within(d)` | none; 10 s for `mithaq-objects` | shorter than the send timeout | the relay, at start |
+| send timeout | the relay: the hold minus 5 s (`Relay::send_timeout()`) | 25 s | a send not answered by then is silence | the relay cuts every send at it |
+| row hold | `Relay::holding(d)` | 30 s | more than 5 s | the relay, at start |
+| effect bound (`done_within`, `undone_within`, `give_up_after`, `stuck_after`) | the plan | | `>= hold + lease` under `keep_asking(lease)`, else `> hold`; and `> lease` | `miq check` (`M0008`) for `> lease`; the relay, at start, for the rest |
+| undo bound after `give_up_after(d)` | the plan | | `>= d` | `miq check` (`M0008`) |
+
+**Configure them** where you build the adapter and start the relay. From
+`crates/mithaq-objects/tests/adapter.rs` and `tests/features/tests/pay_for_booking_relay.rs`:
+
+```rust
+let o = Objects::<Media>::new(Arc::new(slow)).answering_within(Duration::from_millis(50));
+```
+
+```rust
+let r = relay(&app).holding(Duration::from_secs(6));
+assert_eq!(r.send_timeout(), Duration::from_secs(1));
+```
+
+**What each refusal means:**
+
+| Message (quoted) | Means | Fix |
+|---|---|---|
+| "the relay holds rows for 5s, not more than its 5 s margin: no time is left for a send" | the hold leaves no send timeout | `holding(d)` above 5 s |
+| "the adapter `..` of `Media` may answer after 25s, which is not shorter than the relay's send timeout of 25s" | the adapter may answer after the relay gave up on it | a shorter `answering_within`, or a longer `holding` |
+| "the effect `PayForBooking` bounds stuck_after `flag_stuck` at 86400 s, under the relay's row hold of 86400 s plus its lease of 30 s" | a bound comes before a send and its retry are answered | a longer bound, or a shorter hold |
+| `M0008`: "`.done_within(20s)` is not longer than the lease of `.keep_asking(30s)`" | no retry fits before the bound | a longer bound |
+| `M0008`: "`.undone_within(30s)` is shorter than `.give_up_after(60s)`" | the undo would run while the store may still act | an undo bound at least the deadline |
+| `M0008`: "`.done_within(..)` takes whole seconds (the design stores seconds), not 1.5s" | a bound below a second | whole seconds |
+
+`miq check` reports an `M0008` deed as left out ("no path that commits"); `miq show <deed>` prints
+the message. The relay's messages come from `Relay::check`, which `run`, `spawn` and `step` call
+first: `spawn().join()` returns them as `Err`. Sources: `crates/mithaq-cli/tests/effect_forms.rs`,
+`tests/features/tests/pay_for_booking_relay.rs` (scenario 9),
+`crates/mithaq-runtime/src/outside.rs` (its unit test).
+
+**The failure the nesting prevents:** a bound that races a send.
+
+1. **T1 (55 s):** the relay claims the row until 85 s and sends the step.
+2. **T2 (60 s):** `undone_within(60 s)` comes. Another relay cannot claim the row: its claim runs to
+   85 s.
+3. **T3 (62 s):** the store answers "done"; the relay records it and releases the row.
+4. **T4 (next pass):** the row is landed, so the undo is skipped and the completion runs.
+
+##### Recipe 11: writing an adapter for your own service
+
+An adapter is a type that implements `OutsideStore` for one declared store. Compiled examples:
+`LinkGateway` (`tests/features/tests/effect_recipes.rs`), the fakes of
+`crates/mithaq-runtime/src/fakes.rs`, and `Objects` (`crates/mithaq-objects/src/lib.rs`).
+
+**The trait** (`mithaq_runtime::outside`):
+
+| Item | You write | Default |
+|---|---|---|
+| `type Arena` | the store type declared with `#[store]` | |
+| `fn offer(&self) -> Offer` | the properties the service really has: `mithaq_planner::promised(mithaq::Promises { .. })` | |
+| `async fn land(&self, write: Landing, now: i64) -> Answer` | make one write, map the result | |
+| `async fn records(&self, now: i64) -> Result<Memory, String>` | every record, for a deed's selection over the store; `Err` = no answer | an empty store |
+| `async fn read(&self, kind, key, now) -> Result<Option<Fields>, String>` | one record by key, for a deed's read by key | a search of `records` |
+| `fn answers_within(&self) -> Option<Duration>` | the longest `land` takes, where you bound it | `None`: the relay's send timeout cuts it |
+
+- `records` and `read` return futures that need not be `Send` (a deed's run is not either);
+  `land`'s must be `Send`.
+- A failed listing or read is `Err`: the request fails and may be run again. It is never an empty
+  store.
+
+**`Landing`, the write to make:**
+
+| Variant | Sent for | Fields |
+|---|---|---|
+| `Insert` | `K::insert(..)` | `kind`, `key`, `values`, `deadline` |
+| `Delete` | `K::delete_if_present(k)` | `kind`, `key`, `deadline` |
+| `Replace` | `K::put(..)` sent as a step; a deed deciding in the store that updates what it read | `kind`, `key`, `values`, `version`, `deadline` |
+
+- `write.get("amount")`, `write.key_text()` and `write.deadline()` read it.
+- `version: Some(v)`: replace only while the stored record is at `v`; else whatever is there.
+- `deadline: Some(t)`: only for an effect planned `give_up_after`; see the promise below.
+
+**`Answer`, what you return:**
+
+| Answer | Only when | The relay then |
+|---|---|---|
+| `Landed` | the write is made, now or earlier under the same key | runs the completion |
+| `Rejected(why)` | the service definitely did not act | runs the undo, if the plan has one |
+| `Silence` | anything else: a timeout, a 5xx, an unclassified error | asks again (`keep_asking`) or waits for a bound |
+
+**When unsure, answer `Silence`.** A wrong `Rejected` undoes a booking whose card was charged; a
+wrong `Silence` costs one more send, which `once_per_key` absorbs.
+
+**Each promise, and what it obliges the adapter to do:**
+
+| Promise | The adapter must | Example |
+|---|---|---|
+| `once_per_key` | send the landing's key as the service's idempotency key, and answer `Landed` to a resend of a write already made | a charge keyed by the payment id |
+| `readable` | implement `read` (and `records` if deeds select over the store) | an object store's `HEAD` |
+| `written_once` | answer `Rejected` to an insert over another record at the key | `ObjectExists` |
+| `honours_deadline` | pass `write.deadline()` to the service, which refuses a first commit from it; answer `Rejected("PastDeadline: ..")` then | recipe 2's `LinkGateway` |
+| `cancel_wins` | have the service refuse a create after a cancel by the key | recipe 3 |
+| `version_match` | make a `Replace` with `version: Some(v)` conditional on `v`, and answer `Rejected("VersionMismatch: ..")` on a conflict | `PutMode::Update` in `mithaq-objects` |
+
+**How startup checks it:** `Shop::connect(pool).with(adapter)` refuses to start where a kind's store
+has no adapter, or where the adapter's offer lacks a property the store declares
+(`crates/mithaq-pg/tests/outside_stores.rs`):
+
+```text
+the kind `File` is kept in the outside store `Media`, and no adapter keeps it: start the application `.with(..)` an adapter whose `Arena` is `Media`
+```
+
+Startup cannot check that the service keeps the promises; your tests must. Lose answers and decline
+on purpose, as `pay_for_booking_relay.rs` does by wrapping the gateway fake.
+
+##### Gaps: what does not fit yet
+
+| Gap | Symptom | What to do now |
+|---|---|---|
+| **SQLite has no outbox** | `mithaq-sqlite`'s offer declares no owed work across stores ([its README](../crates/mithaq-sqlite/README.md)), and it has no relay | run an application that sends effects on Postgres (`mithaq-pg`) |
+| **`MemoryApp` and SQLite call no outside adapter** | in-memory unit tests of a deed that sends a step do not reach your adapter | test the deed's decision in memory; test the effect with the relay on Postgres (`pay_for_booking_relay.rs`) |
+| **`PgApp::run` takes only deeds deciding in the app's own store** | `app.run(retouch, ..)` does not compile for a `World<Media>` deed | `mithaq_pg::pg::execute::<retouch>(..)` (`replace_pg.rs`) |
+| **A check reading other records on an outside kind** | `M0010`, the deeds writing the kind left out | check it in the deed with `world.ensure` (recipe 9) |
+| **An undo at a bound alone** | `M0700`, `Sagas / endingKind` at the undo deed | one completion ending both ways, plus `undone_on_rejection_by` (recipe 2) |
+| **The relay sends no cancel for `cancel_first`** | a silent create is never cancelled | recipe 1 or 2 |
+| **Chains of effects** | `M0700`, `Sagas / opensAndEnds` at an ending that sends | one effect per deed; chain them in your workflow (recipe 8) |
+| **`M0700`'s help text names the general fix** | for `endingKind` and `opensAndEnds` it suggests declaring the effect, which is already declared | read the `rule:` line; this table names the fix |
+| **Several records replaced atomically in an object store** | a deed deciding in the store that writes two records is refused | one record per deed; or keep the pair in the database |
+| **S3 is not run against a real server in the test suite** | the `s3` test is gated on environment variables | run it yourself ([TESTING.md](TESTING.md#effects-in-another-store-family-06)) before relying on S3 |
+| **The public `mithaq-check` release predates `ifVersion`** | the `0.2.0-alpha.2` binary that `scripts/get-mithaq-check.sh` fetches was built before recipe 5's form (`ifVersion`, `keptAtLanding`) existed | use recipe 4c, or keep recipe 5's deed out of the checked catalog, until the next checker release |
+| **Bounds are whole seconds** | `M0008` | whole seconds |
+| **The outbox keeps keys as JSON text** | `mark_key` holds `[["id",{"Text":"…"}]]` | fine for the relay; query it as text |
 
 #### Three ways to cap uses
 
@@ -1157,7 +1894,7 @@ refusal's place (`-->`). Try, in order:
 | `WellFormedness / unguardedRead` (`M0101`) | a nullable field, or the `min`/`max` of a possibly empty selection, is used without a guard | **nullable:** `if let Some(id) = booking.coupon_id { .. }`, and read or lock the target inside. **`min`/`max`:** check `if !sel.is_empty()` first, or use `sel.first(K::f)` / `sel.last(K::f)`, which return `Option` |
 | `WellFormedness / idsUndeclared`, `counterNotKept` | an inserted kind lacks `ids = ..`, or a `counter(K::f)` isn't raised | add `ids = fresh \| natural \| store \| counter(K::f)` on `#[kind]`; for `counter(K::f)`, raise `K::f` in the same deed as the insert |
 | `InvariantPreservation / …` (`M0200`) | a write can break a declared bound | guard with `world.ensure(wallet.balance >= amount, Refuse::Insufficient)?`, declare `#[check(expr, refuses = E::V)]`, or use `hooks::Pool` for a hot capped counter |
-| `Sagas / …` (`M0700`) | an effect in another store has no mark, ending or undo | declare it with `impl Effect` and send it with `world.send` ([ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store)) |
+| `Sagas / …` (`M0700`) | an effect in another store has no mark, ending or undo | declare it with `impl Effect` and send it with `world.send` ([ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store)). Two lacks need another fix: `endingKind` at an undo planned `undone_within` alone (add `undone_on_rejection_by`, [recipe 2](#recipe-2-a-payment-that-must-not-land-after-a-deadline)), and `opensAndEnds` at an ending deed that sends another effect ([recipe 8](#recipe-8-sagas-of-several-steps)) |
 | `Idempotence / …` | a retried call could decide differently | key the deed by a request id, and don't read fields excluded from the idempotence comparison |
 
 #### Last resorts (record the reason in your attempt log)
@@ -1366,6 +2103,9 @@ let out: Result<Enrolled, Refuse> = app
 
 #### Your own adapter
 
+This is a keeper: a store deeds commit in. For a store an effect writes to (a payment gateway, an
+object store), see [recipe 11](#recipe-11-writing-an-adapter-for-your-own-service).
+
 Any store with transactions can be a keeper: another database, a key-value store, object storage
 with conditional writes. The planner, the exporter and the checker know no store's name. All they
 know of a store is what its keeper declares. An adapter is done when it:
@@ -1413,7 +2153,7 @@ refusal as the original, and the original's invariants hold after a concurrent r
 | delete listed records only where a field still matches | "a read and an `if` per item" | `for line in req.lines { world.delete(Notice::filter(\|n\| n.id == line.notice && n.mark == line.mark)); }` |
 | copy a value as read, accepting later edits to its source | "the read must be locked" | `world.snapshot(Plan::key(req.plan), "reason")` |
 | timestamps | "must store a raw `i64`" | `mithaq::Instant` (`Stored`, `Ordered`, `Request`, `Answer`) |
-| call a payment provider or object store | "can't be transactional" | `impl Effect` + `world.send` (a mark, its endings, an undo), delivered by the relay ([below](#a-payment-gateway-or-an-object-store)) |
+| call a payment provider or object store | "can't be transactional" | `impl Effect` + `world.send` (a mark, its endings, an undo), delivered by the relay ([recipes](#effects-in-another-store-recipes)) |
 | a consistent read-only report | "needs `SERIALIZABLE`" | a deed that writes nothing reads one snapshot |
 | arbitrary pure logic (hashing, dates, text) | "the tracer can't follow it" | `#[opaque]` functions |
 | typed state transitions | "re-checked in every command" | `hooks::state_machine` on the kind |
@@ -1443,6 +2183,7 @@ These shapes have no construct today. Meeting one is a finding, not a failure of
 | the fresh-id credit for `insert_or_skip` or `insert_or_same` | the credit that skips another deed's key lock applies only to a plain `world.insert`; the conditional forms take the key lock | accept the key lock | `checker` |
 | a **running total stored after a loop** (`acc += line.size`, then `.total(acc)` or `.set(acc)`) | the total isn't exported as a fold: the design holds one write per item, so the verdict is about a different write | insert zero and add the total as a delta (`r.total += acc`), or fold a selection (`sel.sum(K::f)`) | `exporter` |
 | a **total of stored values read per item**, added as a delta (`acc += sv.target`, then `s.total += acc`) | the lookup is nested in a write, once per record written: `M0404` | the ladder | `checker` |
+| a **chain of effects**: an ending deed that sends the next effect (a refund after a failed reservation) | a deed either opens one effect or ends one, never both: `M0700`, `Sagas / opensAndEnds`; the other effect gaps are [listed with the recipes](#gaps-what-does-not-fit-yet) | one effect per deed, chained by your workflow ([recipe 8](#recipe-8-sagas-of-several-steps)) | `checker` |
 | the **key of a record read by that key, copied into a write** (`.coupon_id(Some(coupon.id))`) beside a deed that writes the kind | the planner holds nothing for a key that can't change, and the checker has no rule for a write using a value of an unheld record: `M0402` | copy the request's value: `Some(req.coupon)` | `checker` |
 | a **shared whole-kind lock that stays shared beside writers** (`world.lock_shared(K::all())`) | where the catalog has a writer of `K`, the design claims the whole kind exclusively, for the holder and for each writer | accept the exclusive claim | `checker` |
 
@@ -1474,6 +2215,12 @@ product's invariants honest, and mark the code `// TODO(gap-<slug>): …`.
 ---
 
 ## The gap report
+
+**A gap is not a soundness issue.** A safe deed Mithaq refuses is a gap: report it here. An unsafe
+deed Mithaq passes (two requests that together break what each deed checks, on a design `miq check`
+passed) is a soundness issue: report it at once, before any feature request.
+[ROADMAP-0.3.md, Pillar 6](ROADMAP-0.3.md#pillar-6-the-running-system-matches-the-proof-the-history-harness)
+describes the harness that will find and classify those.
 
 **File one only when all of these hold:**
 - every applicable fix of step 5 was tried and logged;

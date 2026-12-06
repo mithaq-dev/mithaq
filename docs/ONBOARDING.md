@@ -1258,6 +1258,10 @@ together with the database.
 Mithaq records such a write with the decision, in the same commit, and a **relay** sends it
 afterwards. A command that rolls back leaves nothing to send.
 
+This section explains the model. The how-to, one recipe per case (a charge, a deadline, an avatar,
+an approval with its stamped PDF, webhooks, timeouts, an adapter of your own), is in
+[the porting guide](PORTING-AND-GAP-REPORT.md#effects-in-another-store-recipes).
+
 ### The idea, in one timeline
 
 `book_paid_room` books a room and owes a charge at the gateway:
@@ -1355,7 +1359,7 @@ runs on Postgres with the relay (`tests/features/tests/pay_for_booking_relay.rs`
    | `.done_by(confirm_payment)` | the deed that completes it once the store said yes |
    | `.undone_on_rejection_by(cancel_unpaid_booking)` | the deed that undoes this side when the store definitely said no |
    | `.stuck_after(1 day, flag_stuck)` | the deed that flags it for a person if it is still open after a day |
-   | `.done_within(d, deed)`, `.undone_within(d, deed)` | an ending that runs at a bound instead of on an answer |
+   | `.done_within(d, deed)`, `.undone_within(d, deed)` | an ending that runs at a bound instead of on an answer (an undo named by `undone_within` is refused by the checker today; see Limits) |
 
 3. **Send it from a deed** with `world.send(effect, step, mark)`. The step and the mark commit with
    the booking, or not at all.
@@ -1781,6 +1785,8 @@ That is the safe side: the step is sent again, and the conditional create lands 
 | **Bounds are whole seconds** | `.done_within(Duration::from_millis(1500), ..)` | `miq check` leaves the deed out as `M0008` ("no path that commits"); only `miq show <deed>` prints why: "`.done_within(..)` takes whole seconds (the design stores seconds), not 1.5s" |
 | **`version_match` protects two shapes** | a deed deciding in the database that reads a `File` with a plain `world.require` and sends a replace naming its version: refused (`readNotLocked`) | decide in the object store and replace the one record read (`retouch`); or read it with `world.snapshot` and send the replace at the version read (form 3, `trim`) |
 | **A selection lists the whole store** | `world.get(File::filter(..))` over an object store | read by key |
+| **An undo runs only on a rejection** | `.give_up_after(60 s).done_within(3600 s, ..).undone_within(60 s, release_seat)`: `release_seat` refused (`M0700`, `Sagas / endingKind`) | one completion that tells the outcomes apart, plus `undone_on_rejection_by` ([recipe 2](PORTING-AND-GAP-REPORT.md#recipe-2-a-payment-that-must-not-land-after-a-deadline)) |
+| **One effect per deed, no chains** | an ending deed that sends a refund: `M0700`, `Sagas / opensAndEnds` | chain the effects in your workflow ([recipe 8](PORTING-AND-GAP-REPORT.md#recipe-8-sagas-of-several-steps)); the other gaps are [listed there](PORTING-AND-GAP-REPORT.md#gaps-what-does-not-fit-yet) |
 
 ---
 

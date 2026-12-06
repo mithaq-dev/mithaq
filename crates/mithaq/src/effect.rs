@@ -400,6 +400,12 @@ impl<E: Effect, S, N> Plan<E, S, N> {
     /// Undone by `deed` within `bound`, also where the store gave no answer. Not after
     /// `.keep_asking(..)`: there the store may still act.
     ///
+    /// The checker accepts an undo only for an effect undone on a rejection, and a plan holds one
+    /// undo: an undo named here is refused today (`Sagas / endingKind`, `M0700`). Where an effect
+    /// must end at a bound without an answer, name one completion, `.done_within(bound, deed)`,
+    /// whose request tells the outcomes apart (the `outcome` of `Ended`), and undo on a rejection
+    /// (`tests/features/tests/effect_recipes.rs`).
+    ///
     /// ```rust,ignore
     /// e.give_up_after(Duration::from_secs(900))
     ///     .done_within(Duration::from_secs(3600), link_paid)

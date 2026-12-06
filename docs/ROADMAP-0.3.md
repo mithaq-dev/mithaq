@@ -7,7 +7,7 @@ This document:
 
 - says exactly why that happens;
 - lists every such limit with a reproduction;
-- describes the five changes that make up 0.3.
+- describes the six changes that make up 0.3.
 
 The aim of 0.3 in one sentence: **a correct deed passes on the first try, in whatever reasonable
 spelling it was written, at the narrowest lock that is proved and never a narrower one; and
@@ -157,8 +157,9 @@ Pillar 1 makes them pass at a coarser lock where one exists; it does not make th
 
 ## 3. The 0.3 plan
 
-Five pillars. The first two remove the refine-and-retry cycle; the third removes the path
-explosion; the fourth keeps the cycle from returning; the fifth widens the store side.
+Six pillars. The first two remove the refine-and-retry cycle; the third removes the path
+explosion; the fourth keeps the cycle from returning; the fifth widens the store side; the sixth
+checks that the running system does what the proof assumes.
 
 ### Pillar 1: the planner coarsens soundly, by itself
 
@@ -346,10 +347,115 @@ What remains for 0.3 is what makes the next keeper cheap to write and safe to tr
     | the conformance kit for keepers (the first bullet) also covers outside adapters | a new gateway adapter runs one suite: a resend after silence acts once, a timeout is `Silence`, never `Rejected` |
     | an outbox on SQLite | an application on `mithaq-sqlite` can send a charge; today only `mithaq-pg` has the outbox and the relay |
     | a native outbox key layout | `mithaq_outbox.key` and `mark_key` hold JSON text such as `[["id",{"Text":"…"}]]`; typed columns would let an operator query them directly |
-    | an async `OutsideStore::records` | a selection over an object store lists it on a thread of its own and blocks its caller until done |
+    | an async `OutsideStore::records` (**done**, unreleased) | a selection over an object store no longer lists it on a thread of its own, blocking its caller; the listing is async like `land` and `read`, and a failed listing is an error |
 
 [The onboarding guide](ONBOARDING.md#proposing-a-new-adapter) has the steps for proposing a keeper
 today.
+
+### Pillar 6: the running system matches the proof (the history harness)
+
+**The gap it closes.** A pass rests on three links, and only one of them is proved:
+
+| Link | What it does | Status |
+|---|---|---|
+| 1. code → design | the tracer runs each deed with a recording `World`; the exporter writes the design | tested |
+| 2. design → verdict | `mithaq-check` judges the design | proved in Lean |
+| 3. design → what runs | the runtime, the relay and each adapter carry the design out | tested |
+
+Every soundness hole found while building effects in another store was in link 1 or 3, never
+in the checker. Each made a design pass on a protection that did not exist:
+
+- `version_match` was credited as a re-check at commit that no runtime path made;
+- `give_up_after` never sent its deadline, so no store could honour it;
+- an undo could run before that deadline, while the store could still make the step;
+- equal timeouts let a second relay take a row whose send was still in flight;
+- a replace of a record read without a version could land blind.
+
+Proving links 1 and 3 would need a formal model of the deed subset, the `World` API, Postgres and
+every outside service. Pillar 6 checks them instead, the way Amazon keeps Cedar's production Rust
+faithful to its Lean model: by testing the real system against what the proof promises,
+continuously. No formal model of Rust is needed, because the tracer does not analyse Rust: it
+runs it.
+
+**What it is.** A harness that runs an application's real deeds on the real runtime against real
+Postgres, under many concurrent orderings and injected faults, records what happened, and checks
+it against what `mithaq-check` promised.
+
+1. **Generate.** From the catalog (deeds, request types, kinds), a small starting state with few
+   keys (so requests collide) and a batch of requests. Everything comes from a seed, so any run
+   replays exactly.
+2. **Schedule.** The batch runs concurrently on `PgApp`. The interleaving is chosen through the
+   pause points the runtime already has (`mithaq_runtime::fast::pause_before_landing`, and a landing held
+   after one of its statements, `mithaq_pg::conn::paused`), never by
+   `sleep`: every ordering of colliding pairs, then random larger schedules.
+3. **Inject faults (effects).** Fake services answer with silence, slowness, duplicates or a crash;
+   two relays run at once and one is killed mid-send; the clock jumps past deadlines.
+4. **Record.** Per request: its answer and its commit position. Per effect: every send, adapter
+   call and ending.
+5. **Check.** The committed requests replayed one at a time in commit order on a fresh store must
+   give the same answers and final state, within the tolerances the design declares
+   (`world.snapshot`, accepted gaps, marks). Effects must keep: at most one charge per key; one
+   ending per effect; no ending while a send is in flight; no send from its deadline on; no
+   version-conditioned step landing on a changed record.
+6. **Shrink and keep.** A failure is reduced to the fewest requests and steps, printed as a
+   timeline, and saved as a regression test.
+
+What a failure looks like (the `version_match` hole above, had it been run):
+
+```
+miq stress media-desk: FAILED after 312 schedules (seed 0x5eed42)
+smallest failing run, 2 requests:
+  1. A: retouch(k1) reads File k1 at version v1
+  2. B: retouch(k1) reads File k1 at version v1
+  3. A commits: replace k1 (sent with no version)
+  4. B commits: replace k1 (sent with no version), overwriting A
+serial replay: B is refused (VersionMismatch); concurrent run: both answered Ok
+whose bug: the runtime (a protection the design claims was not performed)
+saved: tests/stress/regressions/retouch_0x5eed42.rs
+```
+
+**Whose bug it is.** The harness records each link apart, so it names where a failure comes from:
+
+| What it sees | Whose bug | Where it goes |
+|---|---|---|
+| the deed did what its design did not say | Mithaq (tracer or exporter) | a soundness issue on the Mithaq repository |
+| a protection the design claims was not performed | Mithaq (runtime) | a soundness issue |
+| a shipped adapter broke its promise | Mithaq (adapter) | a soundness issue |
+| the application's own adapter broke a promise it declared | the application | the report names the promise and its row in [ASSUMPTIONS.md](ASSUMPTIONS.md) |
+| something outside Mithaq wrote the same tables | the deployment | the report names the assumption broken |
+| a difference inside a declared tolerance | nobody | not reported |
+
+A soundness issue is not a gap. A gap is a safe deed Mithaq refuses (it costs expressiveness and
+goes in the [gap report](PORTING-AND-GAP-REPORT.md)); a soundness issue is an unsafe one it
+passed (it costs correctness and comes before any feature). `miq report` bundles the reproducer
+(the exported design, the seed and schedule, the timeline, the kit and checker versions) and
+leaves the application's source out, as gap reports already do (`miq scrub`). Neither
+`miq stress` nor `miq report` exists yet: step 5 below builds them.
+
+**The harness must be able to fail.** It counts as evidence only if it fails on the `Unprotected`
+strategy and on each of the five holes above re-introduced, and passes the code as it is.
+
+**Steps.**
+
+| Step | What | Done when |
+|---|---|---|
+| 1 | Define the check: refused requests, declared tolerances, marks and in-flight effects, the effect rules; a design note, then a prototype on one design | it fails on `Unprotected` and on each re-introduced hole, and passes clean code |
+| 2 | Generator, scheduler (pause points), recorder, seeds | a run of the classics corpus replays exactly from its seed |
+| 3 | Serial-replay check, shrinking, regression files | classics, venue-desk and features run clean under a fixed budget per design |
+| 4 | Effects: fault-injecting fakes, several relays, clock control, the effect rules | every effect test design runs clean; each re-introduced effect hole fails |
+| 5 | `miq stress` and `miq report` for applications; the "whose bug" classification; "Reporting a soundness bug" in the porting guide | an application outside this repository runs it on its own deeds and adapters |
+
+Step 1 comes first: everything depends on what counts as a failure, and a mistake there makes the
+harness either blind or noisy. Steps 2 and 4 can then run in parallel. Step 5 also serves as the
+conformance kit of Pillar 5 for outside adapters: a payment-gateway adapter that declares
+`once_per_key` is run against it.
+
+**Runs.** A short budget on every push; long runs nightly. Each failure found becomes a
+permanent regression test.
+
+**What it does not do.** It does not prove links 1 and 3; it finds where they break, with a
+reproducer. It does not test the checker (link 2 is proved). It does not replace an
+application's business tests: a deed that charges the wrong amount, serially, is not a race.
 
 ### Order of work, and what "done" means
 
@@ -360,6 +466,7 @@ today.
 | 3 | Pillar 3, paths | N sequential upserts trace one path; no suite deed exceeds the path warning |
 | 4 | Pillar 4, the rule | it is the review checklist for every change to the proof library |
 | 5 | Pillar 5, keepers | both shipped keepers pass one conformance kit written against no store (open); a deployment of two arenas is declared without stand-ins (**done**: `crates/mithaq-pg/tests/outside_stores.rs`) |
+| 6 | Pillar 6, the history harness | the five holes, re-introduced one at a time, each fail; the classics, venue-desk and features corpora and the effect designs run clean under the fixed budget per design |
 
 L2 comes first because it is the one limit that touches trust in a verdict.
 

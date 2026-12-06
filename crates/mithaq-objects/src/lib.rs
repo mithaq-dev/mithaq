@@ -128,13 +128,18 @@
 //!
 //! # What `version_match` buys a design
 //!
-//! A deed deciding in the object store itself (`World<Media>`) that reads one record by key and,
-//! on every path that writes, only replaces that record: the runtime sends the version it read
-//! with the replace, so the replace lands only where the record still stands as read. The
-//! planner credits that as the deed's read-set validation, and nothing wider: a deed deciding
-//! elsewhere (in the database) gets no protection of its reads of the object store from it, and
-//! a step it sends naming a version is checked only when the relay sends it, after the deed
-//! committed (a conflict there is answered by the effect's endings, never by refusing the deed).
+//! Two shapes, and nothing wider:
+//!
+//! - A deed deciding in the object store itself (`World<Media>`) that reads one record by key and,
+//!   on every path that writes, only replaces that record: the runtime sends the version it read
+//!   with the replace, so the replace lands only where the record still stands as read. The
+//!   planner credits that as the deed's read-set validation.
+//! - A deed deciding elsewhere (in the database) that reads a record with `world.snapshot` and
+//!   sends a step replacing it at the version read (`File::put(..version(f.version))`), under an
+//!   effect with a rejection ending: the step lands only at that version, and the checker keeps
+//!   the version where it lands (`keptAtLanding`). A conflict is answered by the rejection ending
+//!   after the deed committed, never by refusing the deed. Any other read of the object store
+//!   from such a deed gets no protection from `version_match`.
 
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};

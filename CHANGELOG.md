@@ -38,14 +38,14 @@ during the alpha, so those paths are not in the public repository.
     failure is the step's `Rejected(<code>)` and the effect's rejection ending runs; for a deed
     deciding in the outside store, the deed is refused with the code. It is never tested in the
     deciding database's commit. A check that reads other records than the one written is not kept:
-    `miq check` leaves the deeds writing the kind out with `M0010`. (Before, such a check was a
-    compile error.) `tests/features/tests/outside_check.rs`.
-  - **`mithaq-objects` takes a write as silence after 10 s** (was 30 s, the relay's claim), so
-    an answer never arrives after another relay has taken the row.
+    `miq check` leaves the deeds writing the kind out with `M0010`.
+    `tests/features/tests/outside_check.rs`.
   - **Timeouts and deadlines nest, and the relay enforces it.** It cuts every send at its send
-    timeout (`Relay::send_timeout`: the hold minus 5 s) as silence, and starts a send only while
-    its pass's claim leaves the adapter's own bound (`OutsideStore::answers_within`, new; given by
-    `mithaq-objects`). `Relay::check` (run by `run` and `step`) refuses to start where an adapter
+    timeout (`Relay::send_timeout`: the hold minus 5 s, 25 s by default) as silence, and starts a
+    send only while its pass's claim leaves the adapter's own bound (`OutsideStore::answers_within`,
+    new). `mithaq-objects` declares its bound, `Objects::answering_within` (10 s by default), and
+    takes a write it bounds as silence, so an answer never arrives after another relay has taken the
+    row. `Relay::check` (run by `run` and `step`) refuses to start where an adapter
     declares a bound not under the send timeout, where the hold is 5 s or less, or where an effect's
     bound leaves no room for the hold (`B >= hold + lease` under `keep_asking`, else `B > hold`).
     A plan whose bound is not longer than its `keep_asking` lease is refused while tracing.
@@ -73,15 +73,18 @@ during the alpha, so those paths are not in the public repository.
     (`OutsideStore::read`); only a selection lists the store.
   - **The exporter** sends a step to another store as a message to that store, and refuses a saga
     it can't attach.
-- **`version_match` grants no protection.** It made an outside store's arena run and offer
-  `readValidation`, a re-check at commit that no runtime path performs on an outside store. No
-  verdict depended on it (the checker refused every probed read of the store either way), but the
-  design said something false. It now adds only its `VersionMismatch` clause, for the adapter's own
-  use; `crates/mithaq-cli/tests/outside_version_match.rs` exports a design with and without it and
-  finds the same text. (Superseded below: it now protects one shape, which the runtime performs.)
+  - **`mithaq_pg::engine::RUNTIME_TABLES` no longer creates `mithaq_removals`,** a table no code
+    read or wrote; an existing one can be dropped.
+  - **The porting guide teaches effects by recipe** (`docs/PORTING-AND-GAP-REPORT.md`, "Effects in
+    another store: recipes"): eleven cases, each with its compiled source, and the gaps. The
+    recipes no other test held are compiled and checked in `tests/features/tests/effect_recipes.rs`.
 
-- **Replacing a record in an outside store.** `mithaq_runtime::outside::Landing::Replace { kind,
-  key, values, version }` joins `Insert` and `Delete`; `mithaq-objects` lands it with
+- **Replacing a record in an outside store, and what `version_match` protects.** Before, a
+  `version_match` store's arena ran and offered `readValidation`, a re-check at commit that no
+  runtime path performed on an outside store (no verdict depended on it). Now it protects exactly
+  the two shapes below, each of which the runtime performs.
+  `mithaq_runtime::outside::Landing::Replace { kind, key, values, version, deadline }` joins
+  `Insert` and `Delete`; `mithaq-objects` lands it with
   `PutMode::Overwrite`, or `PutMode::Update` at the version named, a conflict (or the object gone)
   `Rejected("VersionMismatch: ..")`. The fakes replace too.
   - **Blind replace:** `world.send(SetAvatar, File::put(..), mark)` (`StepWrite` for the

@@ -160,7 +160,9 @@ note where `initdb` is not on `PATH`; the checker ones where `mithaq-check` is n
 | `tests/features/tests/pay_for_booking_relay.rs` | the relay on Postgres with the gateway fake: the happy path, a decline, silence three times then landed (4 sends, 1 charge), a relay that dies mid-send, two relays over 40 rows (40 charges), a charge stuck for a day, no send for a request that rolled back, the relay on its own thread |
 | `crates/mithaq-runtime/src/relay.rs` (unit tests) | the relay's decisions per answer and plan, with no store |
 | `crates/mithaq-pg/tests/outside_stores.rs` | both outside stores declared without stand-ins; startup refuses a store with no adapter and an adapter short of a property; a deed reads an outside record by key, never a listing; the design passes the checker |
-| `crates/mithaq-cli/tests/effect_forms.rs` | an effect with no mark exports; a sub-second bound leaves the deed out |
+| `crates/mithaq-cli/tests/effect_forms.rs` | an effect with no mark exports; a sub-second bound, a bound not longer than the `keep_asking` lease, and an undo before the `give_up_after` deadline each leave the deed out (`M0008`) with the plan's message |
+| `tests/features/tests/outside_check.rs` | a `#[check]` on a kind of an outside store: through the relay on Postgres, a failing check is the step's rejection (the gateway not called) and the rejection ending runs; a deed deciding in the store is refused with the code; a check reading other records leaves its writers out (`M0010`) |
+| `tests/features/tests/effect_recipes.rs` | the porting guide's recipes no other test holds: a payment link `give_up_after(60 s)` and its adapter passing the deadline, a `cancel_first` order, an approval replacing its PDF at the version read (`keptAtLanding`), all passing; an undo at a bound alone (`Sagas / endingKind`) and an ending that sends the next effect (`Sagas / opensAndEnds`) refused |
 | `crates/mithaq-cli/tests/outside_version_match.rs` | `version_match` credits one shape: with it, the checker passes `shrink` (deciding in the object store, replacing the record it read) and still refuses `confirm`, `trim`, `drop_big`; without it, all four are refused |
 | `crates/mithaq-cli/tests/outside_versioned_step.rs` | a replace step carrying the version of a snapshot read, sent by a deed deciding in the database under `ifVersion`, passes (`keptAtLanding`); a plain read, another key, a copied size, a version not read, no rejection ending, no version clause are each refused (`readNotLocked` at the outbox) |
 | `crates/mithaq-objects/tests/versioned_step_pg.rs` | that step on Postgres and `InMemory`: it lands once and `swapped` runs; raced by another writer, the store refuses it (`VersionMismatch`) and `swap_refused` runs |
@@ -172,7 +174,7 @@ note where `initdb` is not on `PATH`; the checker ones where `mithaq-check` is n
 **Run them:**
 
 ```sh
-cargo test -p mithaq-features --test pay_for_booking --test pay_for_booking_relay
+cargo test -p mithaq-features --test pay_for_booking --test pay_for_booking_relay --test outside_check --test effect_recipes
 cargo test -p mithaq-objects
 cargo test -p mithaq-pg --test outside_stores
 cargo test -p mithaq-cli --test effect_forms --test outside_version_match --test outside_versioned_step

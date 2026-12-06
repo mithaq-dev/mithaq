@@ -189,12 +189,17 @@ impl Deployment {
 /// | `cancel_wins` | clause `Cancelled` (a cancel by the key refuses a later create) |
 /// | `version_match` | clause `VersionMismatch`; it realizes no need (no conditional landing) |
 ///
-/// `version_match` is credited in one shape only ([`export::outside_versions`]): a deed deciding
-/// in the store that reads one record by key and replaces that record, which the runtime sends
-/// at the version it read (`mithaq_runtime::cx::land_fake`). The arena then runs and offers
-/// `readValidation` and `readSetValidation`, and every other deed deciding there is exported
-/// without its `readSetValidation`. A step sent from a deed deciding elsewhere is checked only
-/// when the relay sends it, after that deed's commit: no protection of the deed's reads.
+/// `version_match` is credited in two shapes only ([`export::outside_versions`]):
+///
+/// - a deed deciding in the store that reads one record by key and replaces that record, which
+///   the runtime sends at the version it read (`mithaq_runtime::cx::land_fake`). The arena then
+///   runs and offers `readValidation` and `readSetValidation`, and every other deed deciding there
+///   is exported without its `readSetValidation`;
+/// - a step sent from a deed deciding elsewhere that replaces a record the deed read as a
+///   snapshot, at the version read, under an effect compensated on rejection: the step is
+///   conditioned on that version (`ifVersion`), and the checker keeps the version where the step
+///   lands (`keptAtLanding`). Any other step is checked only when the relay sends it, after the
+///   deed's commit: no protection of the deed's reads.
 pub fn promised(p: mithaq::Promises) -> Offer {
     let clause = |test: &str, code: &str| Clause { test: test.into(), after: false, defers: false, code: code.into() };
     let mut o = Offer {
