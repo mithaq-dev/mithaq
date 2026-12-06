@@ -22,7 +22,7 @@ use mithaq::inspect::Value;
 use mithaq::hooks::EndedAs;
 pub use mithaq_planner::export::sagas::SagaDecl;
 
-use crate::outside::Answer;
+use crate::outside::{Answer, Landing};
 
 /// What the relay keeps between its send timeout and its row hold (`Relay::holding`): the send
 /// timeout is the hold minus this. It covers what a send's answer still needs before the row is
@@ -153,8 +153,15 @@ fn ending(plan: &SagaDecl, completion: bool) -> Option<String> {
     plan.endings.iter().find(|e| e.completion == completion).map(|e| e.deed.clone())
 }
 
-/// What a claimed row's relay does at `now`: a due bound; else send a row still owed; else run the
-/// ending its state calls for (a completion once landed, a compensation once refused, with the
+/// The instant from which the store makes no first commit of the row's step (µs): `opened_at + d`
+/// for an effect planned `give_up_after(d)`, else none.
+pub fn deadline(plan: &SagaDecl, row: &Row) -> Option<i64> {
+    plan.deadline_us.map(|d| row.opened_at + d)
+}
+
+/// What a claimed row's relay does at `now`: a due bound; else send a row still owed, unless its
+/// deadline came (it is left silent, to the endings' bounds: the store would refuse it); else run
+/// the ending its state calls for (a completion once landed, a compensation once refused, with the
 /// reason recorded in `why`); else wait for the next bound.
 pub fn act(plan: &SagaDecl, row: &Row, why: &str, now: i64) -> Act {
     if let Some((d, o)) = due(plan, row, now) {
@@ -162,11 +169,34 @@ pub fn act(plan: &SagaDecl, row: &Row, why: &str, now: i64) -> Act {
     }
     let wait = |s: State| Act::Wait(s, next_bound(plan, row.opened_at, s, now));
     match row.state {
+        State::Owed if deadline(plan, row).is_some_and(|d| now >= d) => wait(State::Silent),
         State::Owed => Act::Send,
         State::Landed => ending(plan, true).map_or(wait(State::Landed), |d| Act::End(d, EndedAs::Landed)),
         State::Rejected => ending(plan, false).map_or(wait(State::Rejected), |d| Act::End(d, EndedAs::Rejected(why.to_string()))),
         s => wait(s),
     }
+}
+
+/// The row's step as its store's [`Landing`]: its own `op` of its `kind` at its `key`, naming the
+/// plan's deadline ([`deadline`]). A replace (`set`, `upsert`) names a version only where the
+/// step's field `version` holds one. `Err`: an op no outside store makes.
+pub fn landing(plan: &SagaDecl, row: &Row) -> Result<Landing, String> {
+    let (kind, key, deadline) = (row.kind.clone(), row.key.clone(), deadline(plan, row));
+    Ok(match row.op.as_str() {
+        "insert" | "insert_or_nothing" | "insert_or_same" => Landing::Insert { kind, key, values: row.fields.clone(), deadline },
+        "delete" | "delete_if_present" => Landing::Delete { kind, key, deadline },
+        // a replace (`File::put(..)`, `File::at(k).set(..)`): whatever is there, or only at the
+        // version the step names in its field `version`
+        "set" | "upsert" => {
+            let version = row.fields.iter().find(|(f, _)| f == "version").and_then(|(_, v)| match v {
+                Value::Text(t) => Some(t.clone()),
+                _ => None,
+            });
+            let values = row.key.iter().chain(&row.fields).cloned().collect();
+            Landing::Replace { kind, key, values, version, deadline }
+        }
+        op => return Err(format!("a step `{op}` of `{}` is no landing an outside store makes", row.kind)),
+    })
 }
 
 /// The state a row is in after the other store's `answer` at `now`, and when it is looked at again
@@ -268,5 +298,82 @@ mod tests {
         assert_eq!(due(&p, &row(State::Landed), 1_010), None);
         // no completion: the instance ends as the step lands
         assert_eq!(after(&p, &row(State::Owed), &Answer::Landed, 1_000, 5), (State::Ended, None));
+    }
+
+    #[mithaq::store(keeper = gateway, once_per_key, readable, honours_deadline)]
+    pub struct Payments;
+
+    const SEC: i64 = 1_000_000;
+
+    /// A charge `give_up_after(60 s)`, undone by `release_booking` within `undo` seconds.
+    fn give_up(undo: i64) -> SagaDecl {
+        let endings = vec![Ending { completion: false, deed: "release_booking".into(), within_us: undo * SEC, observed: false }];
+        SagaDecl { forward: false, lease_us: None, deadline_us: Some(60 * SEC), undetermined: None, endings, ..pay_for_booking() }
+    }
+
+    fn charge(opened_at: i64) -> Row {
+        Row { op: "insert".into(), key: vec![("payment".into(), Value::Text("p1".into()))], fields: vec![("amount".into(), Value::Int(80))], opened_at, ..row(State::Owed) }
+    }
+
+    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(f)
+    }
+
+    /// The decision commits at 0 s, owing a charge `give_up_after(60 s)`; the relay sends it at
+    /// 55 s, the gateway receives it and the answer is lost; at 60 s the ending releases the
+    /// booking; at 61 s the gateway would commit the charge, but the request named its deadline:
+    /// it refuses. Charged 0 times.
+    #[test]
+    fn a_charge_after_its_deadline_is_never_made() {
+        use crate::fakes::{Fake, Gateway, GatewayFaults};
+        use crate::outside::OutsideStore;
+        let faults = GatewayFaults { lose_response: 0.0, dup_callback: 0.0, late_callback: 0.0, pending: 0.0, decline: 0.0, lose_refund_response: 0.0 };
+        let gw: Fake<Payments, Gateway> = Fake::new(Gateway::new(7, faults));
+        gw.store.lock().unwrap().hold_us = Some(6 * SEC);
+        let (plan, mut r) = (give_up(60), charge(0));
+        // 55 s: sent, naming its deadline; silence, and the gateway holds the request
+        assert_eq!(act(&plan, &r, "", 55 * SEC), Act::Send);
+        let l = landing(&plan, &r).unwrap();
+        assert_eq!(l.deadline(), Some(60 * SEC));
+        assert_eq!(block_on(gw.land(l, 55 * SEC)), Answer::Silence);
+        assert_eq!(gw.store.lock().unwrap().held.len(), 1);
+        let (s, next) = after(&plan, &r, &Answer::Silence, 55 * SEC, 5);
+        assert_eq!((s, next), (State::Silent, Some(60 * SEC)));
+        r.state = s;
+        // 60 s: the deadline: the ending releases the booking
+        assert_eq!(act(&plan, &r, "", 60 * SEC), Act::End("release_booking".into(), EndedAs::AtBound));
+        // 61 s: the gateway refuses to commit it
+        let mut g = gw.store.lock().unwrap();
+        g.ripen(61 * SEC);
+        assert_eq!((g.n.charges, g.n.past_deadline, g.held.len()), (0, 1, 0));
+        assert!(g.charges.is_empty(), "charged 0 times");
+    }
+
+    #[test]
+    fn a_step_past_its_deadline_is_not_sent() {
+        // owed at 61 s, its deadline at 60 s, its undo at 120 s: not sent, left silent to the undo
+        let (plan, r) = (give_up(120), charge(0));
+        assert_eq!(act(&plan, &r, "", 59 * SEC), Act::Send);
+        assert_eq!(act(&plan, &r, "", 60 * SEC), Act::Wait(State::Silent, Some(120 * SEC)));
+        assert_eq!(act(&plan, &r, "", 120 * SEC), Act::End("release_booking".into(), EndedAs::AtBound));
+        // other forms name no deadline
+        assert_eq!(landing(&pay_for_booking(), &r).unwrap().deadline(), None);
+    }
+
+    #[test]
+    fn the_gateway_refuses_a_first_commit_from_the_deadline_and_answers_a_resend() {
+        use crate::fakes::{Fake, Gateway, GatewayFaults};
+        use crate::outside::OutsideStore;
+        let faults = GatewayFaults { lose_response: 0.0, dup_callback: 0.0, late_callback: 0.0, pending: 0.0, decline: 0.0, lose_refund_response: 0.0 };
+        let gw: Fake<Payments, Gateway> = Fake::new(Gateway::new(7, faults));
+        let plan = give_up(60);
+        let first = landing(&plan, &charge(0)).unwrap();
+        let Answer::Rejected(why) = block_on(gw.land(first.clone(), 60 * SEC)) else { panic!("a first commit at the deadline") };
+        assert!(why.starts_with("PastDeadline: "), "{why}");
+        // committed before its deadline, a resend after it still lands, charged once
+        let other = landing(&plan, &Row { key: vec![("payment".into(), Value::Text("p2".into()))], ..charge(0) }).unwrap();
+        assert_eq!(block_on(gw.land(other.clone(), 10 * SEC)), Answer::Landed);
+        assert_eq!(block_on(gw.land(other, 70 * SEC)), Answer::Landed);
+        assert_eq!(gw.store.lock().unwrap().n.charges, 1);
     }
 }

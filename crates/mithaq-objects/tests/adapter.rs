@@ -71,11 +71,11 @@ fn now() -> i64 {
 }
 
 fn put(key: &str, blob: &str) -> Landing {
-    Landing::Insert { kind: "File".into(), key: vec![("key".into(), Value::Text(key.into()))], values: vec![("key".into(), Value::Text(key.into())), ("staged".into(), Value::Text(blob.into())), ("size".into(), Value::Int(0))] }
+    Landing::Insert { kind: "File".into(), key: vec![("key".into(), Value::Text(key.into()))], values: vec![("key".into(), Value::Text(key.into())), ("staged".into(), Value::Text(blob.into())), ("size".into(), Value::Int(0))], deadline: None }
 }
 
 fn delete(key: &str) -> Landing {
-    Landing::Delete { kind: "File".into(), key: vec![("key".into(), Value::Text(key.into()))] }
+    Landing::Delete { kind: "File".into(), key: vec![("key".into(), Value::Text(key.into()))], deadline: None }
 }
 
 async fn bytes(o: &Objects<Media>, key: &str) -> Vec<u8> {
@@ -221,7 +221,7 @@ async fn a_replace_naming_its_version_lands_only_while_it_holds() {
 
 fn replace(key: &str, blob: &str, version: Option<&str>) -> Landing {
     let k = ("key".to_string(), Value::Text(key.into()));
-    Landing::Replace { kind: "File".into(), key: vec![k.clone()], values: vec![k, ("staged".into(), Value::Text(blob.into())), ("size".into(), Value::Int(0))], version: version.map(String::from) }
+    Landing::Replace { kind: "File".into(), key: vec![k.clone()], values: vec![k, ("staged".into(), Value::Text(blob.into())), ("size".into(), Value::Int(0))], version: version.map(String::from), deadline: None }
 }
 
 async fn version(o: &Objects<Media>, key: &str) -> String {

@@ -18,6 +18,18 @@ during the alpha, so those paths are not in the public repository.
     `Shop::connect(pool).with(adapter).await?`. Startup refuses a store with no adapter, and an
     adapter whose offer gives less than its store declares. The hard-coded `Media` and `Payments`
     stand-ins are gone; the fakes of `mithaq_runtime::fakes` are test adapters.
+  - **`give_up_after(d)` sends its deadline.** Each `Landing` names a `deadline` (`None`
+    except for an effect planned `give_up_after(d)`, where the relay sets the row's
+    `opened_at + d`), and the relay sends no step from its deadline on: the row is left silent to
+    the effect's endings. Before, no request named a deadline, so a store declared
+    `honours_deadline` could not honour it: a charge sent at 55 s whose answer was lost could be
+    committed at 61 s, after the ending released the booking at 60 s. An adapter offering
+    `honours_deadline` passes the deadline to its service (ONBOARDING §11). The gateway fake
+    offers it and refuses a first commit from the deadline (`PastDeadline`); `mithaq-objects` does
+    not offer it. Breaking: `Landing`'s variants gain the field `deadline`.
+  - **An undo before the `give_up_after` deadline is refused while tracing** (`M0008`):
+    `give_up_after(60 s)` with `undone_within(30 s)` would undo at 30 s while the store may still
+    make the step until 60 s.
   - **`OutsideStore::records` (the listing) is async**, like `land` and `read`; a failed listing
     is an error, no longer an empty store. Its future and `read`'s are no longer `Send` (a deed's
     run is not either).

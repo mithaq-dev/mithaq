@@ -36,15 +36,21 @@ use crate::Memory;
 
 /// One write an outside store makes under its key. It may be asked again with the same key after
 /// silence.
+///
+/// `deadline`: the instant (the runtime's clock, µs) at and after which the store must not make
+/// the write for the first time. The relay names it for an effect planned `give_up_after(d)`: the
+/// row's `opened_at + d`; every other landing names none. A store offering `honours_deadline`
+/// refuses a first commit from that instant (`Rejected("PastDeadline: ..")`), and still answers
+/// `Landed` to a resend of a write it made before.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Landing {
     /// Insert the record `values` of `kind`, keyed by `key`.
-    Insert { kind: String, key: Vec<(String, Value)>, values: Vec<(String, Value)> },
+    Insert { kind: String, key: Vec<(String, Value)>, values: Vec<(String, Value)>, deadline: Option<i64> },
     /// Delete the record of `kind` at `key`.
-    Delete { kind: String, key: Vec<(String, Value)> },
+    Delete { kind: String, key: Vec<(String, Value)>, deadline: Option<i64> },
     /// Replace the record of `kind` at `key` with `values`. With a `version`, only while the
     /// stored record is at that version (the version the deed read); else whatever is there.
-    Replace { kind: String, key: Vec<(String, Value)>, values: Vec<(String, Value)>, version: Option<String> },
+    Replace { kind: String, key: Vec<(String, Value)>, values: Vec<(String, Value)>, version: Option<String>, deadline: Option<i64> },
 }
 
 impl Landing {
@@ -55,6 +61,12 @@ impl Landing {
             Landing::Delete { key, .. } => (key, &[][..]),
         };
         values.iter().chain(key).find(|(f, _)| f == field).map(|(_, v)| v)
+    }
+
+    /// The instant from which the store must not make this write for the first time, if any.
+    pub fn deadline(&self) -> Option<i64> {
+        let (Landing::Insert { deadline, .. } | Landing::Delete { deadline, .. } | Landing::Replace { deadline, .. }) = self;
+        *deadline
     }
 
     /// The key as one text (its first field): what an outside store keys by.

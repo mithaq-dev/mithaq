@@ -1537,6 +1537,18 @@ An adapter is a type that implements `OutsideStore` for one declared store.
    | `cancel_wins` | a cancel by the key refuses a later create | `cancel_first` |
    | `version_match` | a write may name the version it read, and lands only while it is current | the read-set validation of a deed deciding in the store that replaces the one record it read (see "Replacing an object") |
 
+   **`honours_deadline` is kept by the service, not the adapter.** For an effect planned
+   `give_up_after(d)`, the relay names the deadline on every landing it sends
+   (`Landing::deadline()`: the row's `opened_at + d`, in µs of the runtime's clock), and never
+   sends a step whose deadline came. An adapter offering `honours_deadline` must pass it to the
+   service, so that the service itself refuses to act after it: a payment gateway's request
+   expiry, say, set no later than the deadline (allow for drift between the two clocks). Checking
+   the deadline only in the adapter is not enough: a request received at 55 s whose answer is lost
+   may still be committed by the service at 61 s, after the ending released the booking at 60 s.
+   An adapter that cannot pass a deadline to its service must not offer `honours_deadline`.
+   Answer a refusal for the deadline `Rejected("PastDeadline: ..")`, and a resend of a write made
+   before the deadline `Landed`.
+
 2. **Implement `OutsideStore`.** `offer` states the properties; `land` makes one write and maps
    the gateway's result to an `Answer`.
 

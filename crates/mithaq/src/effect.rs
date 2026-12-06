@@ -268,6 +268,13 @@ impl<E: Effect, S> Planned<E> for Plan<E, S, Ends> {
                 assert!(b > lease, "`.{word}({}s)` is not longer than the lease of `.keep_asking({}s)`: the step could not be asked again before the bound", b / 1_000_000, lease / 1_000_000);
             }
         }
+        // after `give_up_after(d)` the store may still make the step until the deadline: an undo
+        // at a bound comes no sooner (`Absent::Deadline`: wait until the deadline, then undo)
+        if let Some(Absent::Deadline(d)) = self.lowered.absent {
+            for e in self.lowered.endings.iter().filter(|e| !e.completion && !e.observed && e.within_us > 0) {
+                assert!(e.within_us >= d, "`.undone_within({}s)` is shorter than `.give_up_after({}s)`: the store may still make the step until its deadline", e.within_us / 1_000_000, d / 1_000_000);
+            }
+        }
         self.lowered.open = if self.open.is_empty() { &[] } else { Box::leak(self.open.into_boxed_slice()) };
         self.lowered
     }

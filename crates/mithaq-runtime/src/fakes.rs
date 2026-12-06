@@ -86,6 +86,8 @@ pub struct GatewayCounts {
     pub refused_unpaid: u32,
     pub lost_refund_responses: u32,
     pub callbacks_sent: u32,
+    /// charges refused because their request's deadline had come (`PastDeadline`)
+    pub past_deadline: u32,
 }
 
 /// (store conformance) Cloned to restore a test world's provider as it stood.
@@ -96,11 +98,37 @@ pub struct Gateway {
     pub charges: BTreeMap<String, ChargeState>,
     pub queue: Vec<(i64, Callback)>,
     pub n: GatewayCounts,
+    /// A slow gateway, where `Some(t)`: a charge request is received and its answer lost, and the
+    /// gateway tries to commit it `t` µs later, refusing it then if its deadline came.
+    pub hold_us: Option<i64>,
+    /// The requests received and not yet committed: payment, amount, when the gateway commits
+    /// it, and the request's deadline.
+    pub held: Vec<(String, i64, i64, Option<i64>)>,
 }
 
 impl Gateway {
     pub fn new(seed: u64, faults: GatewayFaults) -> Gateway {
-        Gateway { rng: Rng::new(seed ^ 0x6a7e), faults, charges: BTreeMap::new(), queue: vec![], n: GatewayCounts::default() }
+        Gateway { rng: Rng::new(seed ^ 0x6a7e), faults, charges: BTreeMap::new(), queue: vec![], n: GatewayCounts::default(), hold_us: None, held: vec![] }
+    }
+
+    /// A charge request under `deadline`: no first commit from that instant on (`PastDeadline`); a
+    /// charge made before answers its status. Held (`hold_us`) where the gateway is slow.
+    pub fn charge(&mut self, payment: &str, amount: i64, now: i64, deadline: Option<i64>) -> Result<&'static str, &'static str> {
+        self.ripen(now);
+        if !self.charges.contains_key(payment) {
+            if deadline.is_some_and(|d| now >= d) {
+                self.n.past_deadline += 1;
+                return Err("PastDeadline");
+            }
+            if let Some(t) = self.hold_us {
+                if !self.held.iter().any(|h| h.0 == payment) {
+                    self.held.push((payment.into(), amount, now + t, deadline));
+                }
+                self.n.lost_responses += 1;
+                return Err("lost");
+            }
+        }
+        self.pay(payment, amount, now, false)
     }
 
     fn send(&mut self, now: i64, payment: &str, word: &'static str, amount: i64, early: bool) {
@@ -149,8 +177,18 @@ impl Gateway {
         Ok(status)
     }
 
-    /// Pending charges whose time came are paid (and their callbacks sent).
+    /// Held requests whose time came are committed, or refused where their deadline came first;
+    /// pending charges whose time came are paid (and their callbacks sent).
     pub fn ripen(&mut self, now: i64) {
+        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held).into_iter().partition(|h| h.2 <= now);
+        self.held = rest;
+        for (payment, amount, at, deadline) in due {
+            if deadline.is_some_and(|d| at >= d) {
+                self.n.past_deadline += 1;
+            } else if !self.charges.contains_key(&payment) {
+                let _ = self.pay(&payment, amount, at, false);
+            }
+        }
         let ripe: Vec<String> = self.charges.iter().filter(|(_, c)| c.status == "pending" && c.ripe_at.is_some_and(|t| t <= now)).map(|(k, _)| k.clone()).collect();
         for k in ripe {
             let c = self.charges.get_mut(&k).unwrap();
@@ -169,7 +207,7 @@ impl Gateway {
     }
 
     pub fn idle(&self) -> bool {
-        self.queue.is_empty() && !self.charges.values().any(|c| c.status == "pending")
+        self.queue.is_empty() && self.held.is_empty() && !self.charges.values().any(|c| c.status == "pending")
     }
 
     /// Refund a charge, once per key; a charge not paid is refused.
@@ -372,9 +410,10 @@ pub fn objects() -> Keeper {
 }
 
 /// The payment gateway: one write per message, made idempotent by its key; no locks; a charge's
-/// status is readable. Its offer is a store declared `once_per_key, readable`.
+/// status is readable; a request naming a deadline is not made for the first time from it on.
+/// Its offer is a store declared `once_per_key, readable, honours_deadline`.
 pub fn gateway() -> Keeper {
-    let offer: Offer = mithaq_planner::promised(mithaq::Promises { once_per_key: true, readable: true, ..Default::default() });
+    let offer: Offer = mithaq_planner::promised(mithaq::Promises { once_per_key: true, readable: true, honours_deadline: true, ..Default::default() });
     Keeper { name: "gateway (in memory)", offer, tables: BTreeMap::new(), view: None }
 }
 
@@ -414,7 +453,13 @@ fn answer(r: Result<(), &'static str>) -> Answer {
     }
 }
 
-/// The gateway: an insert is a charge under the key (its `amount`), a delete its refund.
+/// A refusal of a first commit at `now`, from the deadline on.
+fn past(deadline: Option<i64>, now: i64) -> Answer {
+    Answer::Rejected(format!("PastDeadline: the request's deadline {} µs came by {now} µs", deadline.unwrap_or(now)))
+}
+
+/// The gateway: an insert is a charge under the key (its `amount`), a delete its refund. A
+/// landing's deadline is honoured: no first charge or refund from it on (`PastDeadline`).
 impl<A: mithaq::Arena> OutsideStore for Fake<A, Gateway> {
     type Arena = A;
     fn offer(&self) -> Offer {
@@ -429,11 +474,16 @@ impl<A: mithaq::Arena> OutsideStore for Fake<A, Gateway> {
                     Some(Value::Int(n)) => *n,
                     _ => 0,
                 };
-                match g.pay(&key, amount, now, false) {
+                match g.charge(&key, amount, now, write.deadline()) {
                     Ok("failed") => Answer::Rejected("declined".into()),
                     Ok(_) => Answer::Landed,
+                    Err("PastDeadline") => past(write.deadline(), now),
                     Err(e) => answer(Err(e)),
                 }
+            }
+            Landing::Delete { deadline: Some(d), .. } if now >= *d && g.charges.get(&key).is_none_or(|c| c.status != "refunded") => {
+                g.n.past_deadline += 1;
+                past(Some(*d), now)
             }
             Landing::Delete { .. } => answer(g.refund(&key, now)),
             Landing::Replace { .. } => Answer::Rejected("a charge is not replaced".into()),

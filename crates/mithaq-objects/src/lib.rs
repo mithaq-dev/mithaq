@@ -469,7 +469,7 @@ impl<A: Arena> OutsideStore for Objects<A> {
     }
 
     async fn read(&self, kind: &str, key: &[(String, Value)], _now: i64) -> Result<Option<Fields>, String> {
-        let Some(text) = (Landing::Delete { kind: kind.into(), key: key.to_vec() }).key_text() else { return Ok(None) };
+        let Some(text) = (Landing::Delete { kind: kind.into(), key: key.to_vec(), deadline: None }).key_text() else { return Ok(None) };
         let head = tokio::time::timeout(self.within, self.store.head(&Self::path(kind, &text))).await.map_err(|_| format!("no answer from the object store within {:?}", self.within))?;
         match head {
             Ok(m) => Ok(Some(fields(key.to_vec(), &m))),

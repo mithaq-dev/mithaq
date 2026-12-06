@@ -29,7 +29,9 @@
 //!   by the landing of its opener, in the same transaction as its decision and mark: a request
 //!   that rolls back leaves no row. Each row is sent as its own `op` of its own `kind` at its own
 //!   `key`, as recorded: an insert, a delete, or a replace (`set`, `upsert`), the last naming a
-//!   version only where the step's field `version` holds one.
+//!   version only where the step's field `version` holds one. For an effect planned
+//!   `give_up_after(d)` each landing names its deadline (`opened_at + d`), which a store declared
+//!   `honours_deadline` keeps, and a step is not sent from its deadline on.
 //! - `sagaStepLands`: an owed row is claimed again until it is answered: after silence under forward
 //!   recovery at `next_at` (the declared lease later), and after a relay died holding it once its
 //!   claim's lease (`claimed_until`, [`Relay::holding`]) passed. Two relays never hold one row at
@@ -70,8 +72,8 @@ use mithaq::hooks::Ended;
 use mithaq::hooks::FromEnded;
 use mithaq::inspect::{kind_info, Isolation, Value};
 use mithaq::{AppSpec, Deed, EachDeed, Rejection as _};
-use mithaq_runtime::outside::{Answer, Landing};
-use mithaq_runtime::relay::{act, after, bounds_fit, left, next_bound, send_timeout_us, Act, Row, SagaDecl, State, SEND_MARGIN_US};
+use mithaq_runtime::outside::Answer;
+use mithaq_runtime::relay::{act, after, bounds_fit, landing, left, next_bound, send_timeout_us, Act, Row, SagaDecl, State, SEND_MARGIN_US};
 
 use crate::app::PgApp;
 use crate::conn::Pool;
@@ -285,7 +287,7 @@ impl Relay {
                     let mut sent = 0;
                     let mut todo = act(plan, &row, last.strip_prefix("rejected: ").unwrap_or(""), now);
                     if todo == Act::Send {
-                        let answer = match self.send(&row, now, claimed).await {
+                        let answer = match self.send(plan, &row, now, claimed).await {
                             Ok(Some(a)) => Ok(a),
                             Err(e) => Err(e),
                             // the pass's time ran out before this send: the row goes back as it
@@ -353,27 +355,14 @@ impl Relay {
         Ok(st)
     }
 
-    /// The row's step, as its adapter's [`Landing`], sent and waited for until `claimed` plus the
+    /// The row's step, as its adapter's landing (`mithaq_runtime::relay::landing`, naming the
+    /// plan's deadline where it has one), sent and waited for until `claimed` plus the
     /// send timeout: no answer by then is silence. `None`: not sent, too little of that time is
     /// left (less than the adapter's own bound, or none).
-    async fn send(&self, row: &Row, now: i64, claimed: std::time::Instant) -> Result<Option<Answer>, String> {
+    async fn send(&self, plan: &SagaDecl, row: &Row, now: i64, claimed: std::time::Instant) -> Result<Option<Answer>, String> {
         let arena = kind_info(&row.kind).map(|k| k.arena).ok_or_else(|| format!("no kind `{}`", row.kind))?;
         let adapter = self.cx.outside.get(arena)?;
-        let landing = match row.op.as_str() {
-            "insert" | "insert_or_nothing" | "insert_or_same" => Landing::Insert { kind: row.kind.clone(), key: row.key.clone(), values: row.fields.clone() },
-            "delete" | "delete_if_present" => Landing::Delete { kind: row.kind.clone(), key: row.key.clone() },
-            // a replace (`File::put(..)`, `File::at(k).set(..)`): whatever is there, or only at the
-            // version the step names in its field `version`
-            "set" | "upsert" => {
-                let version = row.fields.iter().find(|(f, _)| f == "version").and_then(|(_, v)| match v {
-                    Value::Text(t) => Some(t.clone()),
-                    _ => None,
-                });
-                let values = row.key.iter().chain(&row.fields).cloned().collect();
-                Landing::Replace { kind: row.kind.clone(), key: row.key.clone(), values, version }
-            }
-            op => return Err(format!("a step `{op}` of `{}` is no landing an outside store makes", row.kind)),
-        };
+        let landing = landing(plan, row)?;
         // the kind's checks, kept by its own keeper: a record that fails one is refused here, and
         // the adapter is not called
         if let Some(code) = mithaq_runtime::cx::outside_check(&self.cx, &landing) {

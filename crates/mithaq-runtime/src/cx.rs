@@ -228,9 +228,9 @@ pub async fn land_fake(cx: &Cx, arena: &str, writes: &[W], read: &dyn Fn(&str, &
             Write::Insert { kind, fields, .. } => {
                 let key = kind_info(kind).map(|i| i.key).unwrap_or(&[]);
                 let values = vals(fields);
-                Landing::Insert { kind: kind.clone(), key: values.iter().filter(|(f, _)| key.contains(&f.as_str())).cloned().collect(), values }
+                Landing::Insert { kind: kind.clone(), key: values.iter().filter(|(f, _)| key.contains(&f.as_str())).cloned().collect(), values, deadline: None }
             }
-            Write::Delete { kind, key, .. } => Landing::Delete { kind: kind.clone(), key: vals(key) },
+            Write::Delete { kind, key, .. } => Landing::Delete { kind: kind.clone(), key: vals(key), deadline: None },
             Write::Set { kind, key, sets, .. } => {
                 if let Some((f, _)) = sets.iter().find(|(_, e)| e.val().is_none()) {
                     return Err(format!("set of {kind}.{f} in {arena}: an outside store replaces a record with values, not with a change of the value it holds"));
@@ -254,7 +254,7 @@ pub async fn land_fake(cx: &Cx, arena: &str, writes: &[W], read: &dyn Fn(&str, &
                 // the record as read, its fields set: the whole record the replace writes
                 let mut values: Vec<(String, Value)> = held.unwrap_or_else(|| key.clone());
                 set_into(&mut values, sets);
-                Landing::Replace { kind: kind.clone(), key, values, version }
+                Landing::Replace { kind: kind.clone(), key, values, version, deadline: None }
             }
             other => return Err(format!("{} of {} in {arena}: an outside store takes inserts, deletes and replaces", other.op(), other.kind())),
         };
