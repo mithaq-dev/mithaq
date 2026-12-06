@@ -71,6 +71,9 @@ pub use app::{
     SchemaMismatch, Seed, Stats, Strategy,
 };
 
+/// What the service is told of each request ([`Connect::observed_by`], [`PgApp::observed_by`]).
+pub use mithaq_runtime::observe;
+
 use crate::conn::{Conn, LandingFn, Stmt};
 use crate::sql::Protect;
 use mithaq::*; use mithaq::inspect::*;

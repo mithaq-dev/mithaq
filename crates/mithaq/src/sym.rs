@@ -91,6 +91,8 @@ pub struct Slot {
     pub ty: Ty,
     /// Its values, for a few-valued type; empty otherwise.
     pub domain: Vec<Value>,
+    /// Inside a field marked `#[logged]`: told to the service's observer (`Outcome::logged`).
+    pub logged: bool,
 }
 
 /// A plain type that can be passed to a deed: flattened into scalar inputs.
@@ -148,6 +150,7 @@ pub fn opt_scalar_slots<T: Stored<Owned = T> + 'static>(name: &str, out: &mut Ve
         name: format!("{name}?"),
         ty: <Option<T> as Stored>::TY,
         domain: <Option<T> as Stored>::domain(),
+        logged: false,
     });
 }
 
@@ -173,6 +176,7 @@ pub fn opt_sym_slots<T: Request>(name: &str, out: &mut Vec<Slot>) {
         name: join(name, "present"),
         ty: Ty::Bool,
         domain: <bool as Stored>::domain(),
+        logged: false,
     });
     let start = out.len();
     T::slots(&join(name, "value"), out);
@@ -233,7 +237,7 @@ macro_rules! scalar_request {
         }
         impl Request for $t {
             fn slots(name: &str, out: &mut Vec<Slot>) {
-                out.push(Slot { name: name.to_string(), ty: <$t as Stored>::TY, domain: <$t as Stored>::domain() });
+                out.push(Slot { name: name.to_string(), ty: <$t as Stored>::TY, domain: <$t as Stored>::domain(), logged: false });
             }
             fn flatten(&self, out: &mut Vec<Value>) {
                 out.push(Stored::to_value(self));
@@ -446,7 +450,7 @@ impl<I: Item> HasSym for Vec<I> {
 
 impl<I: Item> Request for Vec<I> {
     fn slots(name: &str, out: &mut Vec<Slot>) {
-        out.push(Slot { name: name.to_string(), ty: Ty::Raw, domain: vec![] });
+        out.push(Slot { name: name.to_string(), ty: Ty::Raw, domain: vec![], logged: false });
     }
     fn flatten(&self, out: &mut Vec<Value>) {
         let keys = self
@@ -520,6 +524,7 @@ struct StaticSlot {
     name: &'static str,
     ty: Ty,
     domain: Vec<Value>,
+    logged: bool,
 }
 
 /// The inputs of `R`, flattened once per type.
@@ -532,7 +537,7 @@ fn shape<R: Request + 'static>() -> &'static [StaticSlot] {
         // a top-level struct's fields are named without a leading dot
         let v: Vec<StaticSlot> = out
             .into_iter()
-            .map(|s| StaticSlot { name: Box::leak(s.name.into_boxed_str()), ty: s.ty, domain: s.domain })
+            .map(|s| StaticSlot { name: Box::leak(s.name.into_boxed_str()), ty: s.ty, domain: s.domain, logged: s.logged })
             .collect();
         Box::leak(v.into_boxed_slice())
     })
@@ -663,5 +668,9 @@ impl<R: Request + 'static> crate::world::Request for Req<R> {
             (crate::world::few_valued(&s.domain) && !s.domain.contains(v))
                 .then(|| format!("{}: {v:?} is not a value of its type", s.name))
         })
+    }
+    fn logged(&self) -> Vec<(&'static str, Value)> {
+        let Some(vs) = &self.vals else { return vec![] };
+        shape::<R>().iter().zip(vs).filter(|(s, _)| s.logged).map(|(s, v)| (s.name.trim_end_matches('?'), v.clone())).collect()
     }
 }

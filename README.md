@@ -139,6 +139,38 @@ your deed ──1. trace──▶ what it reads, tests, writes ──2. plan─�
   hand. Your business tests stay, and run in memory in microseconds.
 - **Fast enough for every save.** `mithaq-check` is a 10 MiB native binary that starts in 3 ms and
   judges three whole applications (15 deeds) in under 100 ms.
+- **See every decision in production.** One record per request, with no code in your deeds:
+
+  ```rust
+  let app = Shop::connect(pool).observed_by(Log).await?;
+  ```
+
+  ```text
+  deed=redeem decided=case:ok landing=compiled attempts=1 trips=4 took=1981us locks=[Coupon#row|c1[x]:185us, ..] logged=[coupon:c1,amount:300]
+  deed=redeem decided=refused:Exhausted landing=- attempts=1 trips=1 took=55us locks=[] logged=[coupon:c1,amount:300]
+  ```
+
+  Only the request fields you mark appear, so a card token never reaches your logs:
+
+  ```rust
+  #[derive(Request)]
+  pub struct Redeem {
+      #[logged] pub coupon: CouponId,
+      pub card_token: String,
+      #[logged] pub amount: i64,
+  }
+  ```
+
+  And before any load test, `miq contention` shows which commands can make each other wait, and
+  on what:
+
+  ```text
+  book_room <-> set_coupon_cap: Coupon row, ..
+  SAME Coupon row: book_room (id = request.coupon)     # a rush on one coupon queues on it
+  ```
+
+  [ONBOARDING §12](docs/ONBOARDING.md#12-observing-requests) has every field, and
+  [§9](docs/ONBOARDING.md#reading-miq-contention) how to read the report.
 
 The benchmark: one booking application, 64 concurrent clients, the database 5 ms away
 ([full results](#measured)).
@@ -237,8 +269,7 @@ A refusal is drawn on your Rust source ([how to read one](docs/ONBOARDING.md#rea
 
 > **About the proofs:** the checker is proved sound in Lean 4, and its proofs are re-checked by
 > Lean's independent kernel checker on every release. During the alpha, the Lean source (kernel,
-> proofs, checker) is private; reviewers can get access on request. It will be published under the
-> Business Source License.
+> proofs, checker) is private; reviewers can get access on request.
 
 ## Compared with doing it by hand, and with other tools
 
@@ -310,8 +341,6 @@ During the alpha, partly yes. What you can do:
   derived from copies of your deeds, which turns them back into the bare SQL handler of
   [The bug](#the-bug), and the checker refuses those copies.
 - **Ask to review it.** Reviewers can get the Lean source on request.
-- **Wait for publication.** It will be published under the Business Source License, and each
-  version becomes Apache 2.0 four years after its release.
 
 ### "Proved, but what isn't?"
 
@@ -535,6 +564,22 @@ milliseconds, and a refusal names the read or write it could not protect.
 What it does not cover: the checker judges the design Mithaq exports from your code. The tracer
 and exporter that produce that design, and the runtime that carries it out, are tested, not
 proved. [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md) lists what they must uphold.
+
+### Toward profile-guided protection (0.3)
+
+The planner may choose any protection; the checker accepts only safe ones. So the planner can use
+what production measured, with no risk to correctness. For example:
+
+| Measured | Plan without a profile | Plan chosen from the profile |
+|---|---|---|
+| `place_order` 10,000/s reads `Product.price` and copies it into the order; `update_price` 1/hour writes it | `place_order` takes a shared lock on each product, so a price update waits behind the queue of orders, and new orders queue behind it | `place_order` takes no lock and the price is re-checked at commit, which almost never fails because the price rarely changes; only the rare `update_price` takes the lock |
+| `use_coupon` waits 41 ms at peak on one coupon's row | one record per coupon | the cap split over parts (`hooks::Pool`) |
+
+Both plans in each row are safe: the checker accepts either, and the profile only decides which is
+cheaper for your traffic. Each new plan is chosen offline from a recorded profile and proved by
+the checker before it ships; a bad profile can cost speed, never correctness. The numbers above are
+an example. The plan is
+[docs/ROADMAP-0.3.md, Pillar 7](docs/ROADMAP-0.3.md#pillar-7-observability-and-verified-concurrency-pgo).
 
 ## Repository map
 

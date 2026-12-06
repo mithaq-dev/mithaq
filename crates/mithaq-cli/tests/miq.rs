@@ -331,7 +331,7 @@ fn help_and_version() {
     for flag in ["--only-refused", "--compact", "--deed NAME[,NAME..]"] {
         assert!(out.contains(&format!("\n        {flag}")), "{flag} is in the help");
     }
-    for command in ["check", "explain", "show", "repro", "export", "inspect", "test", "scrub", "bench"] {
+    for command in ["check", "explain", "show", "contention", "repro", "export", "inspect", "test", "scrub", "bench"] {
         assert!(out.contains(&format!("\n  {command} ")), "{command} is in the help");
     }
     assert_eq!(miq(&["-h"]).1, out);
@@ -532,6 +532,26 @@ fn explain_show_and_repro() {
     let (code, out, err) = miq(&["show", &venue_file(""), "cancel_booking", "no_such_deed"]);
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(err.contains("no deed `no_such_deed`"), "{err}");
+}
+
+/// The planner's predicted contention of the venue desk, from its export: no checker is run.
+#[test]
+fn contention_prints_the_predicted_waits() {
+    let (code, out, err) = miq(&["contention", &venue_file("")]);
+    assert_eq!(code, 0, "{err}");
+    for header in [
+        "# whole\n# Contention predicted (from the planner's index)\n",
+        "\n## Each lock key: who takes it, how, from which values\n",
+        "\n## Deeds that can wait on each other (a key both take, one exclusively)\n",
+        "\n## Hot keys: taken exclusively with no value of the request (every request of the deed shares it)\n",
+        "\n## Keys a deed takes exclusively from a request value:",
+    ] {
+        assert!(out.contains(header), "{header:?} in {out}");
+    }
+    // a waiting pair: a booking and a cap change both take the coupon's row exclusively
+    assert!(out.contains("\nbook_room <-> set_coupon_cap: Coupon row, "), "{out}");
+    assert!(out.contains("\nSAME Coupon row: book_room (id = request.coupon)\n"), "{out}");
+    assert_eq!(std::fs::read_to_string(venue().join("contention.txt")).unwrap(), out, "the export's contention.txt");
 }
 
 /// Many refusals drawn in full end with the shorter ways to read them; `--compact` needs no hint.

@@ -1317,6 +1317,11 @@ fn sym_struct(d: &DeriveInput, fields: &Fields, sym: &syn::Ident, derive_copy: b
     }
 }
 
+/// A field marked `#[logged]`: its values are told to the service's observer.
+fn is_logged(f: &syn::Field) -> bool {
+    f.attrs.iter().any(|a| a.path().is_ident("logged"))
+}
+
 fn no_generics(d: &DeriveInput, what: &str) -> Option<TokenStream> {
     (!d.generics.params.is_empty()).then(|| syn::Error::new_spanned(&d.generics, format!("`#[derive({what})]` is on a type with no generic parameters")).to_compile_error().into())
 }
@@ -1337,7 +1342,14 @@ fn request_struct(d: &DeriveInput, fields: &Fields, item: bool) -> TS {
         }
     }
     let decl = sym_struct(d, fields, &sym, true);
-    let slots = ms.iter().map(|(_, n, t, _)| quote!(<#t as ::mithaq::Request>::slots(&::mithaq::support::join(name, #n), out);));
+    let slots = ms.iter().zip(fields.iter()).map(|((_, n, t, _), f)| {
+        let slots = quote!(<#t as ::mithaq::Request>::slots(&::mithaq::support::join(name, #n), out););
+        if is_logged(f) {
+            quote!({ let start = out.len(); #slots for s in &mut out[start..] { s.logged = true; } })
+        } else {
+            slots
+        }
+    });
     let flat = ms.iter().map(|(m, _, _, _)| quote!(::mithaq::Request::flatten(&self.#m, out);));
     let items = ms.iter().map(|(m, n, _, _)| quote!(::mithaq::Request::items(&self.#m, &::mithaq::support::join(name, #n), out);));
     let build = match fields {
@@ -1399,8 +1411,10 @@ fn request_enum(d: &DeriveInput, e: &syn::DataEnum, item: bool) -> TS {
     let names: Vec<String> = e.variants.iter().map(|v| snake(&v.ident.to_string())).collect();
     // every variant's fields in order: (variant index, member, input name, type)
     let mut all: Vec<(usize, TS, String, Type)> = Vec::new();
+    let mut logged: Vec<bool> = Vec::new();
     for (vi, v) in e.variants.iter().enumerate() {
-        for (m, n, t, _) in members(&v.fields) {
+        for ((m, n, t, _), f) in members(&v.fields).into_iter().zip(v.fields.iter()) {
+            logged.push(is_logged(f));
             if item && contains_vec(&t) {
                 return syn::Error::new_spanned(
                     &t,
@@ -1412,11 +1426,12 @@ fn request_enum(d: &DeriveInput, e: &syn::DataEnum, item: bool) -> TS {
         }
     }
     let sym_fields = all.iter().map(|(_, _, _, t)| quote!(::mithaq::Sym<#t>));
-    let slots = all.iter().map(|(_, _, n, t)| {
+    let slots = all.iter().zip(&logged).map(|((_, _, n, t), logged)| {
         quote! {
             let start = out.len();
             <#t as ::mithaq::Request>::slots(&::mithaq::support::join(name, #n), out);
             for s in &mut out[start..] {
+                s.logged |= #logged;
                 if s.ty != ::mithaq::support::Ty::Raw && !s.name.ends_with('?') { s.name.push('?'); }
                 if !s.domain.is_empty() && !s.domain.contains(&::mithaq::Value::Null) {
                     s.domain.insert(0, ::mithaq::Value::Null);
@@ -1550,6 +1565,7 @@ fn request_enum(d: &DeriveInput, e: &syn::DataEnum, item: bool) -> TS {
                     name: ::mithaq::support::join(name, "case"),
                     ty: ::mithaq::support::Ty::Enum,
                     domain: ::std::vec![#(#domain),*],
+                    logged: false,
                 });
                 #(#slots)*
             }

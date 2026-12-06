@@ -19,6 +19,7 @@ pub use crate::schema::{
 };
 pub use mithaq_runtime::cx::{Stats, Strategy};
 pub use mithaq_runtime::{Fault, InMemoryStore, MemoryApp, Seed};
+use mithaq_runtime::observe::Observer;
 use mithaq_runtime::outside::{OutsideStore, Outsides};
 
 /// Extension trait adding `Store::deployment()`, `Store::connect(pool)`, and
@@ -46,13 +47,13 @@ pub trait PostgresStore: AppSpec {
     /// 4. Refuses to start ([`Fault::Outside`]) where an outside store a kind is kept in has no
     ///    adapter, or where an adapter's offer lacks a property its store's declaration promises.
     ///
-    /// The adapters are given before the `.await`:
+    /// The adapters, and the service's observer, are given before the `.await`:
     ///
     /// ```ignore
-    /// let app = Shop::connect(pool).with(gateway).with(objects).await?;
+    /// let app = Shop::connect(pool).with(gateway).with(objects).observed_by(Log).await?;
     /// ```
     fn connect(pool: Pool) -> Connect<Self> {
-        Connect { pool, outside: Outsides::default(), _store: PhantomData }
+        Connect { pool, outside: Outsides::default(), observer: None, _store: PhantomData }
     }
 
     /// Creates a test handle with an explicit [`Strategy`] (`Unprotected`, `Locking`, etc.).
@@ -68,10 +69,11 @@ pub trait PostgresStore: AppSpec {
 impl<S: AppSpec> PostgresStore for S {}
 
 /// An application being connected ([`PostgresStore::connect`]): give it the adapters of its outside
-/// stores with [`Connect::with`], then `.await` it.
+/// stores with [`Connect::with`], its observer with [`Connect::observed_by`], then `.await` it.
 pub struct Connect<S: AppSpec> {
     pool: Pool,
     outside: Outsides,
+    observer: Option<Arc<dyn Observer>>,
     _store: PhantomData<fn() -> S>,
 }
 
@@ -81,13 +83,26 @@ impl<S: AppSpec> Connect<S> {
         self.outside = self.outside.with(store);
         self
     }
+
+    /// Tells `observer` of each request the application runs: one [`Outcome`](mithaq_runtime::observe::Outcome)
+    /// per request (`mithaq_runtime::observe`).
+    pub fn observed_by(mut self, observer: impl Observer) -> Self {
+        self.observer = Some(Arc::new(observer));
+        self
+    }
 }
 
 impl<S: AppSpec> IntoFuture for Connect<S> {
     type Output = Result<PgApp<S>, Fault>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(PgApp::start(self.pool, self.outside))
+        Box::pin(async move {
+            let mut app = PgApp::start(self.pool, self.outside).await?;
+            if let Some(o) = self.observer {
+                Arc::get_mut(&mut app.cx).expect("a new application's context is its own").observer = Some(o);
+            }
+            Ok(app)
+        })
     }
 }
 
@@ -136,6 +151,17 @@ impl<S: AppSpec> PgApp<S> {
             test_strategy: None,
             _store: PhantomData,
         })
+    }
+
+    /// Tells `observer` of each request this handle runs ([`Connect::observed_by`] for
+    /// `connect`): `Shop::for_test(pool, strategy).observed_by(Log)`.
+    ///
+    /// # Panics
+    ///
+    /// Where the handle's context is already shared (a clone of [`PgApp::cx`] is held).
+    pub fn observed_by(mut self, observer: impl Observer) -> Self {
+        Arc::get_mut(&mut self.cx).expect("observed_by: the handle's context is already shared").observer = Some(Arc::new(observer));
+        self
     }
 
     /// Builds a test handle over `pool` using an explicit [`Strategy`].

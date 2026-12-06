@@ -68,6 +68,10 @@ pub struct Exported {
     /// is in the Rust source, and each deed's traced paths. For `miq check`'s messages and
     /// `miq show`; the checker never reads it, and no `.miq` file holds any of it.
     pub spans: String,
+    /// The contention the planner predicts (`contention.txt`, `miq contention`): each lock key and
+    /// its takers, the deeds that can wait on each other, the hot keys, the keys taken from one
+    /// request value. For people; the checker never reads it.
+    pub contention: String,
     /// The deeds left out because they cannot be exported (a write no path reaches, no path that
     /// commits): the three files hold the rest of the catalog, checked without them.
     pub left_out: Vec<ExportError>,
@@ -114,6 +118,7 @@ fn export_with(cats: &[(&str, &Catalog)], dep: &Deployment, with_controls: bool)
     let (mut whole, mut controls) = (TextIrBatchEncoder::new(), TextIrBatchEncoder::new());
     let (mut errors, mut deeds) = (Vec::new(), Vec::new());
     let mut names = String::new();
+    let mut contention = String::new();
     let (mut map, mut src) = (SourceMap::new(), Sources::new());
     for (name, cat) in cats {
         // the outside stores the catalog declares, with what their declarations promise
@@ -176,6 +181,11 @@ fn export_with(cats: &[(&str, &Catalog)], dep: &Deployment, with_controls: bool)
                 map.anomalies.extend(spans::anomalies(t, &mut src));
             }
             let id = if name.is_empty() { "whole".to_string() } else { format!("whole_{name}") };
+            contention.push_str(&format!("# {id}\n"));
+            for line in contention_of(cat, &ix, &traces) {
+                contention.push_str(&line);
+                contention.push('\n');
+            }
             match quietly(|| export_whole(&ix, dep, &traces)) {
                 Ok(Ok((design, offers))) => {
                     let shared = whole_shared(&traces);
@@ -209,7 +219,21 @@ fn export_with(cats: &[(&str, &Catalog)], dep: &Deployment, with_controls: bool)
         return Err(errors);
     }
     let controls = if with_controls { controls.finish(false) } else { String::new() };
-    Ok(Exported { deeds, whole: whole.finish(false), controls, names, spans: map.to_json(), left_out: map.errors })
+    Ok(Exported { deeds, whole: whole.finish(false), controls, names, spans: map.to_json(), contention, left_out: map.errors })
+}
+
+/// The planner's predicted contention of a catalog's deeds (`Contention::print`).
+fn contention_of(cat: &Catalog, ix: &Index, traces: &[mithaq::inspect::DeedTrace]) -> Vec<String> {
+    let guarantees: Vec<_> = cat
+        .constraints
+        .iter()
+        .map(|g| {
+            let g = mithaq::inspect::Constraint { name: g.name, on: g.on, refuses: g.refuses, at: g.at.clone(), test: g.test };
+            let (depth, alts) = mithaq::inspect::trace_constraint(&g);
+            (g, alts, depth)
+        })
+        .collect();
+    mithaq_planner::contention::predict(ix, &traces.iter().collect::<Vec<_>>(), &guarantees).print()
 }
 
 /// Runs a step of the export; a panic inside it is its message, printed nowhere else.
@@ -238,7 +262,7 @@ fn names_of(id: &str, deeds: &[&str], names: Option<mithaq_ir::DebugNames>) -> S
 pub const LEFT_OUT: u8 = 3;
 
 /// The `export` binary of an application: `--out DIR` (default `target/mithaq-export`) receives
-/// `whole.miq`, `controls.miq`, `names.txt` and `spans.json`; with [`NO_CONTROLS`] set, no
+/// `whole.miq`, `controls.miq`, `names.txt`, `spans.json` and `contention.txt`; with [`NO_CONTROLS`] set, no
 /// `controls.miq` (one an earlier export left there is removed: it is of another design). Exit code 0 when
 /// everything exported, [`LEFT_OUT`] when the files hold the catalog without the deeds that could
 /// not be exported (each said with its place), 1 when nothing was written.
@@ -265,7 +289,7 @@ pub fn export_main_named(cats: &[(&str, &Catalog)], dep: &Deployment) -> ExitCod
                 true => write("controls.miq", &x.controls),
                 false => std::fs::remove_file(out.join("controls.miq")).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
             };
-            if let Err(e) = std::fs::create_dir_all(&out).and_then(|_| write("whole.miq", &x.whole)).and_then(|_| write_controls()).and_then(|_| write("names.txt", &x.names)).and_then(|_| write("spans.json", &x.spans)) {
+            if let Err(e) = std::fs::create_dir_all(&out).and_then(|_| write("whole.miq", &x.whole)).and_then(|_| write_controls()).and_then(|_| write("names.txt", &x.names)).and_then(|_| write("spans.json", &x.spans)).and_then(|_| write("contention.txt", &x.contention)) {
                 eprintln!("export: {}: {e}", out.display());
                 return ExitCode::FAILURE;
             }

@@ -8,6 +8,19 @@ during the alpha, so those paths are not in the public repository.
 
 ## Unreleased
 
+- **An application attaches its observer.** `Shop::connect(pool).observed_by(o)` (beside
+  `.with(adapter)`) and `Shop::for_test(pool, strategy).observed_by(o)`: one
+  `mithaq_runtime::observe::Outcome` per request (re-exported as `mithaq_pg::observe`). Before,
+  only `Cx::observed_by` existed, out of reach of the app API. `docs/ONBOARDING.md` §12.
+- **`#[logged]` is built.** On `#[derive(Request)]` fields (a struct's or an enum variant's), it
+  puts the field in `Outcome::logged`, by name and in order; an unmarked field (a card token) never
+  appears. Before, `logged` was always empty. `Slot` gains a `logged` flag.
+- **`miq contention [DIR | PACKAGE]`** prints the planner's predicted contention: each lock key and
+  its takers, the deeds that can wait on each other, `HOT` and `SAME` keys. Every export writes it
+  as `contention.txt`. A claim with no key (a whole-kind lock) is now reported `HOT`.
+- **Docs.** `docs/DESIGNING-FOR-MITHAQ.md` ranks deeds with `miq contention` and quotes each
+  catalogue entry's contention before and after (asserted in `tests/features/tests/designing.rs`);
+  `docs/ROADMAP-0.3.md` adds Pillar 7, observability and verified concurrency PGO.
 - **The never-built `#[tolerate]` paths are gone.** `world.snapshot` is the one way to accept
   staleness: `Deed::ANOMALIES`, `Preconditions::anomalies()`, `RefAnomaly`, `reference_to` /
   `RefTo`, `Constraint::rule` and the answer, reference and world-rule gaps they fed are removed;

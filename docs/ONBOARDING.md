@@ -11,6 +11,7 @@ purpose: read it once, then keep [section 7](#7-write-this-not-that) open while 
 | a refusal on screen | [section 9](#9-the-command-line-and-reading-a-diagnostic), then [the refusal table of the porting guide](PORTING-AND-GAP-REPORT.md#5-fix-a-refusal) |
 | a store other than Postgres | [section 10](#10-keepers-offers-and-a-new-store-adapter) |
 | a payment gateway or an object store to write to | [section 11](#11-effects-in-another-store) |
+| a service to watch in production | [section 12](#12-observing-requests) |
 
 The deeds shown here compile against this repository, and every verdict and lock line quoted was
 printed by `miq check` or read from an exported design.
@@ -1051,6 +1052,7 @@ miq check my-shop --all                 # export and check; every refusal; contr
 miq check my-shop --compact             # one line per refusal: the first look at many
 miq check my-shop --deed refund,pay     # only these deeds, in full; the whole design still counts
 miq show my-shop refund                 # the deed's traced paths: locks, questions, writes
+miq contention my-shop                  # who can wait on whom: HOT keys, SAME keys, waiting pairs
 miq explain M0301                       # a code's page: plain words, a timeline, fixes in order
 miq check my-shop --all --controls --deny-anomalies Wallet,Coupon    # the close-out, in CI
 ```
@@ -1083,11 +1085,51 @@ miq check my-shop --all --controls --deny-anomalies Wallet,Coupon    # the close
 | Command | Use it to |
 |---|---|
 | `miq show PKG deed [deed..]` | see a deed's paths. Several deeds export once; `miq show target/miq/PKG deed` reads the last export with no export at all |
+| `miq contention [PKG \| DIR]` | see the contention the planner predicts, before any load test ([below](#reading-miq-contention)) |
 | `miq inspect DIR --deed NAME` | read one deed as the checker read it, in the design's numbers, with its locks. `miq show` is the same deed in Rust names |
 | `miq explain [CODE]` | read a code's page, or list all codes |
 | `miq repro CODE` or `miq repro PKG DEED` | print a forced-order race test for Postgres (`Conn::pause`) to adapt |
 | `miq export PKG [--out DIR]` | export only, with controls |
 | `miq test` | run the conformance suites against their recorded verdicts |
+
+### Reading `miq contention`
+
+`miq contention` prints, for the whole design, every lock key the commits take and who takes it,
+then three summaries. An excerpt of `miq contention venue-desk`:
+
+```text
+## Each lock key: who takes it, how, from which values
+Coupon row
+  book_room Exclusive from id = request.coupon (set Coupon by mithaq::verb (lib.rs:209:15))
+  cancel_booking Exclusive from id = Booking.coupon_id (read) (set Coupon by mithaq::verb (lib.rs:242:15))
+  set_coupon_cap Exclusive from id = request.coupon (set Coupon by mithaq::verb (lib.rs:258:11))
+..
+## Deeds that can wait on each other (a key both take, one exclusively)
+book_room <-> set_coupon_cap: Coupon row, Coupon#row, clause|coupon_below_used
+..
+## Hot keys: taken exclusively with no value of the request (every request of the deed shares it)
+
+## Keys a deed takes exclusively from a request value: its requests naming the same value wait on each other (hot under a rush on that value)
+SAME Coupon row: book_room (id = request.coupon)
+```
+
+- **A key's name** says what is held: `Coupon row` is the record's row lock (or a lock the deed
+  takes itself, `claims it`), `Coupon#row` a lock on the record's key, `Booking(day,room_id)` a lock
+  on a group, a bare `Note` the whole kind, `clause|coupon_below_used` the records a `#[check]`
+  covers. `from` says which values pick the key: `request.coupon`, a value read
+  (`Booking.coupon_id (read)`), or `the kind (no value)`.
+- **A waiting pair** (`book_room <-> set_coupon_cap`) is two deeds that can queue behind each
+  other: a booking and a cap change on the same coupon. A deed paired with itself queues behind its
+  own other requests.
+- **`HOT`** is a key every request of a deed takes with no value of the request: a whole kind, a
+  constant. Every request of that deed queues on it, whatever it asks. The venue desk has none;
+  `add_note` with a whole-kind lock reads `HOT Note row: add_note (the kind (no value))`.
+- **`SAME`** is a key taken from a request value: requests naming the same value queue on it,
+  different values do not. Harmless until a rush lands on one value: a flash sale on one coupon.
+
+It is a prediction from the planner's index, not a measurement: it says who *can* wait, not how
+often. [Designing for Mithaq](DESIGNING-FOR-MITHAQ.md#step-1-measure) uses it to rank the deeds to
+redesign.
 
 ### Reading a refusal without `--raw`
 
@@ -1807,7 +1849,68 @@ That is the safe side: the step is sent again, and the conditional create lands 
 
 ---
 
-## 12. Reading map
+## 12. Observing requests
+
+A service is told of each request it runs: one `Outcome` per request, given to the observer it
+attaches where it starts the application. A deed's author writes nothing for it.
+
+```rust
+use mithaq_pg::observe::Log;   // one line per request on standard error
+use mithaq_pg::{Pool, PostgresStore as _, Strategy};
+
+// beside `.with(adapter)`, before the `.await`
+let app = Shop::connect(Pool::new(&url, Duration::ZERO)).observed_by(Log).await?;
+// a test handle, the same way
+let test = Shop::for_test(Pool::new(&url, Duration::ZERO), Strategy::Locking).observed_by(Log);
+```
+
+Your own observer implements `mithaq_pg::observe::Observer` (`decided(&self, &Outcome)`, and
+`wants_lock_waits()` to time the locks). These are two lines `Log` printed for a coupon with one use
+left, redeemed twice (`crates/mithaq-pg/tests/observe.rs`):
+
+```text
+deed=redeem decided=case:ok landing=compiled attempts=1 retried=[] trips=4 statements=3 took=2586us locks=[Coupon#row|00000000-0000-0000-0000-0000000000c1[x]:210us,coupons 00000000-0000-0000-0000-0000000000c1[for no key update]:91us,coupons 1,00000000-0000-0000-0000-0000000000c1[write]:95us] logged=[coupon:00000000-0000-0000-0000-0000000000c1,amount:300]
+deed=redeem decided=refused:Exhausted landing=- attempts=1 retried=[] trips=1 statements=1 took=67us locks=[] logged=[coupon:00000000-0000-0000-0000-0000000000c1,amount:300]
+```
+
+| Field of `Outcome` | What it is |
+|---|---|
+| `deed` | the deed's name |
+| `decided` | `Case(variant)` (the answer's case, or `ok`), `Refused(code)` (a precondition's code, never the values it carries), `OutsideType` (refused at the boundary), `Failed(why)` (the runtime's own fault) |
+| `locks` | each lock the commit took, in order, and how long it waited for it. Empty unless the observer asks (`wants_lock_waits`) |
+| `trips`, `statements` | round trips to the store (prepares included) and statements sent (`BEGIN` and `COMMIT` included) |
+| `attempts`, `retried` | how many times the request ran, and why each retry happened |
+| `landing` | how the writes landed: `Nothing`, `Compiled` (the path's compiled commit), `Filled` (its values from the model), `Slow(why)` |
+| `took` | the request's time in the runtime: deciding, its round trips and its retries |
+| `logged` | the request fields marked `#[logged]`, by name, in order, and nothing else |
+
+**`#[logged]`.** A request's fields are excluded by default: a request carries card tokens,
+e-mail addresses and free text, and an observer usually writes to a log that outlives them. Mark
+the fields that are safe to keep:
+
+```rust
+#[derive(Request)]
+pub struct Redeem {
+    #[logged]
+    pub coupon: CouponId,
+    pub card_token: String,   // never told to the observer
+    #[logged]
+    pub amount: i64,
+}
+```
+
+**What it costs.** With no observer attached, a request pays one branch. With one, it counts the
+statements, clones the `#[logged]` values and calls `decided` once; a panic in the observer is
+caught and dropped, so it cannot change an answer. Asking for lock waits sends the commit's timed
+copy instead: the same statements, each lock timed around it (`clock_timestamp`), in a function of
+its own made once per shape (`land_<hash>_t`), whose waits come back with the commit's answer.
+
+`miq contention` ([section 9](#reading-miq-contention)) predicts who can wait on whom before you
+deploy; `locks` measures it after.
+
+---
+
+## 13. Reading map
 
 | Document | Read it for |
 |---|---|

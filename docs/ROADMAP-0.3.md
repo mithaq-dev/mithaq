@@ -7,7 +7,7 @@ This document:
 
 - says exactly why that happens;
 - lists every such limit with a reproduction;
-- describes the six changes that make up 0.3.
+- describes the seven changes that make up 0.3.
 
 The aim of 0.3 in one sentence: **a correct deed passes on the first try, in whatever reasonable
 spelling it was written, at the narrowest lock that is proved and never a narrower one; and
@@ -157,9 +157,10 @@ Pillar 1 makes them pass at a coarser lock where one exists; it does not make th
 
 ## 3. The 0.3 plan
 
-Six pillars. The first two remove the refine-and-retry cycle; the third removes the path
+Seven pillars. The first two remove the refine-and-retry cycle; the third removes the path
 explosion; the fourth keeps the cycle from returning; the fifth widens the store side; the sixth
-checks that the running system does what the proof assumes.
+checks that the running system does what the proof assumes; the seventh lets measured traffic
+choose among the plans the checker proves.
 
 ### Pillar 1: the planner coarsens soundly, by itself
 
@@ -588,6 +589,94 @@ permanent regression test.
 reproducer. It does not test the checker (link 2 is proved). It does not replace an
 application's business tests: a deed that charges the wrong amount, serially, is not a race.
 
+### Pillar 7: observability and verified concurrency PGO
+
+**The gap it closes.** The planner picks each deed's protection from the design alone. It knows
+that `book_room` and `set_coupon_cap` can wait on each other (`miq contention` prints the pair),
+but not that `book_room` runs 2,000 times a minute and `set_coupon_cap` twice a day. So it cannot
+tell when a lock-free reader that sometimes retries beats a locking one that never does, and the
+author ranks redesigns by what they know of the traffic
+([DESIGNING-FOR-MITHAQ, step 1](DESIGNING-FOR-MITHAQ.md#step-1-measure)).
+
+PGO (profile-guided optimization) is what compilers do with the same problem: run the program,
+record where it spends its time, compile again using the record. Here the record is a workload
+profile, and what is "compiled again" is the choice of protection per deed. The word *verified*
+is the difference: every plan chosen from a profile is proved by `mithaq-check` before it ships,
+exactly as a plan chosen without one.
+
+**What exists in 0.2.** One `Outcome` per request (`mithaq_runtime::observe`): the deed, its
+decision, each lock with its wait, round trips, statements, attempts and retries, the landing,
+the time, and the `#[logged]` request fields; an application attaches its observer with
+`Shop::connect(pool).observed_by(o)` ([ONBOARDING §12](ONBOARDING.md#12-observing-requests)).
+`miq contention` prints the predicted waits. The relay reports nothing yet, and nothing keeps a
+profile.
+
+**Stage 1: observability.**
+
+- **The relay reports its events,** as requests do: each send to an outside store and its answer,
+  each silence, each retry, each ending (which ending deed, on what answer), each deadline
+  reached. An effect stuck behind a silent gateway then shows up as a run of `silence` events on
+  one key, not as a late ending found by hand. Today `Relay::step` returns counts only
+  (`Stepped { claimed, sent, ran, ended, faults }`).
+- **A `ProfileRecorder` observer** writes a `WorkloadProfile` file over a window the operator
+  chooses (the busy hour, not the day): per deed its arrival rate, its refusals by code, its
+  retries and why, its lock waits by key (count, total, high percentiles), and a sample of its
+  hottest key values. Keys are recorded as the landing names them, the names `miq contention`
+  prints, so a measured wait can be matched to a predicted pair.
+- **Optional `otel` and `prometheus` features** export the same as metrics:
+  `mithaq_calls_total{deed,decided}`, `mithaq_lock_wait_seconds{deed,key}` (a histogram),
+  `mithaq_retries_total{deed,why}`, `mithaq_refusals_total{deed,code}`. Off by default: the core
+  depends on neither.
+
+*Done when:* a run of the venue desk's benchmark writes a profile whose per-deed counts equal the
+requests sent; every relay event of the effect test designs is reported once; the observer's cost
+with the recorder on is measured and printed by the benchmark.
+
+**Stage 2: traffic-weighted planning.**
+
+- **A cost per protection.** Each keeper's offer gives store defaults: what a key lock, a row lock,
+  a validation retry, a whole-kind lock costs on that store. A cost is never a correctness input:
+  it only orders candidates the checker will judge.
+- **Weighted by arrival rate.** A deed's cost is its protection's cost times its measured rate,
+  plus what it makes others wait. Example: a profile with `view_room` (a reader) at 5,000 a
+  minute and `rename_room` (a writer) at 3 a minute gives the reader validation (no lock; it
+  retries in the rare minute a rename lands) and the writer the lock, the opposite of what a plan
+  that weighs both alike may pick.
+
+*Done when:* given a profile, the planner prints the cost of each deed's chosen protection and of
+the alternatives it rejected, and on the benchmark's profile it picks a plan at least as fast as
+today's in every scenario.
+
+**Stage 3: verified PGO.**
+
+- **Search.** The planner searches the finite space of protections per deed (none, validation,
+  record, per item, group, owner, whole kind; Pillar 1's ladder) for the cheapest plan under the
+  measured profile. A search may use a solver (weighted MaxSAT, pseudo-boolean optimization):
+  only on the planner side, never in the checker.
+- **Prove.** Every candidate the search returns is exported and judged by `mithaq-check`. A
+  candidate it refuses is dropped and the next is tried; the plan in production is always one the
+  checker passed. An optimality certificate checkable in Lean is a later option, not a
+  requirement: the plan is sound whether or not it is optimal.
+- **Offline only.** Re-planning happens at build time, from a saved profile. The running system
+  never switches plans by itself.
+- **A rolling deploy is checked as one design.** During a deploy, old instances run plan A and new
+  ones plan B against the same tables. Either both plans are judged together, each deed under
+  both of its protections in one design, or the change is rolled out expand-then-contract: first
+  a plan that takes the union of A's and B's protections, then B once no instance runs A.
+- **Re-plan only past thresholds,** measured at peak, with hysteresis so a plan does not flip back
+  and forth. Starting values to calibrate: a retry rate above 5 to 10 % of a deed's requests, a
+  lock wait above 20 to 30 % of its request time, or a predicted gain of 15 to 20 %.
+
+*Done when:* a profile recorded on the benchmark's flash-sale scenario, fed back, yields a plan
+the checker passes, the rolling-deploy check passes from the current plan to it, and the
+scenario's throughput improves by the predicted amount within the measured noise.
+
+**Why it is safe.** The planner is untrusted: whatever it picks, from whatever profile, the
+checker validates before it ships, and the checker reads the design, never the profile. A wrong
+or adversarial profile can make the plan slower; it cannot make it unsound. The one new
+correctness question is the deploy, which is why two plans side by side are checked as a design
+of their own.
+
 ### Order of work, and what "done" means
 
 | Order | Pillar | 0.3 is done on it when |
@@ -598,6 +687,7 @@ application's business tests: a deed that charges the wrong amount, serially, is
 | 4 | Pillar 4, the rule | it is the review checklist for every change to the proof library |
 | 5 | Pillar 5, keepers | both shipped keepers pass one conformance kit written against no store (open); a deployment of two arenas is declared without stand-ins (**done**: `crates/mithaq-pg/tests/outside_stores.rs`); a chain of effects with a compensation in another store is one declared workflow the checker accepts (open, [chains](#chains-of-effects-and-compensations-in-other-stores)) |
 | 6 | Pillar 6, the history harness | the five holes, re-introduced one at a time, each fail; the classics, venue-desk and features corpora and the effect designs run clean under the fixed budget per design |
+| 7 | Pillar 7, observability and verified PGO | the done-when of each of its three stages; stage 1 can start at any time, stages 2 and 3 after Pillar 1's ladder |
 
 L2 comes first because it is the one limit that touches trust in a verdict.
 

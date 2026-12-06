@@ -28,6 +28,7 @@ fn guardrails() {
     t.compile_fail("tests/ui/deed_of_another_app.rs");
     t.pass("tests/ui/typestate_deed_fn.rs");
     t.pass("tests/ui/schema_builder_pass.rs");
+    t.pass("tests/ui/logged_field_pass.rs");
 }
 
 #[test]

@@ -180,7 +180,8 @@ pub fn predict(ix: &Index, traces: &[&DeedTrace], guarantees: &[(Constraint, Vec
                 }
             }
             for c in &p.locks {
-                let from = c.key.iter().map(|(f, e)| format!("{f} = {}", show(e))).collect::<Vec<_>>().join(", ");
+                // a claim with no key holds the whole kind: every request of the deed shares it
+                let from = if c.key.is_empty() { "the kind (no value)".into() } else { c.key.iter().map(|(f, e)| format!("{f} = {}", show(e))).collect::<Vec<_>>().join(", ") };
                 put(format!("{} row", c.kind), t.name, if c.shared { Mode::Shared } else { Mode::Exclusive }, from, format!("claims it (at {})", c.at));
             }
             // the writes: the writers' locks

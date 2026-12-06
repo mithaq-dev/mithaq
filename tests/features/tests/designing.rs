@@ -1425,7 +1425,7 @@ fn measure(name: &str, cat: &Catalog) -> (Option<bool>, BTreeMap<String, String>
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("designing-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    for (file, text) in [("whole.miq", &x.whole), ("controls.miq", &x.controls), ("names.txt", &x.names), ("spans.json", &x.spans)] {
+    for (file, text) in [("whole.miq", &x.whole), ("controls.miq", &x.controls), ("names.txt", &x.names), ("spans.json", &x.spans), ("contention.txt", &x.contention)] {
         std::fs::write(dir.join(file), text).unwrap();
     }
     let passes = mithaq_cli::checker_path().map(|checker| {
@@ -1481,11 +1481,22 @@ fn protected(name: &str, cat: &Catalog, deed: &str, want: &str) {
     assert_eq!(words.get(deed).map(String::as_str), Some(want), "{name}: {deed}'s protection; every deed's: {words:#?}");
 }
 
+/// The waits `miq contention target/tmp/designing-<name>` predicts: each pair of deeds that can
+/// wait on each other, each HOT and each SAME key, as printed.
+fn waits(name: &str) -> Vec<String> {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("designing-{name}"));
+    let text = std::fs::read_to_string(dir.join("contention.txt")).unwrap();
+    text.lines().filter(|l| l.contains(" <-> ") || l.starts_with("HOT ") || l.starts_with("SAME ")).map(String::from).collect()
+}
+
 #[test]
 fn e1_a_delta_needs_no_validation() {
     use e1::redesigned as r;
     protected("e1-ported", &e1::ported::Shop::catalog(), "top_up", "validation");
     protected("e1-redesigned", &Catalog::builder().kind::<r::Wallet>().deed::<r::top_up>().build(), "top_up", "none");
+    // the contention `miq contention` predicts, before and after
+    assert_eq!(waits("e1-ported"), ["top_up <-> top_up: Wallet row, Wallet#row", "SAME Wallet row: top_up (user = request.user)", "SAME Wallet#row: top_up (user = request.user)"]);
+    assert_eq!(waits("e1-redesigned"), ["top_up <-> top_up: Wallet row", "SAME Wallet row: top_up (user = request.user)"]);
     // the trap: answering the new balance holds the wallet again
     protected("e1-answering", &Catalog::builder().kind::<r::Wallet>().deed::<r::top_up_answering>().build(), "top_up_answering", "record Wallet, validation");
 }
@@ -1495,12 +1506,18 @@ fn e2_a_check_kept_by_the_store_drops_the_validation() {
     protected("e2-ported", &e2::ported::Desk::catalog(), "set_cap", "record Coupon, validation");
     // the lock stays: `use_coupon` decides on `cap`, so its writer still waits for it
     protected("e2-redesigned", &e2::redesigned::Desk::catalog(), "set_cap", "record Coupon");
+    // the contention `miq contention` predicts, before and after
+    assert_eq!(waits("e2-ported"), ["set_cap <-> set_cap: Coupon row, Coupon#row", "set_cap <-> use_coupon: Coupon row, Coupon#row", "use_coupon <-> use_coupon: Coupon row, Coupon#row", "SAME Coupon row: set_cap (id = request.coupon)", "SAME Coupon row: use_coupon (id = request.coupon)", "SAME Coupon#row: set_cap (id = request.coupon)", "SAME Coupon#row: use_coupon (id = request.coupon)"]);
+    assert_eq!(waits("e2-redesigned"), ["set_cap <-> set_cap: Coupon row, Coupon#row, clause|coupon_below_used", "set_cap <-> use_coupon: Coupon row, Coupon#row, clause|coupon_below_used", "use_coupon <-> use_coupon: Coupon row, Coupon#row, clause|coupon_below_used", "SAME Coupon row: set_cap (id = request.coupon)", "SAME Coupon row: use_coupon (id = request.coupon)", "SAME Coupon#row: set_cap (id = request.coupon)", "SAME Coupon#row: use_coupon (id = request.coupon)"]);
 }
 
 #[test]
 fn e3_a_unique_index_replaces_the_group_lock() {
     protected("e3-ported", &e3::ported::Social::catalog(), "follow", "group Follow");
     protected("e3-redesigned", &e3::redesigned::Social::catalog(), "follow", "none");
+    // the contention `miq contention` predicts, before and after
+    assert_eq!(waits("e3-ported"), ["follow <-> follow: Follow(followee,follower)", "SAME Follow(followee,follower): follow (followee = request.followee, follower = request.follower)"]);
+    assert_eq!(waits("e3-redesigned"), Vec::<String>::new());
 }
 
 #[test]
@@ -1508,6 +1525,9 @@ fn e4_insert_only_versions_need_no_lock() {
     use e4::redesigned as r;
     protected("e4-ported", &e4::ported::Shop::catalog(), "place_order", "per item Price shared, validation");
     protected("e4-redesigned", &Catalog::builder().kind::<r::PriceVersion>().kind::<r::OrderLine>().deed::<r::place_order>().deed::<r::add_price>().build(), "place_order", "none");
+    // the contention `miq contention` predicts, before and after
+    assert_eq!(waits("e4-ported"), ["place_order <-> set_price: Price#row", "set_price <-> set_price: Price row, Price#row", "SAME Price row: set_price (product = request.product)", "SAME Price#row: set_price (product = request.product)"]);
+    assert_eq!(waits("e4-redesigned"), Vec::<String>::new());
     // the trap: one lookup outside a request list holds nothing and is refused (M0402) today
     let (passes, words) = measure("e4-one", &Catalog::builder().kind::<r::PriceVersion>().kind::<r::OrderLine>().deed::<r::place_one>().deed::<r::add_price>().build());
     assert_eq!(words["place_one"], "none");
@@ -1518,30 +1538,45 @@ fn e4_insert_only_versions_need_no_lock() {
 fn e5_the_unchanging_part_needs_no_lock() {
     protected("e5-ported", &e5::ported::Shop::catalog(), "print_label", "record Product shared");
     protected("e5-redesigned", &e5::redesigned::Shop::catalog(), "print_label", "none");
+    // the contention `miq contention` predicts, before and after
+    assert_eq!(waits("e5-ported"), ["print_label <-> sell: Product row", "sell <-> sell: Product row, Product#row", "SAME Product row: sell (id = request.product)", "SAME Product#row: sell (id = request.product)"]);
+    assert_eq!(waits("e5-redesigned"), ["sell <-> sell: Stock row, Stock#row", "SAME Stock row: sell (product = request.product)", "SAME Stock#row: sell (product = request.product)"]);
 }
 
 #[test]
 fn e6_a_mark_keeps_the_protection_of_the_readers_that_check_it() {
     protected("e6-ported", &e6::ported::Venue::catalog(), "book", "record Room shared, validation");
     protected("e6-redesigned", &e6::redesigned::Venue::catalog(), "book", "record Room shared, validation");
+    // the contention `miq contention` predicts, before and after
+    assert_eq!(waits("e6-ported"), ["close_room <-> close_room: Room row, Room#row", "SAME Room row: close_room (id = request.room)", "SAME Room#row: close_room (id = request.room)"]);
+    assert_eq!(waits("e6-redesigned"), ["book <-> close_room: Room#row", "close_room <-> close_room: Room row, Room#row", "SAME Room row: close_room (id = request.room)", "SAME Room#row: close_room (id = request.room)"]);
 }
 
 #[test]
 fn e7_a_pool_holds_no_coupon() {
     protected("e7-ported", &e7::ported::Desk::catalog(), "use_coupon", "record Coupon, validation");
     protected("e7-redesigned", &e7::redesigned::Desk::catalog(), "use_coupon", "none");
+    // the contention `miq contention` predicts, before and after
+    assert_eq!(waits("e7-ported"), ["use_coupon <-> use_coupon: Coupon row, Coupon#row", "SAME Coupon row: use_coupon (id = request.coupon)", "SAME Coupon#row: use_coupon (id = request.coupon)"]);
+    assert_eq!(waits("e7-redesigned"), ["use_coupon <-> use_coupon: clause|part_below_used"]);
 }
 
 #[test]
 fn e8_a_pinned_selection_holds_one_group() {
     protected("e8-ported", &e8::ported::Notes::catalog(), "add_note", "whole kind Note");
     protected("e8-redesigned", &e8::redesigned::Notes::catalog(), "add_note", "group Note");
+    // the contention `miq contention` predicts, before and after
+    assert_eq!(waits("e8-ported"), ["add_note <-> add_note: Note row, Note(holder)", "HOT Note row: add_note (the kind (no value))", "SAME Note(holder): add_note (holder = request.holder)"]);
+    assert_eq!(waits("e8-redesigned"), ["add_note <-> add_note: Note(holder)", "SAME Note(holder): add_note (holder = request.holder)"]);
 }
 
 #[test]
 fn e9_one_path_and_no_validation() {
     protected("e9-ported", &e9::ported::Stats::catalog(), "count", "validation");
     protected("e9-redesigned", &e9::redesigned::Stats::catalog(), "count", "none");
+    // the contention `miq contention` predicts, before and after
+    assert_eq!(waits("e9-ported"), ["count <-> count: Total row, Total#row", "SAME Total row: count (day = request.day)", "SAME Total#row: count (day = request.day)"]);
+    assert_eq!(waits("e9-redesigned"), ["count <-> count: Total row", "SAME Total row: count (day = request.day)"]);
     let paths = |cat: &Catalog| (cat.deeds[0].trace_paths)(100).paths.len();
     assert_eq!((paths(&e9::ported::Stats::catalog()), paths(&e9::redesigned::Stats::catalog())), (2, 1));
 }
@@ -1550,12 +1585,18 @@ fn e9_one_path_and_no_validation() {
 fn e10_an_opaque_helper_keeps_the_protection() {
     protected("e10-ported", &e10::ported::Shop::catalog(), "add_line", "record Item shared, validation");
     protected("e10-redesigned", &e10::redesigned::Shop::catalog(), "add_line", "record Item shared, validation");
+    // the contention `miq contention` predicts, before and after
+    assert_eq!(waits("e10-ported"), ["add_line <-> reprice: Item#row", "reprice <-> reprice: Item row, Item#row", "SAME Item row: reprice (id = request.item)", "SAME Item#row: reprice (id = request.item)"]);
+    assert_eq!(waits("e10-redesigned"), ["add_line <-> reprice: Item#row", "reprice <-> reprice: Item row, Item#row", "SAME Item row: reprice (id = request.item)", "SAME Item#row: reprice (id = request.item)"]);
 }
 
 #[test]
 fn e12_a_soft_cap_holds_nothing() {
     protected("e12-ported", &e12::ported::Desk::catalog(), "redeem", "record Coupon, group Order");
     protected("e12-redesigned", &e12::redesigned::Desk::catalog(), "redeem", "none");
+    // the contention `miq contention` predicts, before and after
+    assert_eq!(waits("e12-ported"), ["redeem <-> redeem: Coupon row, Order(coupon)", "redeem <-> set_cap: Coupon row", "set_cap <-> set_cap: Coupon row, Coupon#row", "SAME Coupon row: redeem (id = request.coupon)", "SAME Coupon row: set_cap (id = request.coupon)", "SAME Coupon#row: set_cap (id = request.coupon)", "SAME Order(coupon): redeem (coupon = request.coupon)"]);
+    assert_eq!(waits("e12-redesigned"), ["redeem <-> redeem: Order(coupon)", "set_cap <-> set_cap: Coupon row, Coupon#row", "SAME Coupon row: set_cap (id = request.coupon)", "SAME Coupon#row: set_cap (id = request.coupon)", "SAME Order(coupon): redeem (coupon = request.coupon)"]);
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -77,14 +77,22 @@ usage: miq <command> [arguments]
       (target/miq/PACKAGE) is read as it is, with no export. With one argument, its deeds
       are of the package of ./Cargo.toml.
 
+  contention [DIR | PACKAGE]
+      The contention the planner predicts for the catalog, before any load test (the
+      export's contention.txt): each lock key with the deeds that take it, how and from
+      which values; the deeds that can wait on each other (a key both take, one
+      exclusively); HOT keys (taken exclusively with no request value: every request of
+      the deed queues on it); SAME keys (taken exclusively from a request value: requests
+      naming the same value queue on it). With no argument, the package of ./Cargo.toml.
+
   repro CODE | repro <DIR | PACKAGE> DEED
       Prints a test to adapt that forces a code's timeline on Postgres (`Conn::pause`),
       to see the order break under `Strategy::Unprotected`. For a DEED: the test of its
       first refusal, or of the first refused control of it, with the other deed named.
 
   export PACKAGE [--out DIR]
-      Runs the package's `PACKAGE-export` binary: whole.miq, controls.miq, names.txt
-      and spans.json in DIR (default target/miq/PACKAGE).
+      Runs the package's `PACKAGE-export` binary: whole.miq, controls.miq, names.txt,
+      spans.json and contention.txt in DIR (default target/miq/PACKAGE).
 
   inspect <FILE.miq | DIR> [--deed NAME|N] [--item ID] [--flat]
       Prints the text IR as mithaq-check reads it. A DIR means its whole.miq.
@@ -147,6 +155,8 @@ fn main() -> ExitCode {
         ["explain"] => diag::explain(None).map(|t| print!("{t}")).map(|_| true),
         ["explain", code] => diag::explain(Some(code)).map(|t| print!("{t}")).map(|_| true),
         ["show", rest @ ..] => show(rest),
+        ["contention"] => package_here().and_then(|p| contention(&p)),
+        ["contention", target] => contention(target),
         ["repro", rest @ ..] => repro(rest),
         ["export", package, rest @ ..] => export_to(package, rest),
         ["inspect", rest @ ..] => inspect(rest),
@@ -154,7 +164,7 @@ fn main() -> ExitCode {
         ["scrub", "--words"] => scrub_words(),
         ["scrub", dir] => scrub(Path::new(dir)),
         _ => Err(match strs.first() {
-            Some(c) if !["check", "explain", "show", "repro", "export", "inspect", "test", "scrub", "bench"].contains(c) => format!("unknown command `{c}`; the commands: check, show, explain, inspect, repro, export, test, scrub, bench (`miq --help` says what each does)"),
+            Some(c) if !["check", "explain", "show", "contention", "repro", "export", "inspect", "test", "scrub", "bench"].contains(c) => format!("unknown command `{c}`; the commands: check, show, contention, explain, inspect, repro, export, test, scrub, bench (`miq --help` says what each does)"),
             _ => format!("`{}` is missing an argument, or has one too many (`miq --help` shows its form)", strs[0]),
         }),
     };
@@ -534,6 +544,14 @@ fn show(rest: &[&str]) -> Result<bool, String> {
     // every deed is found before any is printed
     let shown = deeds.iter().map(|d| diag::show(&map, d)).collect::<Result<Vec<_>, _>>()?;
     print!("{}", shown.join("\n"));
+    Ok(true)
+}
+
+/// `miq contention [DIR | PACKAGE]`: the export's contention.txt.
+fn contention(target: &str) -> Result<bool, String> {
+    let dir = exported_dir("contention", target)?;
+    let text = std::fs::read_to_string(dir.join("contention.txt")).map_err(|e| format!("contention: {}: {e}: export it again (`miq export PACKAGE --out DIR`)", dir.join("contention.txt").display()))?;
+    print!("{text}");
     Ok(true)
 }
 

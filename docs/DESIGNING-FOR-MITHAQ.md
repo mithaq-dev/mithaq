@@ -63,13 +63,14 @@ Work one deed at a time, in this order.
 ### Step 1: measure
 
 Three commands give a deed's protection. `miq check` gives the verdicts and the coarsest locks;
-`miq show` and `miq inspect` give the rest.
+`miq show` and `miq inspect` give the rest. A fourth, `miq contention`, says who can wait on whom.
 
 | Command | What it shows | Example line |
 |---|---|---|
 | `miq check my-app --all` | verdicts; `whole-kind exclusive locks:` names each deed holding a whole kind; `accepted anomalies:` lists each stale read | `whole-kind exclusive locks: add_note (Note)` |
 | `miq show my-app <deed>` | under `locks its commit takes`, each lock and the line that asks for it | `shared lock  Product  tests/features/tests/designing.rs:563` |
 | `miq inspect target/miq/my-app --deed <deed>` | the `protections:` line: `readSetValidation()` is a validation at commit; `deedProtections()` is none | `protections: deedProtections()` |
+| `miq contention my-app` | the planner's predicted contention: the pairs of deeds that can wait on each other, `HOT` keys (every request of a deed queues on them), `SAME` keys (requests naming one value queue on them); how to read it: [ONBOARDING §9](ONBOARDING.md#reading-miq-contention) | `HOT Note row: add_note (the kind (no value))` |
 
 The protections, from coarsest to lightest:
 
@@ -97,9 +98,20 @@ locks its commit takes (in the whole design; a derived lock comes from the read 
 **Rank** by two things, in this order:
 
 1. **Coarseness:** whole kind first, then owner, group, record, per item, validation.
-2. **How hot the handler is:** among equals, the command your traffic calls most. Mithaq has no
-   contention measure yet ([section 6](#6-what-this-relies-on-that-is-still-missing)), so this is
-   your knowledge of the application.
+2. **What `miq contention` predicts:** among equals, a deed with a `HOT` key first, then one in a
+   waiting pair on a whole kind, then one with a `SAME` key your traffic rushes (one coupon in a
+   flash sale). Each points at an entry:
+
+   | `miq contention` prints | Try |
+   |---|---|
+   | `HOT` on a counter every request writes | a pool of parts ([4.7](#47-one-hot-counter-becomes-a-pool-of-parts)), or a soft cap if the owner accepts it ([4.12](#412-an-exact-cap-becomes-a-soft-cap-class-c-always-asked)) |
+   | `HOT` on a whole kind (`the kind (no value)`), or a waiting pair joined by it | a group or owner lock ([4.8](#48-a-whole-kind-lock-becomes-a-group-or-owner-lock)) |
+   | `SAME` on a record a rush lands on | a pool of parts ([4.7](#47-one-hot-counter-becomes-a-pool-of-parts)) |
+   | a waiting pair between a reader and a writer of a field it does not need held | split the record ([4.5](#45-split-a-record-into-its-unchanging-and-changing-parts)), or insert-only versions ([4.4](#44-edited-reference-data-becomes-insert-only-versions)) |
+
+   It is a prediction from the design, not a measurement: how often a pair waits is still your
+   knowledge of the traffic (or, in production, the `locks` of each `Outcome`:
+   [ONBOARDING §12](ONBOARDING.md#12-observing-requests)).
 
 ### Step 7: the report
 
@@ -222,6 +234,8 @@ Each entry gives:
   [`designing.rs`](../tests/features/tests/designing.rs);
 - the protection before and after, as `miq show` and `miq inspect` print it, asserted by the test
   named;
+- the contention before and after, as `miq contention` prints it, asserted by the same test
+  (entries 11 and 13 have no export there, so none is quoted);
 - the class, what proves the behaviour, and the trap.
 
 | # | Pattern | Protection before | After | Class |
@@ -267,6 +281,9 @@ pub fn top_up(world: &World<Shop>, req: TopUp) -> Result<(), Refuse> {
 ```
 
 - **Protection:** validation (`readSetValidation()`) → none (`deedProtections()`).
+- **Contention** (`miq contention`): `top_up <-> top_up: Wallet row, Wallet#row` → `top_up <->
+  top_up: Wallet row`. The key lock the validation held goes; two top-ups of one wallet still meet
+  on the row the update writes.
 - **Why it is credited:** the deed decides nothing on the old balance, and two deltas commute.
 - **Class A.** Proved by `top_up_twin`; protection asserted by `e1_a_delta_needs_no_validation`.
 - **The trap: answering the new value reads it back.** This deed answers the new balance, and is
@@ -326,6 +343,8 @@ pub fn set_cap(world: &World<Desk>, req: SetCap) -> Result<(), Refuse> {
 ```
 
 - **Protection of `set_cap`:** record `Coupon` and validation → record `Coupon`.
+- **Contention:** does not change. `set_cap <-> use_coupon: Coupon row, Coupon#row` stays, and each
+  pair gains the check's key (`clause|coupon_below_used`).
 - **Why the lock stays:** `use_coupon` decides on `cap` (`c.used < c.cap`), so a writer of `cap`
   must wait for it. The check removes the validation, not the lock.
 - **Class B:** the store keeps a check constraint, and every existing row must already satisfy
@@ -375,6 +394,9 @@ pub fn follow(world: &World<Social>, req: FollowUser) -> Result<(), Refuse> {
 ```
 
 - **Protection:** group `Follow` (the pair `(follower, followee)`) → none.
+- **Contention:** `follow <-> follow: Follow(followee,follower)`, with `SAME
+  Follow(followee,follower)` → no pair and no key: two follows of the same pair no longer queue; the
+  unique index decides.
 - **Class B:** a unique index. **Clean the existing duplicates first,** or the index cannot be
   built; the migration says which row of each duplicate stays.
 - **Proved by** `follow_twin`; asserted by `e3_a_unique_index_replaces_the_group_lock`.
@@ -438,6 +460,8 @@ pub fn add_price(world: &World<Shop>, req: AddPrice) -> Result<(), Refuse> {
 ```
 
 - **Protection of `place_order`:** a shared lock per item on `Price`, and validation → none.
+- **Contention:** `place_order <-> set_price: Price#row` → no pair: an order no longer waits for a
+  price change, nor a price change for an order.
 - **Why it is credited:** a record found by its key in a kind no deed updates or deletes stays at
   that key with the value read (the checker's found-lookup route,
   [ONBOARDING §5](ONBOARDING.md#insert-only-lookups-per-item)).
@@ -527,6 +551,8 @@ pub fn sell(world: &World<Shop>, req: Sell) -> Result<(), Refuse> {
 - **Protection of `print_label`:** a shared lock on `Product` → none. No deed writes `Product`
   any more, so the title read cannot change. `sell` keeps its record lock, now on `Stock`, and no
   longer waits for label printers.
+- **Contention:** `print_label <-> sell: Product row` → gone. What remains is `sell <-> sell: Stock
+  row, Stock#row`: sales of one product still queue on its stock.
 - **Class B:** a new table, filled from the old one's column.
 - **Asserted by** `e5_the_unchanging_part_needs_no_lock`.
 - **Why the plain `require` was not the port.** In the one-table design, `print_label` written with
@@ -583,6 +609,8 @@ pub fn close_room(world: &World<Venue>, req: CloseRoom) -> Result<(), Refuse> {
 
 - **Protection of `book`, measured:** shared lock on `Room` and validation → **the same**. A reader
   that checks the mark reads a field another deed writes, so it is held as before.
+- **Contention:** `close_room <-> close_room: Room row, Room#row` → the same, plus `book <->
+  close_room: Room#row`: the mark is a write to the room that `book`'s hold on it meets.
 - **Class A in behaviour,** if every reader checks the mark with the same refusal (`NoRoom`); the
   new field is a migration (B).
 - **Asserted by** `e6_a_mark_keeps_the_protection_of_the_readers_that_check_it`.
@@ -642,6 +670,9 @@ pub fn use_coupon(world: &World<Desk>, req: UseCoupon) -> Result<(), Refuse> {
 - **Protection:** record `Coupon` and validation → none on the coupon. The store picks a part with
   room and takes that part's row (`FOR UPDATE SKIP LOCKED` on Postgres), so takers spread over the
   parts.
+- **Contention:** `use_coupon <-> use_coupon: Coupon row, Coupon#row` with `SAME Coupon row:
+  use_coupon (id = request.coupon)` → `use_coupon <-> use_coupon: clause|part_below_used` and no
+  `SAME` key: a rush on one coupon no longer queues on one row.
 - **Measured:** 650 takes per second on one record, 4,868 over 16 parts, 12,905 over 64, with no
   overshoot ([ONBOARDING §6](ONBOARDING.md#6-the-three-ways-to-cap-a-counter)).
 - **Class B:** a parts table, and **the existing count split over the parts:** a coupon with
@@ -688,6 +719,9 @@ pub fn add_note(world: &World<Notes>, req: AddNote) -> Result<(), Refuse> {
 - **Protection:** whole kind `Note` (`lock a0 k0 g2 []`; `miq check` prints
   `whole-kind exclusive locks: add_note (Note)`) → group `Note` of that holder
   (`lock a0 k0 g1 [in1]`). Two holders' notes no longer wait for each other.
+- **Contention:** `HOT Note row: add_note (the kind (no value))` → no `HOT` key. `add_note <->
+  add_note: Note(holder)` and `SAME Note(holder)` remain: notes of one holder queue, two holders do
+  not.
 - **Class A.**
 - **Proved by** `add_note_twin`; asserted by `e8_a_pinned_selection_holds_one_group`.
 - **When the records hang off a parent** (a holder's notes, an order's lines), `#[owner]` on the
@@ -730,6 +764,8 @@ pub fn count(world: &World<Stats>, req: Count) -> Result<(), Refuse> {
 - **Protection:** validation → none. **Paths:** 2 → 1 (`miq show` prints `path 1 of 1`). N such
   blocks in a row are 2^N paths before and 1 after
   ([ONBOARDING §7](ONBOARDING.md#keep-the-paths-few)).
+- **Contention:** `count <-> count: Total row, Total#row` → `count <-> count: Total row`. Counts of
+  one day still meet on the row they add to.
 - **Class A.**
 - **Proved by** `count_twin`; asserted by `e9_one_path_and_no_validation`.
 - **The trap: the two branches must end alike.** Here "absent" inserts 1 and "present" adds 1, so
@@ -770,6 +806,8 @@ pub fn add_line(world: &World<Shop>, req: AddLine) -> Result<(), Refuse> {
 
 - **Protection:** shared lock on `Item` and validation → **the same.** Every argument counts as
   read, so `it.price` is protected exactly as before.
+- **Contention:** does not change: `add_line <-> reprice: Item#row` and `reprice <-> reprice: Item
+  row, Item#row` before and after.
 - **What it buys:** the rule lives in one place, and a change of its body does not change the
   design.
 - **Class A.** Asserted by `e10_an_opaque_helper_keeps_the_protection`.
@@ -835,6 +873,9 @@ pub fn redeem(world: &World<Desk>, req: Redeem) -> Result<(), Refuse> {
   accepted anomalies:
     redeem: reads Order (stale): "soft cap: a few uses past the cap are accepted"  --> tests/features/tests/designing.rs:1365:13
   ```
+- **Contention:** `redeem <-> redeem: Coupon row, Order(coupon)`, `redeem <-> set_cap: Coupon row`
+  and `SAME Coupon row: redeem` → `redeem <-> redeem: Order(coupon)` alone: a redemption no longer
+  queues on the coupon's row, nor behind a cap change.
 
 - **Why it is class C:**
   - **T1:** two buyers redeem coupon 7, whose cap is 10; each counts 9 uses.
@@ -937,6 +978,6 @@ Recognise a lock-free shape from this table; do not guess.
 | Missing | What it costs today | What would close it |
 |---|---|---|
 | **Generated twin tests.** They are written by hand. | the generator and the comparison are yours to write; a case they do not generate is not compared | the history harness ([ROADMAP-0.3, Pillar 6](ROADMAP-0.3.md#pillar-6-the-running-system-matches-the-proof-the-history-harness)) would generate states and requests from the catalog, and add concurrency evidence: the committed requests replayed one at a time must give the same answers |
-| **A contention measure.** No protection is weighted by how often it waits. | rank by coarseness and by the paths you know are hot | measured waits per lock, under a real or replayed load |
+| **Measured waits in the ranking.** `miq contention` says who can wait, not how often. | rank by coarseness, then by what it predicts and the traffic you know | the workload profile of [ROADMAP-0.3, Pillar 7](ROADMAP-0.3.md#pillar-7-observability-and-verified-concurrency-pgo): measured waits per key, weighting the plan |
 | **A protection summary in `miq check`.** It prints verdicts, whole-kind locks and anomalies, not each deed's protection. | read `miq show` (locks) and `miq inspect` (`protections:`) per deed | one line per deed in `miq check` |
 | **Found-lookup outside a request list.** One by-key read copied into a write, from a kind other deeds only insert into, holds nothing and is refused `M0402` (`place_one`, [4.4](#44-edited-reference-data-becomes-insert-only-versions)). | keep such a deed as ported | the checker's route for a single lookup; the test fails when it lands |

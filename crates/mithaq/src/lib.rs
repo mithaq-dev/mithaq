@@ -567,6 +567,7 @@ macro_rules! mithaq_scalar {
                     name: name.to_string(),
                     ty: <$t as $crate::Stored>::TY,
                     domain: <$t as $crate::Stored>::domain(),
+                    logged: false,
                 });
             }
             fn flatten(&self, out: &mut ::std::vec::Vec<$crate::Value>) {

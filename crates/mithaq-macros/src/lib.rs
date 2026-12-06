@@ -404,6 +404,9 @@ pub fn derive_stored(item: TokenStream) -> TokenStream {
 /// - Enums with data (matched inside `#[deed]` with ordinary `match req.choice { .. }`)
 /// - Request lists `Vec<I>` where `I: Item` (`#[derive(Item)]`)
 ///
+/// A field marked `#[logged]` is told to the service's observer (`Outcome::logged`, by name, in
+/// order); an unmarked field never is.
+///
 /// # Example
 ///
 /// ```rust,ignore
@@ -411,6 +414,7 @@ pub fn derive_stored(item: TokenStream) -> TokenStream {
 ///
 /// #[derive(Request)]
 /// pub struct BookRoom {
+///     #[logged]
 ///     pub booking: BookingId,
 ///     pub room: RoomId,
 ///     pub day: i64,
@@ -418,7 +422,7 @@ pub fn derive_stored(item: TokenStream) -> TokenStream {
 ///     pub coupon: Option<CouponId>,
 /// }
 /// ```
-#[proc_macro_derive(Request)]
+#[proc_macro_derive(Request, attributes(logged))]
 pub fn derive_request(item: TokenStream) -> TokenStream {
     deed::request(item, false)
 }
