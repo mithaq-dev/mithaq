@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/logo.svg" width="112" alt="Mithaq: the Arabic letter mim"></p>
+
 # Mithaq
 
 **Write the handler. Mithaq derives the cheapest protection that is enough, and proves it is.**
@@ -556,6 +558,10 @@ crate.
 - [docs/PORTING-AND-GAP-REPORT.md](docs/PORTING-AND-GAP-REPORT.md): port an application, clear a
   refusal, report a gap, with recipes for writes to other stores (a charge, a deadline, an upload,
   an adapter of your own). Written for coding agents and people alike.
+- [docs/DESIGNING-FOR-MITHAQ.md](docs/DESIGNING-FOR-MITHAQ.md): after a port passes, redesign it
+  one deed at a time for lighter protection without changing what it does: which changes need no
+  one's approval, twin tests that show nothing else changed, and a catalogue of redesigns with the
+  protection each one saves.
 - [docs/ROADMAP-0.3.md](docs/ROADMAP-0.3.md): why 0.2 refuses some correct shapes, every current
   limit with its workaround, and the plan for 0.3.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the parts, what is proved and what is only tested.

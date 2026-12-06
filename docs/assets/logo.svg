@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Mithaq">
+  <rect width="120" height="120" rx="26" fill="#0f766e"/>
+  <g fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round">
+    <circle cx="66" cy="48" r="18"/>
+    <path d="M57 64 C53 78 47 88 36 96"/>
+  </g>
+</svg>

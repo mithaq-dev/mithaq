@@ -8,6 +8,7 @@ Where to start depends on what you're doing.
 | charge a payment gateway or keep files in an object store from a deed | [ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store) |
 | port such a call, case by case (a charge, a deadline, an avatar, a webhook, an adapter of your own) | [the effects recipes](PORTING-AND-GAP-REPORT.md#effects-in-another-store-recipes) |
 | port an existing application, step by step, and report what doesn't fit | [PORTING-AND-GAP-REPORT.md](PORTING-AND-GAP-REPORT.md) |
+| redesign a passing port, deed by deed, for lighter protection with the same behaviour | [DESIGNING-FOR-MITHAQ.md](DESIGNING-FOR-MITHAQ.md) |
 | understand how the Rust kit and the Lean checker fit, and what is proved | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | know what the proof assumes about the store, and what each adapter must do | [ASSUMPTIONS.md](ASSUMPTIONS.md) |
 | read or write the `.miq` format | [MITHAQ-IR.md](MITHAQ-IR.md) |

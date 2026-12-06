@@ -37,6 +37,9 @@ disagreement in your friction report and go on.
 - New to Mithaq? [ONBOARDING.md](ONBOARDING.md) gives the mental model, the lock ladder and the
   idioms to know before the first deed. This guide is the step-by-step loop and the reference.
 - Why 0.2 refuses some correct shapes, and what 0.3 changes: [ROADMAP-0.3.md](ROADMAP-0.3.md).
+- **Phase 2, once the port passes:** redesign it deed by deed for lighter protection, with the same
+  behaviour proved by a twin test: [DESIGNING-FOR-MITHAQ.md](DESIGNING-FOR-MITHAQ.md). This guide
+  stays phase 1: map the original one to one.
 
 ---
 
@@ -59,6 +62,9 @@ If your team, or your coding agents, are porting a private repository to Mithaq:
      company/product identifiers), run `miq scrub gap-<slug>/` (with `.mithaq-private-words`),
      and open an issue using Mithaq's **Gap Report** template (`gh issue create`), or save
      `gap-<slug>/` for review.
+- After the port passes (phase 2), redesign one deed at a time with Mithaq's
+  `docs/DESIGNING-FOR-MITHAQ.md`: one deed and its twin test per commit; never change an answer or
+  a refusal code; a change of behaviour (class C) is the product owner's decision.
 ```
 
 ---

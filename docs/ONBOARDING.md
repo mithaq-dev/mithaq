@@ -1813,6 +1813,7 @@ That is the safe side: the step is sent again, and the conditional create lands 
 |---|---|
 | [ONBOARDING.md](ONBOARDING.md) | this guide: the model, the idioms, the pitfalls |
 | [PORTING-AND-GAP-REPORT.md](PORTING-AND-GAP-REPORT.md) | the step-by-step loop for porting an application, the refusal-to-fix table, every authoring form, how to report a gap |
+| [DESIGNING-FOR-MITHAQ.md](DESIGNING-FOR-MITHAQ.md) | phase 2 of a port: redesigning deed by deed for lighter protection, each change proved by a twin test, and the catalogue of redesigns |
 | [ROADMAP-0.3.md](ROADMAP-0.3.md) | why 0.2 has the limits it has, and how 0.3 removes them |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | the parts, the headline theorems, what is proved and what is only tested |
 | [ASSUMPTIONS.md](ASSUMPTIONS.md) | every named assumption a pass can rest on: the store's contract |

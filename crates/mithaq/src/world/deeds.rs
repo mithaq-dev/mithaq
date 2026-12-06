@@ -98,8 +98,8 @@ pub trait DeedRequest: Sized + 'static {
 /// A deed's preconditions: `#[derive(Clone, Copy, Preconditions)] enum <Deed>Precondition {.. }`,
 /// in the spec's order. A variant's name is the precondition's in CamelCase (the report prints it
 /// back in snake case); a variant holding another precondition list is a shared part's
-/// preconditions, nested by `From`. `#[tolerate(..)]` and `#[on_mark(..)]` sit on the variants (on
-/// the enum itself: the questions outside every precondition, `cases`).
+/// preconditions, nested by `From`. A deed accepts a stale read with `world.snapshot(query,
+/// reason)`; that read's gap is listed with its precondition.
 pub trait Preconditions: Copy + 'static {
     /// Returns the snake-case name of this precondition.
     fn name(self) -> &'static str;
@@ -160,9 +160,9 @@ pub trait Deed: Named + DeedRequest {
     const FILE: &'static str;
     /// 1-based source line where this deed is declared (`0` if unknown).
     const LINE: u32 = 0;
-    /// The preconditions this deed lets go stale inside their window (`#[tolerate]`).
+    /// The preconditions this deed lets go stale inside their window (from `world.snapshot`).
     const ANOMALIES: &'static [ToleratedAnomaly] = &[];
-    /// Its preconditions' mark policies (`#[mark_policy]`).
+    /// Its preconditions' mark policies.
     fn policies() -> Vec<MarkPolicy> {
         vec![]
     }
@@ -217,8 +217,8 @@ macro_rules! named_deed {
     )*};
 }
 
-/// `#[tolerate(precondition = coupon_has_a_use_left, rule = "", because = "..")]` on a deed. With
-/// `kinds`, only what writes of those kinds do to the precondition is let go.
+/// An accepted gap: what `world.snapshot(query, reason)` records for the precondition it reads
+/// under. With `kinds`, only what writes of those kinds do to the precondition is let go.
 #[derive(Debug, Clone)]
 #[allow(missing_docs)]
 pub struct ToleratedAnomaly {
@@ -232,8 +232,8 @@ pub struct ToleratedAnomaly {
     pub reference: Option<RefAnomaly>,
 }
 
-/// Kernel the `ReferenceGap`: `#[tolerate]`. The field's value is declared as the written values
-/// are; its target is declared, with no default.
+/// The kernel's `ReferenceGap`, for a field holding a key: its target is declared on the kind
+/// (`#[reference(to = K, enforced)]` or `#[reference(to = K, may_be_gone)]`), with no default.
 #[derive(Debug, Clone, Copy)]
 #[allow(missing_docs)]
 pub struct RefAnomaly {
@@ -253,7 +253,7 @@ pub enum StoredBy {
 }
 
 /// Schema-level reference policy declared once on a kind's field (`#[reference(to = K, enforced)]`
-/// or `#[reference(to = K, may_be_gone)]`), eliminating per-deed `#[tolerate(reference = ..)]`.
+/// or `#[reference(to = K, may_be_gone)]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefPolicy {
     /// The kind declaring the reference field.
@@ -269,7 +269,7 @@ pub struct RefPolicy {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` holds no key, so its field is no reference",
     label = "not a field holding a key",
-    note = "`#[tolerate(reference = Kind::field, ..)]` names a field of type `Key<K>` or `Option<Key<K>>`; a plain written value is `written = Kind, fields = [..]`"
+    note = "`#[reference(to = K)]` goes on a field of type `Key<K>` or `Option<Key<K>>`"
 )]
 pub trait RefTo {
     const TO: &'static str;
@@ -288,14 +288,13 @@ pub const fn reference_to<K, T: RefTo>(_: Field<K, T>) -> &'static str {
 
 #[allow(missing_docs)]
 impl ToleratedAnomaly {
-    /// A written value's gap ( `WrittenGap`): `#[tolerate(written = Kind,
-    /// fields = [f, ..], ..)]` names its precondition `value of Kind.f`, and covers the value questions
-    /// of that field at every site (`value of Kind.f (file.rs:n)`).
+    /// A written value's gap (`WrittenGap`): its precondition is named `value of Kind.f`, and it
+    /// covers the value questions of that field at every site (`value of Kind.f (file.rs:n)`).
     pub fn written(&self) -> Option<&'static str> {
         self.precondition.strip_prefix("value of ")
     }
     /// A question of this precondition (`None`: asked outside every precondition, the case selection, which
-    /// the kit names `cases`, as `#[mark_policy(precondition = cases)]` does).
+    /// the kit names `cases`).
     pub fn covers_precondition(&self, p: Option<&str>) -> bool {
         match p {
             Some(l) => self.covers(l),
@@ -309,8 +308,7 @@ impl ToleratedAnomaly {
             // an answer field's gap covers its reads, and a nested answer's fields
             || (self.answer().is_some() && label.strip_prefix(self.precondition).is_some_and(|r| r.starts_with(" (") || r.starts_with('.')))
     }
-    /// An answer field's gap ( `PayloadGap`): `#[tolerate(answer =
-    /// [Answer::field, ..], ..)]` names its precondition `answer Answer.field`.
+    /// An answer field's gap (`PayloadGap`): its precondition is named `answer Answer.field`.
     pub fn answer(&self) -> Option<&'static str> {
         self.precondition.strip_prefix(crate::answer::ANSWER)
     }

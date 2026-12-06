@@ -1,6 +1,6 @@
 //! `world.snapshot(q, "because")`: a read whose staleness the deed accepts. Its decisions and the
 //! fields written from its record are declared tolerated (the deed's accepted anomalies), derived
-//! while tracing: no `#[tolerate(..)]` attribute names them.
+//! while tracing: the call itself is the declaration.
 //!
 //! What is tolerated, in the IR's terms:
 //! - the read's own decision (found or not) is a precondition named by the call's place, declared

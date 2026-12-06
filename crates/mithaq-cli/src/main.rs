@@ -41,7 +41,7 @@ usage: miq <command> [arguments]
                        keep this run's verdicts in FILE, for a later --since
         --deny-anomalies KIND,..
                        fail (exit 1) where a deed accepts a stale read of one of these kinds
-                       (`world.snapshot`, `#[tolerate(..)]`). Every accepted anomaly is listed
+                       (`world.snapshot`). Every accepted anomaly is listed
                        under `accepted anomalies:`, with its reason and line, on every run
         --all          every refusal of a deed or design, not only the first
         --only-refused no `ok` line: the refused deeds and designs, the table, the counts
@@ -427,7 +427,7 @@ fn refusal_line(r: &Value, named: &Named) -> String {
 fn hint(r: &Value) -> Option<&'static str> {
     match (r["item"]["name"].as_str(), r["lack"]["name"].as_str()) {
         (Some("reference"), Some("notNamed")) => Some(
-            "the deed copies a key into a reference field without finding the record it names. Read the target by key inside a precondition (`world.precondition(P::Found, || world.read(Target::by_key(&key)))`), or declare what is promised of it: `#[tolerate(reference = Kind::field, may_be_gone, because = \"..\")]`, or `stored_by = store` with the foreign key in the deployment (docs/PORTING-AND-GAP-REPORT.md, step 2)",
+            "the deed copies a key into a reference field without finding the record it names. Read the target by key before writing its key (`world.require(Target::key(k), Refuse::NoTarget)?`), or declare the field on its kind: `#[reference(to = Target, enforced)]` where the store enforces the foreign key, `#[reference(to = Target, may_be_gone)]` where a dangling key is accepted (docs/ONBOARDING.md §3, Declarations)",
         ),
         _ => None,
     }

@@ -102,7 +102,7 @@ fn protections(ix: &Index, dep: &Deployment, t: &DeedTrace, all: &[&DeedTrace], 
                         deed: t.name.into(),
                         what: "stale answer field",
                         at: a.at.clone(),
-                        text: format!("`{}` is read in another arena and can change before the landing: declare it (`#[tolerate(answer = [..])]`) or read it where the deed lands", a.label.clone().unwrap_or_default()),
+                        text: format!("`{}` is read in another arena and can change before the landing: read it where the deed lands", a.label.clone().unwrap_or_default()),
                     });
                 }
             }
@@ -194,7 +194,7 @@ pub fn accepted(ix: &Index, dep: &Deployment, t: &DeedTrace) -> (Vec<String>, Ve
                 what: "accepted gap names no premise",
                 at: t.file.into(),
                 text: match g.written() {
-                    _ if g.answer().is_some() => format!("#[tolerate(answer = [..])]: no path that lands answers {} with a value read from a record", g.answer().unwrap_or_default()),
+                    _ if g.answer().is_some() => format!("an accepted answer gap: no path that lands answers {} with a value read from a record", g.answer().unwrap_or_default()),
                     Some(f) => format!("#[tolerate(written = ..)]: the deed writes no value of {f} read from a record on any path"),
                     None => format!("#[tolerate(premise = {})]: the deed asks no premise of that name on any path", g.precondition),
                 },
@@ -223,7 +223,7 @@ pub fn accepted(ix: &Index, dep: &Deployment, t: &DeedTrace) -> (Vec<String>, Ve
                     },
                 }
             } else if key_copy {
-                Some(format!("{field} holds a key, a reference: declare it with `reference = {kind}::{field}` and its target (`may_be_gone` or `stored_by = store`)"))
+                Some(format!("{field} holds a key, a reference: declare it on {kind}.{field} with `#[reference(to = ..)]`, adding `enforced` where the store enforces the foreign key or `may_be_gone` where a dangling key is accepted"))
             } else if info.is_some_and(|i| i.message) {
                 Some("a message's field is its payload, which cannot be declared".to_string())
             } else {

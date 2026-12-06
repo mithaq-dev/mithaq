@@ -349,6 +349,89 @@ What remains for 0.3 is what makes the next keeper cheap to write and safe to tr
     | a native outbox key layout | `mithaq_outbox.key` and `mark_key` hold JSON text such as `[["id",{"Text":"…"}]]`; typed columns would let an operator query them directly |
     | an async `OutsideStore::records` (**done**, unreleased) | a selection over an object store no longer lists it on a thread of its own, blocking its caller; the listing is async like `land` and `read`, and a failed listing is an error |
 
+#### Chains of effects, and compensations in other stores
+
+**The workflow it is about.** Many backends run several steps in other stores, where a later
+step depends on an earlier one and a failure late must undo what happened early. A shop: charge
+the card at a payment gateway, then reserve stock at a warehouse service, then email a receipt;
+if the stock cannot be reserved, refund the card.
+
+**What 0.2 accepts.** Each step is its own effect, started by its own deed, with its own mark and
+endings:
+
+- **One effect per deed.** A deed (each branch of it) sends at most one effect; a second is
+  refused: `M0700`, `Sagas / twoSagas`.
+- **An ending only ends.** An ending deed (`done_by`, `done_within`, `undone_on_rejection_by`)
+  settles its effect's mark and may write this application's records; it may not start another
+  effect: `M0700`, `Sagas / opensAndEnds` (the checker's `sagaBranchRefusals`, `Check/Sagas.lean`;
+  the refused recipe `void_order` in `tests/features/tests/effect_recipes.rs`).
+- **An undo is on this side only.** A compensation undoes this application's records (release
+  the seat, mark the order refused). A compensation that is itself a step in another store, such
+  as a refund sent to the gateway, is refused (`endingKind`: an ending sends no compensatable
+  message).
+
+**What that means for the shop, today.**
+
+1. `place_order` reserves the order in the database and sends the charge (effect 1).
+2. The charge lands; its ending `confirm_payment` sets `Order.paid = true`. It cannot send the
+   stock request itself.
+3. Something outside Mithaq (a job, a queue consumer, the webhook handler, a workflow engine)
+   notices "paid and not yet reserved" and calls a second deed, `reserve_stock`, which sends the
+   stock request (effect 2).
+4. The warehouse refuses. The ending of effect 2 marks the order "stock failed". It cannot send
+   the refund.
+5. Your code again notices "stock failed, not yet refunded" and calls a third deed,
+   `refund_order`, which sends the refund (effect 3).
+
+Each step is checked, and each effect is sent safely after its commit. What is left to your code:
+
+- **the sequencing:** nothing in Mithaq starts step 2 after step 1's ending; a forgotten trigger
+  leaves orders paid and never reserved, and no check reports it;
+- **the policy across steps:** "a failed reservation refunds the card" lives in your job, not in a
+  declaration the checker can see; that every failure path ends somewhere is not checked;
+- **the bookkeeping:** the "paid, not yet reserved" and "failed, not yet refunded" states are
+  fields you add and query yourself.
+
+**Why the checker refuses chains today.** Its model of effects (`Kernel/Contract/Sagas.lean`)
+proves one effect at a time: each effect, once sent, reaches one of its endings within its
+bound. A chain asks two things that model cannot state:
+
+- **That the chain ends.** An ending that starts another effect can start one whose ending starts
+  the first again; the model has no bound on the length of a chain.
+- **What a failure late does to the steps before it.** "If the stock fails, refund the card" is a
+  rule about the whole chain; the model has no place to declare it, so it cannot check that every
+  failure path reaches an ending.
+
+**What 0.3 would add.**
+
+- **A declared chain:** the effects of one workflow in order, each step's success starting the
+  next, with a bounded length:
+
+  ```rust
+  // a sketch of the shape, not an API yet
+  impl Workflow for Checkout {
+      fn plan(w: Unplanned<Self>) -> impl Planned<Self> {
+          w.step(Charge)                      // effect 1
+           .then(ReserveStock)                // started by effect 1's success
+           .then(SendReceipt)
+           .on_failure_of(ReserveStock, undo(Charge, by = Refund)) // a refund at the gateway
+      }
+  }
+  ```
+
+- **Compensations in other stores:** an undo that is itself a step (a refund, a cancel), with its
+  own answer to silence, sent by the relay like any effect.
+- **The relay runs the chain:** the next step is written in the same commit as the previous
+  step's ending, so a crash between steps loses nothing and no outside trigger is needed.
+- **The checker proves the chain:** it has a bounded length, every failure path reaches an ending
+  (completed, or every earlier step undone), and each step keeps the guarantees a single effect has
+  today. This extends the kernel's model of effects and its proof; it is not a rule on top of it.
+
+**Done when** the shop above is one declared workflow that `miq check` accepts; removing the
+refund from its failure path is refused, naming the failure path left without an ending; and a
+relay test kills the process between every pair of steps and finds each order completed or fully
+undone.
+
 [The onboarding guide](ONBOARDING.md#proposing-a-new-adapter) has the steps for proposing a keeper
 today.
 
@@ -468,7 +551,7 @@ application's business tests: a deed that charges the wrong amount, serially, is
 | 2 | Pillar 1, auto-coarsening | no refusal remains whose only fix is "take a coarser lock"; `unnamed locks` is zero on every suite; every coarsening prints a note |
 | 3 | Pillar 3, paths | N sequential upserts trace one path; no suite deed exceeds the path warning |
 | 4 | Pillar 4, the rule | it is the review checklist for every change to the proof library |
-| 5 | Pillar 5, keepers | both shipped keepers pass one conformance kit written against no store (open); a deployment of two arenas is declared without stand-ins (**done**: `crates/mithaq-pg/tests/outside_stores.rs`) |
+| 5 | Pillar 5, keepers | both shipped keepers pass one conformance kit written against no store (open); a deployment of two arenas is declared without stand-ins (**done**: `crates/mithaq-pg/tests/outside_stores.rs`); a chain of effects with a compensation in another store is one declared workflow the checker accepts (open, [chains](#chains-of-effects-and-compensations-in-other-stores)) |
 | 6 | Pillar 6, the history harness | the five holes, re-introduced one at a time, each fail; the classics, venue-desk and features corpora and the effect designs run clean under the fixed budget per design |
 
 L2 comes first because it is the one limit that touches trust in a verdict.

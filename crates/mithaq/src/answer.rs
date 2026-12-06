@@ -1,8 +1,7 @@
 //! A deed's answer, traced (as corrected): each field of the answer type (`#[derive(Answer)]`) is
 //! known as a function of what the run read. On a path that writes, every read an answer field
 //! comes from is noted as a read the decision depends on ("as read"), so the planner protects it as
-//! it protects a written value, unless the deed declares the field a snapshot (`#[tolerate(answer =
-//! [Answer::field,..], because = "..")]`). A path that writes nothing commits nothing: its answer
+//! it protects a written value. A path that writes nothing commits nothing: its answer
 //! is the one moment its reads were.
 
 #![allow(missing_docs)]
