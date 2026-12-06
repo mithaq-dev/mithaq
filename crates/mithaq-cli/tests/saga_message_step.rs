@@ -1,5 +1,8 @@
 //! A saga whose step is a declared message (`#[message(arena = ..)]`): sent to the arena it
 //! names, and the saga and its endings exported with it.
+//!
+//! Written with the deprecated `OutboxEntry`, kept for its release (`Effect` replaces it).
+#![allow(deprecated)]
 
 use mithaq::hooks::{message, Duration, FieldName, ForwardRecovery, Int, NotUndetermined, Observed, OnRejection, OutboxEntry, Text};
 use mithaq::prelude::*;

@@ -118,6 +118,7 @@ pub(crate) mod answer;
 pub(crate) mod arena_predicate;
 mod bridge;
 pub(crate) mod concrete;
+pub(crate) mod effect;
 mod handles;
 mod items;
 pub(crate) mod machine;
@@ -157,7 +158,7 @@ pub use model::Value;
 pub use reply::{Answer, IntoSym, Out, Tree};
 pub use run::{ensure, require, Filter};
 pub use schema::{
-    AppSchema, AppSpec, Field, FieldProvided, IndexSchema, IntoRecord, KeeperKind, KindKey,
+    AppSchema, AppSpec, EachDeed, Field, FieldProvided, IndexSchema, IntoRecord, KeeperKind, KindKey,
     KindSchema, KindSpec, NewRecord, Outside, Promises, RefMode, RefSchema, ReferenceTarget, SetSpec, StoreDef,
     UniqueSchema,
 };
@@ -182,6 +183,11 @@ pub mod hooks {
         no_state, Illegal, Joint, Machine, MachineState, Moves, StateMachine,
     };
     pub use crate::model::Absent;
+    pub use crate::effect::{
+        CancelFirst, CancelWins, Effect, Ends, GiveUp, HonoursDeadline, KeepAsking, MarkedIn, MayUndo,
+        NoEnding, NothingToUndo, OncePerKey, Plan, Planned, UndoesOnSilence, Unplanned, WaitsUnbounded,
+    };
+    #[allow(deprecated)]
     pub use crate::outbox::{
         AbsentForm, Compensated, CompensationUnder, Deadline, Ended, EndingUnder, EndingsUnder,
         ForwardRecovery, FromEnded, MarkWrite, NoMark, NotCompensated, NotUndetermined, Observed,
@@ -215,7 +221,7 @@ pub mod support {
     pub use crate::answer::{answer_record, AnswerValue};
     pub use crate::handles::{enter_verbs, V2_SITE};
     pub use crate::model::{Atom, Expr, Value};
-    pub use crate::outbox::SpecOf;
+    pub use crate::outbox::{EndedProbe, NotFromEnded, SpecOf, ViaFromEnded};
     pub use crate::reply::{scalar_decode, scalar_tree};
     pub use crate::run::{decide, enter_part};
     pub use crate::schema::{
@@ -298,6 +304,7 @@ pub mod inspect {
         bin_val, Absent, AggOp, Asked, Atom, BinOp, Branch, CallFn, CmpOp, Ending, Expr, Lit,
         LockRef, Outcome, Over, Party, PathModel, ReadRef, SelRef, Src, Step, Value, Write, W,
     };
+    #[allow(deprecated)]
     pub use crate::outbox::{AbsentForm, OutboxEntry, SpecOf};
     pub use crate::registry::{with_registry, Registry};
     pub use crate::trace::{

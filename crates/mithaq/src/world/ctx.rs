@@ -952,36 +952,66 @@ impl<D: Deed> World<D> {
 
     /// A step owed after its mark, declared once by `O` (`crate::outbox`). Outside every
     /// listed site: refused at request time, as `write`.
-    #[deprecated(note = "this write is not indexed: call it as `world.outbox(..)` inside `#[deed]` or `#[deed_part]`")]
+    #[deprecated(note = "declare an `Effect` and call `world.send(effect, step, mark)` inside `#[deed]` or `#[deed_part]`")]
+    #[allow(deprecated)]
     #[track_caller]
     pub fn outbox<O: OutboxEntry>(&self, step: impl StepWrite<O::Step>, mark: impl MarkWrite<O::Mark>) -> Written {
-        self.outbox_in::<O>(None, step.spec(), Some(mark.spec()), Location::caller())
+        self.effect_in(None, step.spec(), mark.spec(), outbox_lowered::<O>(), Location::caller())
     }
 
     /// A listed site's outbox entry (the macros rewrite `world.outbox::<O>(..)` to this).
     /// Its mark is named by the call, `<file:line:col>/mark`: a write of its own wherever it is written.
     #[doc(hidden)]
+    #[allow(deprecated)]
     #[track_caller]
     pub fn outbox_at<O: OutboxEntry>(&self, site: &'static Site, step: impl StepWrite<O::Step>, mark: impl MarkWrite<O::Mark>) -> Written {
-        self.outbox_in::<O>(Some(site), step.spec(), Some(mark.spec()), Location::caller())
+        self.effect_in(Some(site), step.spec(), mark.spec(), outbox_lowered::<O>(), Location::caller())
     }
 
     /// A step owed with no mark (`type Mark = NoMark`): the checker reports it.
-    #[deprecated(note = "this write is not indexed: call it as `world.outbox_unmarked(..)` inside `#[deed]` or `#[deed_part]`")]
+    #[deprecated(note = "declare an `Effect` with `type Mark = NoMark` and call `world.send(effect, step, NoMark)` inside `#[deed]` or `#[deed_part]`")]
+    #[allow(deprecated)]
     #[track_caller]
     pub fn outbox_unmarked<O: OutboxEntry<Mark = NoMark>>(&self, step: impl StepWrite<O::Step>) -> Written {
-        self.outbox_in::<O>(None, step.spec(), None, Location::caller())
+        self.effect_in(None, step.spec(), None, outbox_lowered::<O>(), Location::caller())
     }
 
     #[doc(hidden)]
+    #[allow(deprecated)]
     #[track_caller]
     pub fn outbox_unmarked_at<O: OutboxEntry<Mark = NoMark>>(&self, site: &'static Site, step: impl StepWrite<O::Step>) -> Written {
-        self.outbox_in::<O>(Some(site), step.spec(), None, Location::caller())
+        self.effect_in(Some(site), step.spec(), None, outbox_lowered::<O>(), Location::caller())
     }
 
-    /// The builder chain `outbox` expands to: the write, its mark, the party's lease, at-most-once
-    /// and absent form, then the endings and compensation, in the order the chain wrote them.
-    fn outbox_in<O: OutboxEntry>(&self, site: Option<&'static Site>, step: Spec, mark: Option<Spec>, loc: &'static Location<'static>) -> Written {
+    /// Sends `effect`: `step` is recorded with this commit and sent to the other store afterwards,
+    /// and `mark` (the in-flight record, or `NoMark`) is written with the commit. Both writes are
+    /// spelled here; `send` adds none. Call it inside `#[deed]` or `#[deed_part]`, which index it.
+    ///
+    /// ```rust,ignore
+    /// world.send(
+    ///     PayForBooking,
+    ///     Charge::insert(Charge::new().id(req.payment).amount(req.price)),
+    ///     Payment::insert(Payment::new().id(req.payment).booking(req.booking).amount(req.price)),
+    /// );
+    /// ```
+    #[deprecated(note = "this write is not indexed: call it as `world.send(..)` inside `#[deed]` or `#[deed_part]`")]
+    #[track_caller]
+    pub fn send<E: Effect>(&self, effect: E, step: impl StepWrite<E::Step>, mark: impl MarkWrite<E::Mark>) {
+        let _ = effect;
+        self.effect_in(None, step.spec(), mark.spec(), crate::effect::lowered::<E>(), Location::caller());
+    }
+
+    /// A listed site's effect (the macros rewrite `world.send(..)` to this).
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn send_at<E: Effect>(&self, site: &'static Site, effect: E, step: impl StepWrite<E::Step>, mark: impl MarkWrite<E::Mark>) {
+        let _ = effect;
+        self.effect_in(Some(site), step.spec(), mark.spec(), crate::effect::lowered::<E>(), Location::caller());
+    }
+
+    /// The builder chain an effect expands to: the write, its mark, the party's lease, at-most-once
+    /// and absent form, then the endings and the undo, in their order.
+    fn effect_in(&self, site: Option<&'static Site>, step: Spec, mark: Option<Spec>, l: &'static Lowered, loc: &'static Location<'static>) -> Written {
         if let (Some(s), Mode::Trace) = (site, mode()) {
             REACHED.with(|r| r.borrow_mut().insert(s.id.to_string()));
         }
@@ -989,28 +1019,17 @@ impl<D: Deed> World<D> {
         if let Some(m) = mark {
             w = w.after_mark_at(m, format!("{}/mark", site_text(loc)));
         }
-        if let Some(l) = O::LEASE {
-            w = w.leased(l);
-        }
-        if O::AT_MOST_ONCE {
-            w = w.at_most_once();
-        }
-        if let Some(a) = <O::Absent as AbsentForm>::FORM {
-            w = w.absent(a);
-        }
         // the declaration the step is written under: the export's saga (IR)
-        let name = std::any::type_name::<O>().rsplit("::").next().unwrap_or("");
         w.party(|p| {
-            p.saga = name;
-            p.open = if O::OPEN_WHILE_ABSENT.is_empty() {
-                &[]
-            } else {
-                Box::leak(O::OPEN_WHILE_ABSENT.iter().map(|f| f.0).collect::<Vec<_>>().into_boxed_slice())
-            };
-            p.undetermined = <O::UndeterminedBy as UndeterminedUnder<O::Absent>>::undetermined();
+            p.lease_us = l.lease_us;
+            p.at_most_once = l.at_most_once;
+            p.absent = l.absent.clone();
+            p.saga = l.saga;
+            p.open = l.open;
+            p.undetermined = l.undetermined;
         });
-        for e in <O::EndedBy as EndingsUnder<O::Absent>>::endings().into_iter().chain(<O::CompensatedBy as CompensationUnder<O::Absent>>::compensation()) {
-            w.ending(e);
+        for e in &l.endings {
+            w.ending(e.clone());
         }
         w
     }

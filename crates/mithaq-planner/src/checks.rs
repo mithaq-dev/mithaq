@@ -742,7 +742,7 @@ pub fn effects(dep: &Deployment, t: &DeedTrace) -> (Vec<String>, Vec<Finding>) {
                 Step::Deciding => {
                     if a != d {
                         refuse(&w.at, "compensated effect without mark", format!(
-                            "{} of {kind} lands in arena {a}, not in {d} where the deed decides: the effect is compensated (kernel effect/mark, effect/ending). Name its mark and its endings: `world.write(..).after_mark(<a write in {d}>).ended_by(Completion::<Deed>::within(..))`",
+                            "{} of {kind} lands in arena {a}, not in {d} where the deed decides: the effect is compensated (kernel effect/mark, effect/ending). Declare it as an effect (`impl Effect`, its endings in `plan`) and send it with its mark: `world.send(Effect, <this write>, <a write in {d}>)`",
                             w.write.op()
                         ));
                     } else if let Write::Message { kind, .. } = &w.write {
@@ -774,7 +774,7 @@ pub fn effects(dep: &Deployment, t: &DeedTrace) -> (Vec<String>, Vec<Finding>) {
                             }
                         }
                         None => {
-                            refuse(&w.at, "owed write without a mark", format!("{} of {kind} is ended but has no mark: name it with `.after_mark(..)`", w.write.op()));
+                            refuse(&w.at, "owed write without a mark", format!("{} of {kind} is ended but has no mark: give the effect one, `type Mark = <a kind in {d}>`, written with `world.send(Effect, step, mark)`", w.write.op()));
                             false
                         }
                     };
@@ -786,7 +786,7 @@ pub fn effects(dep: &Deployment, t: &DeedTrace) -> (Vec<String>, Vec<Finding>) {
                     let forward = party.absent == Some(Absent::DriveForward);
                     if let Some(e) = endings.iter().find(|e| e.within_us <= 0 && !(e.observed && forward)) {
                         if e.observed {
-                            refuse(&w.at, "ending without a bound", format!("the ending by {} is by observation, with no bound: only an effect that drives forward on absent waits for its observer unbounded (declare `.absent(Absent::DriveForward)`, or a bound)", e.deed));
+                            refuse(&w.at, "ending without a bound", format!("the ending by {} is by observation, with no bound: only an effect that drives forward on absent waits for its observer unbounded (start the effect's plan with `.keep_asking(lease)`, or name a bound: `.done_within(bound, deed)`)", e.deed));
                         } else {
                             refuse(&w.at, "ending without a bound", format!("the ending by {} has no constant bound: an eventual ending without a window is not an ending", e.deed));
                         }
@@ -795,14 +795,14 @@ pub fn effects(dep: &Deployment, t: &DeedTrace) -> (Vec<String>, Vec<Finding>) {
                     // party declares its absent form, with no default
                     let compensated = endings.iter().any(|e| !e.completion);
                     if a != d && compensated && party.absent.is_none() {
-                        refuse(&w.at, "undeclared absent form", format!("{} of {kind} calls the party of {a} and can be compensated, but declares no absent form: `.absent(Absent::DriveForward | Absent::Tombstone | Absent::Deadline(..))` (kernel observed::an_undeclared_absent_form_is_refused)", w.write.op()));
+                        refuse(&w.at, "undeclared absent form", format!("{} of {kind} calls the party of {a} and can be compensated, but declares no absent form: start the effect's plan with `.keep_asking(lease)`, `.give_up_after(deadline)` or `.cancel_first()` (kernel observed::an_undeclared_absent_form_is_refused)", w.write.op()));
                     }
                     if forward {
                         if let Some(e) = endings.iter().find(|e| !e.completion && !e.observed) {
-                            refuse(&w.at, "compensating absent while driving forward", format!("the compensation by {} is taken on a bound, so also where the party was found absent; driving forward compensates only on a definite rejection: `Compensation::<..>::on_rejection()` (kernel observed::compensating_absent_while_driving_forward_is_refused)", e.deed));
+                            refuse(&w.at, "compensating absent while driving forward", format!("the compensation by {} is taken on a bound, so also where the party was found absent; driving forward compensates only on a definite rejection: `.undone_on_rejection_by(deed)` (kernel observed::compensating_absent_while_driving_forward_is_refused)", e.deed));
                         }
                         if !party.at_most_once {
-                            refuse(&w.at, "driving forward without at most once", format!("{} of {kind} is asked again on absent: that converges on one act only where the party acts at most once per key; declare it, `.at_most_once()` (kernel observed::driving_forward_converges, Assumption::AtMostOncePerKey)", w.write.op()));
+                            refuse(&w.at, "driving forward without at most once", format!("{} of {kind} is asked again on absent: that converges on one act only where the party acts at most once per key; declare its store so, `#[store(.., once_per_key)]` (kernel observed::driving_forward_converges, Assumption::AtMostOncePerKey)", w.write.op()));
                         }
                     }
                     let kw = dep.keeper(&a).map(|k| k.offer.width).unwrap_or(0);

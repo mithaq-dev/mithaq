@@ -1,0 +1,25 @@
+error[E0277]: this effect was declared with `.nothing_to_undo()`, and names an undo
+  --> tests/ui/effect_undo_after_nothing_to_undo.rs:51:85
+   |
+51 |         e.nothing_to_undo().done_within(Duration::from_secs(3600), confirm_payment).undone_on_rejection_by(confirm_payment)
+   |                                                                                     ^^^^^^^^^^^^^^^^^^^^^^ an undo needs to know what happens when the store gives no answer
+   |
+   = help: the trait `MayUndo` is not implemented for `NothingToUndo`
+   = note: start the plan with `.keep_asking(..)`, `.give_up_after(..)` or `.cancel_first()` instead
+help: the following other types implement trait `MayUndo`
+  --> src/effect.rs
+   |
+   | impl MayUndo for KeepAsking {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `KeepAsking`
+   | impl MayUndo for GiveUp {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^ `GiveUp`
+   | impl MayUndo for CancelFirst {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `CancelFirst`
+note: required by a bound in `Plan::<E, S, N>::undone_on_rejection_by`
+  --> src/effect.rs
+   |
+   |     pub fn undone_on_rejection_by<D: Deed>(mut self, _deed: D) -> Self
+   |            ---------------------- required by a bound in this associated function
+   |     where
+   |         S: MayUndo,
+   |            ^^^^^^^ required by this bound in `Plan::<E, S, N>::undone_on_rejection_by`

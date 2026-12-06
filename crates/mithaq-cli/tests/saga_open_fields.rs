@@ -1,6 +1,9 @@
 //! An outbox entry open while fields of its mark are absent (`OutboxEntry::OPEN_WHILE_ABSENT`),
 //! declared from Rust: the kind's fields name themselves (`Payment::settled_at.erase()`) and the
 //! export gives the saga its open fields.
+//!
+//! Written with the deprecated `OutboxEntry`, kept for its release (`Effect` replaces it).
+#![allow(deprecated)]
 
 use mithaq::hooks::{Duration, FieldName, ForwardRecovery, NotUndetermined, Observed, OnRejection, OutboxEntry};
 use mithaq::prelude::*;

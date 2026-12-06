@@ -80,6 +80,14 @@ pub fn store(attr: TokenStream, item: TokenStream) -> TokenStream {
                 ::core::option::Option::Some(::mithaq::Outside { keeper: #keeper_name, promises: ::mithaq::Promises { #(#flags),* } });
         }
     };
+    // the bounds an effect's plan asks of its store (`keep_asking` needs `OncePerKey`, ..)
+    let bounds = [("once_per_key", "OncePerKey"), ("honours_deadline", "HonoursDeadline"), ("cancel_wins", "CancelWins")]
+        .iter()
+        .filter(|(p, _)| promised.contains(p))
+        .map(|(_, t)| {
+            let t = format_ident!("{}", t);
+            quote!(impl ::mithaq::hooks::#t for #name {})
+        });
     quote! {
         #s
         impl ::mithaq::Arena for #name {
@@ -89,6 +97,7 @@ pub fn store(attr: TokenStream, item: TokenStream) -> TokenStream {
         impl ::mithaq::StoreDef for #name {
             const KEEPER: ::mithaq::KeeperKind = #keeper;
         }
+        #(#bounds)*
     }
     .into()
 }
@@ -1494,6 +1503,11 @@ pub fn app(input: TokenStream) -> TokenStream {
                     #(.constraints([<#constraints as ::mithaq::support::ConstraintDef>::def()]))*
                     #(.arena_predicates([<#arena_predicates as ::mithaq::ArenaPredicateDef>::def()]))*
                     .build()
+            }
+
+            fn each_deed<V: ::mithaq::EachDeed>(v: &mut V) {
+                let _ = &v;
+                #(v.deed::<#deeds>();)*
             }
         }
 

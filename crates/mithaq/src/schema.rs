@@ -244,6 +244,29 @@ pub trait AppSpec: StoreDef + Sized {
     fn validate_isolation() -> Result<(), crate::world::IsolationError> {
         Self::catalog().check_isolation()
     }
+
+    /// Calls `v.deed::<D>()` for each deed of `app!`, typed: how a runtime (the relay) finds the
+    /// deeds it can run itself.
+    fn each_deed<V: EachDeed>(v: &mut V) {
+        let _ = v;
+    }
+}
+
+/// A visitor of an application's deeds by type ([`AppSpec::each_deed`]).
+///
+/// ```rust,ignore
+/// struct Names(Vec<&'static str>);
+/// impl EachDeed for Names {
+///     fn deed<D: mithaq::Deed>(&mut self) {
+///         self.0.push(D::NAME);
+///     }
+/// }
+/// let mut n = Names(vec![]);
+/// Records::each_deed(&mut n);
+/// ```
+pub trait EachDeed {
+    /// Visits deed `D`.
+    fn deed<D: crate::Deed>(&mut self);
 }
 
 // ---------------------------------------------------------------------------

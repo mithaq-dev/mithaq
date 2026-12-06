@@ -1,0 +1,36 @@
+error[E0277]: `fn() {settle}` is not a deed
+  --> tests/ui/effect_ending_not_a_deed.rs:51:56
+   |
+51 |         e.keep_asking(Duration::from_secs(30)).done_by(settle)
+   |                                                ------- ^^^^^^ not a `#[deed]`
+   |                                                |
+   |                                                required by a bound introduced by this call
+   |
+   = help: the trait `Deed` is not implemented for fn item `fn() {settle}`
+   = note: a deed is a function marked `#[deed]`, named by that function: `.done_by(confirm_payment)`, `app.run(confirm_payment, req)`
+help: the trait `Deed` is implemented for `confirm_payment`
+  --> tests/ui/effect_ending_not_a_deed.rs:39:1
+   |
+39 | #[deed]
+   | ^^^^^^^
+note: required by a bound in `Plan::<E, S, N>::done_by`
+  --> src/effect.rs
+   |
+   |     pub fn done_by<D: Deed>(self, _deed: D) -> Plan<E, S, Ends>
+   |                       ^^^^ required by this bound in `Plan::<E, S, N>::done_by`
+   = note: this error originates in the attribute macro `deed` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `fn() {settle}` is not a deed
+  --> tests/ui/effect_ending_not_a_deed.rs:51:9
+   |
+51 |         e.keep_asking(Duration::from_secs(30)).done_by(settle)
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a `#[deed]`
+   |
+   = help: the trait `Deed` is not implemented for fn item `fn() {settle}`
+   = note: a deed is a function marked `#[deed]`, named by that function: `.done_by(confirm_payment)`, `app.run(confirm_payment, req)`
+help: the trait `Deed` is implemented for `confirm_payment`
+  --> tests/ui/effect_ending_not_a_deed.rs:39:1
+   |
+39 | #[deed]
+   | ^^^^^^^
+   = note: this error originates in the attribute macro `deed` (in Nightly builds, run with -Z macro-backtrace for more info)

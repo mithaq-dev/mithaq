@@ -49,6 +49,10 @@ mod util;
 ///   - `honours_deadline`: no first commit after the deadline a request names;
 ///   - `cancel_wins`: a cancel by the key refuses a later create.
 ///
+///   Three of them allow an effect's answer to silence (`mithaq::hooks::Effect`): `once_per_key`
+///   allows `e.keep_asking(..)`, `honours_deadline` allows `e.give_up_after(..)`, and `cancel_wins`
+///   allows `e.cancel_first()`; elsewhere each is a compile error.
+///
 /// Pair `#[store]` with `#[kind(in = MyStore, ..)]`, `#[deed]`, and [`app!`].
 ///
 /// # Example

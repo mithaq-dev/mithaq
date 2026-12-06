@@ -1,0 +1,16 @@
+error[E0277]: this effect names no ending
+  --> tests/ui/effect_no_ending.rs:50:36
+   |
+50 |     fn plan(e: Unplanned<Self>) -> impl Planned<Self> {
+   |                                    ^^^^^^^^^^^^^^^^^^ nothing completes it
+51 |         e.keep_asking(Duration::from_secs(30)).open_while_absent(Payment::settled_at)
+   |         ----------------------------------------------------------------------------- return type was inferred to be `Plan<PayForBooking, KeepAsking, NoEnding>` here
+   |
+   = note: add `.done_by(deed)` (after `.keep_asking(..)`) or `.done_within(duration, deed)`
+help: the trait `mithaq::hooks::Planned<PayForBooking>` is not implemented for `Plan<PayForBooking, KeepAsking, NoEnding>`
+      but it is implemented for `Plan<PayForBooking, KeepAsking, Ends>`
+  --> src/effect.rs
+   |
+   | impl<E: Effect, S> Planned<E> for Plan<E, S, Ends> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `Ends`, found `NoEnding`

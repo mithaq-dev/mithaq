@@ -173,11 +173,11 @@ impl<D: Named, const S: i64> CompensationUnder<Undeclared> for Compensated<D, S>
     }
 }
 
-/// The mark of a step that has none (`world.outbox_unmarked::<S>(write)`): the checker reports it, as
-/// it reported an ending with no `.after_mark(..)`.
-pub struct NoMark;
+pub use crate::effect::NoMark;
 
-/// One outbox entry, declared once.
+/// One outbox entry, declared once. Deprecated: declare an [`Effect`](crate::hooks::Effect) and
+/// send it with `world.send(effect, step, mark)`; kept for one release.
+#[deprecated(note = "declare an `Effect` (`impl Effect for X { type Step; type Mark; fn plan(..) }`) and send it with `world.send(X, step, mark)`")]
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a declared `OutboxEntry`",
     label = "implement `OutboxEntry` for `{Self}` with `Step`, `Mark`, `Absent`, `EndedBy`, `CompensatedBy`, and `UndeterminedBy`"
@@ -222,6 +222,20 @@ pub trait OutboxEntry: 'static {
     }
 }
 
+/// What an `OutboxEntry` lowers to, once per type: the values `world.send` takes from a plan.
+#[allow(deprecated)]
+pub(crate) fn outbox_lowered<O: OutboxEntry>() -> &'static crate::effect::Lowered {
+    crate::effect::Lowered::cached(std::any::TypeId::of::<O>(), || crate::effect::Lowered {
+        saga: std::any::type_name::<O>().rsplit("::").next().unwrap_or(""),
+        lease_us: O::LEASE.map(|l| l.constant_us()),
+        at_most_once: O::AT_MOST_ONCE,
+        absent: <O::Absent as AbsentForm>::FORM,
+        open: if O::OPEN_WHILE_ABSENT.is_empty() { &[] } else { Box::leak(O::OPEN_WHILE_ABSENT.iter().map(|f| f.0).collect::<Vec<_>>().into_boxed_slice()) },
+        undetermined: <O::UndeterminedBy as UndeterminedUnder<O::Absent>>::undetermined(),
+        endings: <O::EndedBy as EndingsUnder<O::Absent>>::endings().into_iter().chain(<O::CompensatedBy as CompensationUnder<O::Absent>>::compensation()).collect(),
+    })
+}
+
 /// A write of kind `K`, as the kind's constructors make it (`K::insert(..)`, `K::delete_if_present(..)`).
 pub struct SpecOf<K>(pub(crate) Spec, PhantomData<K>);
 impl<K> SpecOf<K> {
@@ -238,23 +252,23 @@ impl<K> From<SpecOf<K>> for Spec {
 
 /// The step as written: a write of the step's kind.
 #[diagnostic::on_unimplemented(
-    message = "the outbox entry's step is a write of `{K}`, not `{Self}`",
+    message = "the effect sends a write of `{K}`, not `{Self}`",
     label = "not a write of the step's kind `{K}`",
-    note = "the outbox entry declares the kind written at the party (`type Step = {K}`)"
+    note = "the effect declares the kind written at the other store (`type Step = {K}`)"
 )]
 pub trait StepWrite<K> {
     /// Extracts the underlying write specification.
     fn spec(self) -> Spec;
 }
-/// The mark as written: an insert or a change of a record of the mark's kind.
+/// The mark as written: an insert or a change of a record of the mark's kind, or `NoMark`.
 #[diagnostic::on_unimplemented(
-    message = "the step's mark is a write of `{K}`, not `{Self}`",
+    message = "the effect's in-flight record is a write of `{K}`, not `{Self}`",
     label = "not a write of the mark's kind `{K}`",
-    note = "the outbox entry declares its mark's kind (`type Mark = {K}`); the mark commits with the deciding message"
+    note = "the effect declares its mark's kind (`type Mark = {K}`); an effect with no in-flight record takes `NoMark`"
 )]
 pub trait MarkWrite<K> {
-    /// Extracts the underlying write specification.
-    fn spec(self) -> Spec;
+    /// Extracts the underlying write specification; `None` for `NoMark`.
+    fn spec(self) -> Option<Spec>;
 }
 impl<K: Kind> StepWrite<K> for SpecOf<K> {
     fn spec(self) -> Spec {
@@ -267,13 +281,18 @@ impl<K: Kind> StepWrite<K> for SetSpec<K> {
     }
 }
 impl<K: Kind> MarkWrite<K> for SpecOf<K> {
-    fn spec(self) -> Spec {
-        self.0
+    fn spec(self) -> Option<Spec> {
+        Some(self.0)
     }
 }
 impl<K: Kind> MarkWrite<K> for SetSpec<K> {
-    fn spec(self) -> Spec {
-        self.into()
+    fn spec(self) -> Option<Spec> {
+        Some(self.into())
+    }
+}
+impl MarkWrite<NoMark> for NoMark {
+    fn spec(self) -> Option<Spec> {
+        None
     }
 }
 
@@ -319,7 +338,7 @@ impl Ended {
 }
 
 /// A request the relay can build for an ending deed: implement it on the deed's request type, and
-/// give the deed to the relay (`app.relay().ends(confirm_payment)`). An ending deed whose request
+/// the relay (`app.relay()`) runs the deed where an effect's plan names it. An ending deed whose request
 /// does not implement it is left to the application (a webhook handler calls
 /// `app.run(confirm_payment, req)`).
 ///
@@ -334,4 +353,31 @@ pub trait FromEnded: Sized {
     /// The request, or `None` where this ending cannot be built from `e` (the relay then leaves it
     /// to the application).
     fn from_ended(e: &Ended) -> Option<Self>;
+}
+
+/// `#[deed]`'s probe for [`FromEnded`] on a request type: `(&&EndedProbe::<R>::NEW).from_ended_fn()`
+/// picks [`ViaFromEnded`] where `R: FromEnded` and [`NotFromEnded`] otherwise (method lookup
+/// tries `&&EndedProbe` before `&EndedProbe`). Rust has no specialization; this needs a concrete `R`.
+#[doc(hidden)]
+pub struct EndedProbe<R>(PhantomData<R>);
+impl<R> EndedProbe<R> {
+    pub const NEW: Self = EndedProbe(PhantomData);
+}
+#[doc(hidden)]
+pub trait ViaFromEnded<R> {
+    fn from_ended_fn(&self) -> Option<fn(&Ended) -> Option<crate::Req<R>>>;
+}
+impl<R: FromEnded + crate::Request + 'static> ViaFromEnded<R> for &EndedProbe<R> {
+    fn from_ended_fn(&self) -> Option<fn(&Ended) -> Option<crate::Req<R>>> {
+        Some(|e| R::from_ended(e).map(crate::Req::new))
+    }
+}
+#[doc(hidden)]
+pub trait NotFromEnded<R> {
+    fn from_ended_fn(&self) -> Option<fn(&Ended) -> Option<crate::Req<R>>>;
+}
+impl<R> NotFromEnded<R> for EndedProbe<R> {
+    fn from_ended_fn(&self) -> Option<fn(&Ended) -> Option<crate::Req<R>>> {
+        None
+    }
 }

@@ -2,6 +2,7 @@
 use crate::concrete::{self as cc, CSnap};
 use crate::model::*;
 use crate::outbox::*;
+use crate::effect::{Effect, Lowered};
 use crate::trace::*;
 use crate::values::*;
 use std::collections::HashMap;

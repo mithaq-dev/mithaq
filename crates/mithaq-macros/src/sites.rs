@@ -164,16 +164,18 @@ impl VisitMut for SiteVisitor<'_> {
             return;
         }
         let method_str = node.method.to_string();
+        // `world.send(Effect, step, mark)` is indexed as `outbox`, past its first argument
+        let send = method_str == "send" && node.turbofish.is_none() && node.args.len() == 3;
         if self.is_param(&node.receiver)
-            && node.turbofish.is_some()
-            && matches!(method_str.as_str(), "outbox" | "outbox_unmarked" | "queue" | "lift")
+            && (send || node.turbofish.is_some() && matches!(method_str.as_str(), "outbox" | "outbox_unmarked" | "queue" | "lift"))
         {
-            let writes = if matches!(method_str.as_str(), "outbox" | "outbox_unmarked") {
+            let writes = if send || matches!(method_str.as_str(), "outbox" | "outbox_unmarked") {
                 let mut ws = Vec::new();
-                if let Some(step) = node.args.first() {
+                let first = usize::from(send);
+                if let Some(step) = node.args.iter().nth(first) {
                     site_writes(step.to_token_stream(), false, &mut ws);
                 }
-                if let Some(mark) = node.args.get(1) {
+                if let Some(mark) = node.args.iter().nth(first + 1) {
                     site_writes(mark.to_token_stream(), true, &mut ws);
                 }
                 if ws.iter().all(|w| w.mark) {

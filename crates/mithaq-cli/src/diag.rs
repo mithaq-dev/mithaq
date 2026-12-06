@@ -374,7 +374,11 @@ pub const PAGES: &[Page] = &[
         plain: "A deed owes an effect outside its own store, and the design does not say how that effect is marked, ended or undone.",
         timeline: &["{a} commits and owes the effect", "the effect is sent, and the process stops before it is marked", "nothing says whether to send it again, end it or undo it"],
         consequence: "an effect is lost or made twice.",
-        fixes: &["see `OutboxEntry` in the rustdoc (`cargo doc -p mithaq --open`): the entry's mark, its ending and its compensation"],
+        fixes: &[
+            "declare the effect once, `impl Effect for X { type Step; type Mark; fn plan(e) }`, and send it from the deed: `world.send(X, step, mark)`, the mark written with the decision",
+            "start its plan with what happens on no answer: `e.keep_asking(lease)` (a store declared `once_per_key`), `.give_up_after(deadline)` or `.cancel_first()`; `.nothing_to_undo()` where nothing is undone",
+            "name its endings by their deeds: `.done_by(deed)` or `.done_within(bound, deed)`, then `.undone_on_rejection_by(deed)` and `.stuck_after(bound, deed)`; see `Effect` in the rustdoc (`cargo doc -p mithaq --open`)",
+        ],
     },
     Page {
         code: "M0800",

@@ -1,5 +1,7 @@
-//! The relay on Postgres, on the feature case `pay_for_booking` with the gateway fake: every run
-//! counts the gateway's charges.
+//! The relay on Postgres, on the feature case `pay_for_booking` written with the effect API
+//! (`pay_for_booking_send`) with the gateway fake: every run counts the gateway's charges. The
+//! relay finds its three ending deeds itself: the plan names them, and their requests implement
+//! `FromEnded`.
 //!
 //! 1. The happy path: a booking's charge is sent, lands, and the relay runs `confirm_payment`.
 //! 2. A decline: the relay runs `cancel_unpaid_booking`, the booking goes.
@@ -17,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mithaq_features::pay_for_booking::{book_paid_room, cancel_unpaid_booking, confirm_payment, flag_stuck, BookPaidRoom, BookingId, PaymentId, Payments, Records};
+use mithaq_features::pay_for_booking_send::{book_paid_room, BookPaidRoom, BookingId, PaymentId, Payments, Records};
 use mithaq_pg::pg::{Pg, Pool};
 use mithaq_pg::relay::Relay;
 use mithaq_pg::PostgresStore;
@@ -133,15 +135,15 @@ fn the_relay_sends_each_owed_charge_once_and_runs_its_ending() {
                     (app, db)
                 }
             };
-            let relay = |app: &mithaq_pg::PgApp<Records>| -> Relay { app.relay().ends(confirm_payment).ends(cancel_unpaid_booking).ends(flag_stuck) };
+            let relay = |app: &mithaq_pg::PgApp<Records>| -> Relay { app.relay() };
             let row = "SELECT state, attempts::text, last, mark_kind, mark_key, saga FROM mithaq_outbox";
             let payment = "SELECT (settled_at IS NOT NULL)::text, (flagged_at IS NOT NULL)::text, (SELECT count(*) FROM bookings)::text FROM payments";
 
             // 1. the happy path
             let gate = Gate::new(0.0);
             let (app, db) = start("relay_happy", gate.clone()).await;
+            // every ending the plan names is run by the relay: none is left to the application
             assert_eq!(relay(&app).left_to_app(), Vec::<&str>::new());
-            assert_eq!(app.relay().left_to_app(), ["cancel_unpaid_booking", "confirm_payment", "flag_stuck"]);
             assert_eq!(app.run(book_paid_room, book(1)).await.unwrap(), Ok(()));
             let mark = format!(r#"[["id",{{"Text":"{}"}}]]"#, pay(1));
             assert_eq!(one(&db, row).await, [s("owed"), s("0"), None, s("Payment"), s(&mark), s("PayForBooking")]);

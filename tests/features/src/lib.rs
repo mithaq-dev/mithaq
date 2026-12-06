@@ -17,7 +17,10 @@ pub mod name_per_owner;
 pub mod nullable_lock;
 pub mod one_marked;
 pub mod parent_lock_children;
+/// Written with the deprecated `OutboxEntry`, pinned by `golden/pay_for_booking.miq`.
+#[allow(deprecated)]
 pub mod pay_for_booking;
+pub mod pay_for_booking_send;
 pub mod unique_name;
 pub mod whole_lock;
 

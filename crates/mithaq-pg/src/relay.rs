@@ -5,7 +5,7 @@
 //!
 //! ```ignore
 //! let app = Records::connect(pool).with(gateway).await?;
-//! let relay = app.relay().ends(confirm_payment).ends(cancel_unpaid_booking).ends(flag_stuck);
+//! let relay = app.relay();      // runs each ending deed whose request implements `FromEnded`
 //! let stop = relay.stopper();
 //! let thread = relay.spawn();    // its own thread, in the application's process
 //! // ..
@@ -17,8 +17,8 @@
 //! runtime of the application's own, run it with `tokio::task::spawn_local(relay.run())` inside a
 //! `LocalSet`, as `app.run(..)` is. A worker binary is the same call: connect, `relay()`, `run()`.
 //!
-//! An ending deed runs from the relay only where its request implements
-//! [`FromEnded`] and it was given with [`Relay::ends`]; any other ending
+//! The relay finds the ending deeds itself: an effect's plan names them, and of the deeds in
+//! `app!` it runs those whose request implements [`FromEnded`]. Any other ending
 //! is the application's (a webhook handler calls `app.run(confirm_payment, req)`), and
 //! [`Relay::left_to_app`] lists them. A row so left waits for its next bound (`flag_stuck` a day on,
 //! which the deed's own precondition refuses once the application ended it).
@@ -53,9 +53,11 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use mithaq::hooks::{Ended, FromEnded};
+use mithaq::hooks::Ended;
+#[cfg(doc)]
+use mithaq::hooks::FromEnded;
 use mithaq::inspect::{kind_info, Isolation, Value};
-use mithaq::{Answer as DeedAnswer, AppSpec, Deed, Out, Rejection as _, Req, Request as DeedRequest};
+use mithaq::{AppSpec, Deed, EachDeed, Rejection as _};
 use mithaq_runtime::outside::{Answer, Landing};
 use mithaq_runtime::relay::{act, after, left, next_bound, Act, Row, SagaDecl, State};
 
@@ -125,34 +127,34 @@ pub struct Relay {
 static RELAYS: AtomicU64 = AtomicU64::new(0);
 
 impl<S: AppSpec> PgApp<S> {
-    /// The application's relay, with no ending deed yet ([`Relay::ends`]). Each call makes a relay
-    /// with its own name: several may run at once, in one process or several.
+    /// The application's relay: it runs every ending deed of `app!` whose request implements
+    /// [`FromEnded`]. Each call makes a relay with its own name: several may run at once, in one
+    /// process or several.
     pub fn relay(&self) -> Relay {
         let traces: Vec<mithaq::inspect::DeedTrace> = S::catalog().deeds.iter().map(|d| (d.trace_paths)(20_000)).collect();
         let plans = mithaq_planner::export::sagas::declarations(&traces).into_iter().map(|d| (d.name, d)).collect();
         let me = format!("relay-{}-{}", std::process::id(), RELAYS.fetch_add(1, Ordering::SeqCst));
-        Relay { pool: self.pool().clone(), cx: self.cx().clone(), plans, runners: BTreeMap::new(), me, hold_us: 30_000_000, batch: 64, every: std::time::Duration::from_secs(1), stop: Stop(Default::default()) }
+        let mut runners = Runners(BTreeMap::new());
+        S::each_deed(&mut runners);
+        Relay { pool: self.pool().clone(), cx: self.cx().clone(), plans, runners: runners.0, me, hold_us: 30_000_000, batch: 64, every: std::time::Duration::from_secs(1), stop: Stop(Default::default()) }
     }
 }
 
-impl Relay {
-    /// The relay runs `deed` where an effect's plan names it, with a request built by
-    /// [`FromEnded`].
-    pub fn ends<D, R, A>(mut self, _deed: D) -> Self
-    where
-        D: Deed<Req = Req<R>, Answer = Out<A>> + 'static,
-        R: DeedRequest + FromEnded + 'static,
-        A: DeedAnswer,
-    {
-        let run: Runner = Box::new(|cx, pool, e| {
+/// The deeds whose request the relay can build ([`Deed::from_ended`]), each as a [`Runner`].
+struct Runners(BTreeMap<&'static str, Runner>);
+
+impl EachDeed for Runners {
+    fn deed<D: Deed>(&mut self) {
+        let Some(build) = D::from_ended() else { return };
+        let run: Runner = Box::new(move |cx, pool, e| {
             Box::pin(async move {
-                let r = R::from_ended(e)?;
+                let r = build(e)?;
                 let strat = match D::ISOLATION {
                     Isolation::Planned => Strategy::Planned,
                     Isolation::Serializable => Strategy::Serializable,
                 };
                 let mut conn = pool.take().await;
-                let (stats, out) = crate::pg::execute::<D>(cx, &mut conn, &Req::new(r), strat).await;
+                let (stats, out) = crate::pg::execute::<D>(cx, &mut conn, &r, strat).await;
                 Some(match out {
                     Some(Ok(_)) => Ok(format!("{} ran", D::NAME)),
                     Some(Err(rej)) => Ok(format!("{} refused {}", D::NAME, rej.code())),
@@ -160,10 +162,11 @@ impl Relay {
                 })
             })
         });
-        self.runners.insert(D::NAME, run);
-        self
+        self.0.insert(D::NAME, run);
     }
+}
 
+impl Relay {
     /// How long a claim holds a row (default 30 s): a relay that dies while sending leaves the row
     /// to another after this; a send must answer within it.
     pub fn holding(mut self, d: std::time::Duration) -> Self {
@@ -183,8 +186,8 @@ impl Relay {
         self
     }
 
-    /// The ending deeds the effects' plans name that this relay does not run (none given with
-    /// [`Relay::ends`]): the application requests them.
+    /// The ending deeds the effects' plans name that this relay does not run (their request does
+    /// not implement [`FromEnded`]): the application requests them.
     pub fn left_to_app(&self) -> Vec<&str> {
         let mut out: Vec<&str> = self.plans.values().flat_map(|p| p.endings.iter().map(|e| e.deed.as_str()).chain(p.undetermined.map(|u| u.0))).filter(|d| !self.runners.contains_key(d)).collect();
         out.sort();

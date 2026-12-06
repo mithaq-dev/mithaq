@@ -1,0 +1,20 @@
+error[E0277]: `Mail` is not declared to act at most once per key, so asking it again could act twice
+  --> tests/ui/effect_keep_asking_not_once_per_key.rs:51:11
+   |
+51 |         e.keep_asking(Duration::from_secs(30)).done_by(confirm_payment)
+   |           ^^^^^^^^^^^ `.keep_asking(..)` re-sends the step until the store answers
+   |
+help: the trait `OncePerKey` is not implemented for `Mail`
+  --> tests/ui/effect_keep_asking_not_once_per_key.rs:10:1
+   |
+10 | pub struct Mail;
+   | ^^^^^^^^^^^^^^^
+   = note: if the store deduplicates by key, declare it: `#[store(.., once_per_key)]`; otherwise choose `.give_up_after(..)` or `.cancel_first()`
+note: required by a bound in `Unplanned::<E>::keep_asking`
+  --> src/effect.rs
+   |
+   |     pub fn keep_asking(self, lease: Duration) -> Plan<E, KeepAsking, NoEnding>
+   |            ----------- required by a bound in this associated function
+   |     where
+   |         <E::Step as Kind>::Arena: OncePerKey,
+   |                                   ^^^^^^^^^^ required by this bound in `Unplanned::<E>::keep_asking`

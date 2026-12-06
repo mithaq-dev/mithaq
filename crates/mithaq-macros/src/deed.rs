@@ -1125,6 +1125,11 @@ pub fn deed(attr: TokenStream, item: TokenStream) -> TokenStream {
             fn decide_req(req: &::mithaq::Req<#req_ty>) -> ::core::result::Result<::mithaq::Out<#ans>, #rej> {
                 #support::decide::<#name, #req_ty, #ans>(req, #name::run_deed)
             }
+            fn from_ended() -> ::core::option::Option<fn(&::mithaq::hooks::Ended) -> ::core::option::Option<::mithaq::Req<#req_ty>>> {
+                #[allow(unused_imports)]
+                use #support::{NotFromEnded as _, ViaFromEnded as _};
+                (&&#support::EndedProbe::<#req_ty>::NEW).from_ended_fn()
+            }
         }
     }
     .into()

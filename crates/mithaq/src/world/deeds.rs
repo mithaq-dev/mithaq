@@ -135,6 +135,11 @@ pub enum Isolation {
 
 /// A deed: its request type, `#[deed] impl Deed for Req { type In; type Answer; type
 /// Rejection; type Precondition; fn decide(&self, world: &World<Self>) }`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a deed",
+    label = "not a `#[deed]`",
+    note = "a deed is a function marked `#[deed]`, named by that function: `.done_by(confirm_payment)`, `app.run(confirm_payment, req)`"
+)]
 pub trait Deed: Named + DeedRequest {
     /// The arena it decides in: its world writes only kinds kept there.
     type In: Arena;
@@ -184,6 +189,12 @@ pub trait Deed: Named + DeedRequest {
         let mut v = Self::Precondition::policies();
         v.extend(Self::policies());
         v
+    }
+    /// How the relay builds this deed's request when an effect it ends ends: `Some` where the
+    /// request implements [`FromEnded`](crate::hooks::FromEnded) (`#[deed]` finds it), else `None`.
+    #[doc(hidden)]
+    fn from_ended() -> Option<fn(&crate::hooks::Ended) -> Option<Self::Req>> {
+        None
     }
     /// The decision over the request as the caller holds it.
     /// On a path that writes, the reads its answer's fields come from are noted.

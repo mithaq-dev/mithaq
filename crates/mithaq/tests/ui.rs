@@ -20,6 +20,11 @@ fn guardrails() {
     t.compile_fail("tests/ui/none_on_required_field.rs");
     t.compile_fail("tests/ui/owned_for_each_direct_delete.rs");
     t.compile_fail("tests/ui/lock_shared_filter.rs");
+    t.compile_fail("tests/ui/effect_keep_asking_not_once_per_key.rs");
+    t.compile_fail("tests/ui/effect_no_ending.rs");
+    t.compile_fail("tests/ui/effect_undo_after_nothing_to_undo.rs");
+    t.compile_fail("tests/ui/effect_ending_not_a_deed.rs");
+    t.compile_fail("tests/ui/effect_undone_within_while_keep_asking.rs");
     t.pass("tests/ui/typestate_deed_fn.rs");
     t.pass("tests/ui/schema_builder_pass.rs");
 }
