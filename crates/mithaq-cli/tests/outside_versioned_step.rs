@@ -1,16 +1,18 @@
-//! A versioned replace sent from a deed deciding in the database: the checker refuses it, and
-//! accepting it needs a change to the checker (not made here).
+//! A versioned replace sent from a deed deciding in the database: kept where it lands for a
+//! snapshot read, refused for a plain read and for every shape missing one condition.
 //!
 //! `trim_snapshot` reads `File` from the object store as a snapshot (its staleness accepted),
 //! then sends `File::put(..)` carrying the version it read (`.version(f.version)`). At run time
 //! the relay sends it after the deed's commit and the store lands it only at that version; a
-//! conflict is answered by the effect's ending (`swap_refused`), never by refusing the deed.
+//! conflict is answered by the effect's rejection ending (`swap_refused`), never by refusing the
+//! deed. The exporter conditions the step on that version (`ifVersion: r0.3 key .0`), and the
+//! checker keeps the copied version where it lands (`keptAtLanding`, the named assumption
+//! `stepLandsOnlyAtItsVersion`).
 //!
-//! The checker sees a message whose payload copies a field of a read the deed holds no lock on
-//! (`send a1 k10000 {.., .3 = r0.3}`) and refuses it (`readNotLocked`, at the outbox entry). It
-//! has no form for "a value the receiving store re-checks when the step lands": that is a rule
-//! of the checker (Lean), so this design is pinned refused. `trim_read` (a plain read) is refused
-//! at its precondition too.
+//! `trim_read` (a plain read) stays refused at its precondition and its outbox entry: a plain read
+//! never becomes eventual. Refused too: a step to another file (`trim_other`), a copied size beside
+//! the version (`trim_size`), a copied size with a version not read (`trim_blind`), and, on the text,
+//! the same design without the rejection ending or without the store's version clause.
 use mithaq::hooks::{Effect, Ended, FromEnded, Planned, Unplanned};
 use mithaq::prelude::*;
 
@@ -63,7 +65,9 @@ impl Effect for ReplaceFile {
 #[derive(Request)]
 pub struct Trim {
     pub key: FileKey,
+    pub other: FileKey,
     pub blob: BlobId,
+    pub at: String,
 }
 
 #[deed]
@@ -79,6 +83,30 @@ pub fn trim_snapshot(world: &World<Records>, req: Trim) -> Result<(), Refuse> {
     let f = world.snapshot(File::key(req.key), "the replace lands only at the version read").ok_or(Refuse::NotUploaded)?;
     world.ensure(f.size > 100, Refuse::Big)?;
     world.send(ReplaceFile, File::put(File::new().key(req.key).staged(req.blob).size(100).version(f.version)), Swap::insert(Swap::new().key(req.key)));
+    Ok(())
+}
+
+#[deed]
+pub fn trim_other(world: &World<Records>, req: Trim) -> Result<(), Refuse> {
+    let f = world.snapshot(File::key(req.key), "the replace lands only at the version read").ok_or(Refuse::NotUploaded)?;
+    world.ensure(f.size > 100, Refuse::Big)?;
+    world.send(ReplaceFile, File::put(File::new().key(req.other).staged(req.blob).size(100).version(f.version)), Swap::insert(Swap::new().key(req.key)));
+    Ok(())
+}
+
+#[deed]
+pub fn trim_size(world: &World<Records>, req: Trim) -> Result<(), Refuse> {
+    let f = world.snapshot(File::key(req.key), "the replace lands only at the version read").ok_or(Refuse::NotUploaded)?;
+    world.ensure(f.size > 100, Refuse::Big)?;
+    world.send(ReplaceFile, File::put(File::new().key(req.key).staged(req.blob).size(f.size).version(f.version)), Swap::insert(Swap::new().key(req.key)));
+    Ok(())
+}
+
+#[deed]
+pub fn trim_blind(world: &World<Records>, req: Trim) -> Result<(), Refuse> {
+    let f = world.snapshot(File::key(req.key), "the replace lands only at the version read").ok_or(Refuse::NotUploaded)?;
+    world.ensure(f.size > 100, Refuse::Big)?;
+    world.send(ReplaceFile, File::put(File::new().key(req.key).staged(req.blob).size(f.size).version(req.at)), Swap::insert(Swap::new().key(req.key)));
     Ok(())
 }
 
@@ -113,23 +141,43 @@ pub fn swap_refused(world: &World<Records>, req: Ending) -> Result<(), Refuse> {
 app! {
     pub Records {
         kinds: [Swap, File],
-        deeds: [trim_read, trim_snapshot, swapped, swap_refused],
+        deeds: [trim_read, trim_snapshot, swapped, swap_refused, trim_other, trim_size, trim_blind],
     }
 }
 
+/// One refusal per line: `item lack: read z`.
+fn lines(rs: &[serde_json::Value]) -> Vec<String> {
+    rs.iter().map(|r| format!("{} {}: read {}", r["item"]["tag"].as_str().unwrap_or("?"), r["lack"]["tag"].as_str().unwrap_or("?"), r["lack"]["read"])).collect()
+}
+
 #[test]
-fn the_checker_refuses_a_step_carrying_a_version_read_elsewhere() {
+fn a_snapshot_read_s_version_is_kept_where_its_step_lands() {
     let x = mithaq_cli::export(&Records::catalog(), &mithaq_pg::deployment(&[("Swap", "swaps")], &[])).unwrap_or_else(|e| panic!("exports: {e:?}"));
-    assert!(x.whole.contains("send a1 k10000 {.0 = in0, .1 = in1, .2 = 100, .3 = r0.3}"), "the step carries the version read: {}", x.whole);
+    assert_eq!(x.deeds, ["trim_read", "trim_snapshot", "swapped", "swap_refused", "trim_other", "trim_size", "trim_blind"]);
+    assert!(x.whole.contains("send a1 k10000 {.0 = in0, .1 = in2, .2 = 100, .3 = r0.3}"), "the step carries the version read: {}", x.whole);
+    assert!(x.whole.contains("ifVersion: r0.3 key .0"), "the step is conditioned on it: {}", x.whole);
+    assert!(x.whole.contains("\"versionMatch\""), "the object store offers the version clause");
     let Some(checker) = mithaq_cli::checker_path() else {
         eprintln!("skipped: mithaq-check is not built");
         return;
     };
     let answer = mithaq_cli::check_batch(&checker, &x.whole).expect("mithaq-check answers").remove(0);
     let (by_deed, rest) = mithaq_cli::refusals_by_deed(&answer, x.deeds.len());
-    let at = |rs: &Vec<serde_json::Value>| rs.iter().map(|r| format!("{} {}: read {}", r["item"]["tag"].as_str().unwrap_or("?"), r["lack"]["tag"].as_str().unwrap_or("?"), r["lack"]["read"])).collect::<Vec<_>>();
-    assert_eq!(x.deeds, ["trim_read", "trim_snapshot", "swapped", "swap_refused"]);
-    assert_eq!(at(&by_deed[0]), ["precondition readNotLocked: read 0", "outbox readNotLocked: read 0"]);
-    assert_eq!(at(&by_deed[1]), ["outbox readNotLocked: read 0"], "the snapshot's version, sent");
+    assert_eq!(lines(&by_deed[0]), ["precondition readNotLocked: read 0", "outbox readNotLocked: read 0"], "a plain read stays refused");
+    assert!(by_deed[1].is_empty(), "the snapshot's version, kept where it lands: {:?}", by_deed[1]);
     assert!(by_deed[2].is_empty() && by_deed[3].is_empty() && rest.is_empty(), "{by_deed:?} {rest:?}");
+    assert_eq!(lines(&by_deed[4]), ["outbox readNotLocked: read 0"], "a step to another file");
+    assert_eq!(lines(&by_deed[5]), ["outbox readNotLocked: read 0"], "a copied size beside the version");
+    assert_eq!(lines(&by_deed[6]), ["outbox readNotLocked: read 0"], "a copied size, a version not read");
+    assert_eq!(answer["keptAtLanding"], serde_json::json!([{ "deed": 1, "outbox": 0, "read": 0 }]), "named: {answer}");
+
+    // the same text without the rejection ending, or without the store's version clause: refused
+    for (what, from, to) in [("no rejection ending", "onRejection: compensate", "onRejection: none"), ("no version clause", ", \"versionMatch\"", "")] {
+        let text = x.whole.replace(from, to);
+        assert_ne!(text, x.whole, "{what}: the text changed");
+        let answer = mithaq_cli::check_batch(&checker, &text).expect("mithaq-check answers").remove(0);
+        let (by_deed, _) = mithaq_cli::refusals_by_deed(&answer, x.deeds.len());
+        assert_eq!(lines(&by_deed[1]), ["outbox readNotLocked: read 0"], "{what}");
+        assert!(answer.get("keptAtLanding").is_none(), "{what}: {answer}");
+    }
 }

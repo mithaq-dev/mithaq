@@ -776,7 +776,7 @@ fn check(rest: &[&str]) -> Result<bool, String> {
             // a control is its deed's (`book_room: without its locks`)
             let wanted = flags.wants(id.split(": ").next().unwrap_or(id));
             let dir = f.parent().map(|d| d.display().to_string()).filter(|d| !d.is_empty()).unwrap_or_else(|| ".".into());
-            for (name, rs) in deeds.into_iter().flatten().zip(by_deed) {
+            for (j, (name, rs)) in deeds.into_iter().flatten().zip(by_deed).enumerate() {
                 let n = rs.len();
                 if !flags.wants(name) || (flags.only_refused && n == 0) {
                     continue;
@@ -784,6 +784,10 @@ fn check(rest: &[&str]) -> Result<bool, String> {
                 // a compact line names its deed
                 if !flags.compact {
                     println!("{}  {name}", if rs.is_empty() { "ok     " } else { "REFUSED" });
+                    // a step kept at its landing: the eventual part of the pass, named
+                    for k in a["keptAtLanding"].as_array().into_iter().flatten().filter(|k| k["deed"].as_u64() == Some(j as u64)) {
+                        println!("           kept at landing: outbox {}, the replace at the version read {} found: the store refuses it if that record changed since the snapshot, and the effect's rejection ending undoes it (stepLandsOnlyAtItsVersion)", k["outbox"], k["read"]);
+                    }
                 }
                 let locks = rs.iter().any(|r| r["closestStrategy"] == "locked" || r["rule"] == "LockingDiscipline");
                 if n > 0 && !*control {
@@ -805,6 +809,12 @@ fn check(rest: &[&str]) -> Result<bool, String> {
             let mode = a["mode"].as_str().filter(|m| *m != "full").map(|m| format!("  ({m})")).unwrap_or_default();
             // a control is expected to be refused: `refused`, not the `REFUSED` of a design
             println!("{}  {id}{mode}", if passes { "ok     " } else if *control { "refused" } else { "REFUSED" });
+            // without the deeds' names (a bare file), the steps kept at their landing, by deed number
+            if deeds.is_none() {
+                for k in a["keptAtLanding"].as_array().into_iter().flatten() {
+                    println!("           kept at landing: deed {}, outbox {}, the replace at the version read {} found: the store refuses it if that record changed since the snapshot, and the effect's rejection ending undoes it (stepLandsOnlyAtItsVersion)", k["deed"], k["outbox"], k["read"]);
+                }
+            }
             if !own.is_empty() && !*control {
                 let arenas: std::collections::BTreeSet<String> = own.iter().filter_map(|r| Some(format!("{} {}", r["place"]["tag"].as_str()?, r["place"]["idx"].as_u64()?))).collect();
                 let name = if arenas.is_empty() { id.to_string() } else { format!("{id} ({})", arenas.into_iter().collect::<Vec<_>>().join(", ")) };

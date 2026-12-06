@@ -1296,6 +1296,12 @@ pub fn show(map: &SourceMap, deed: &str) -> Result<String, String> {
             out.push_str("  none\n");
         }
     }
+    if let Some(design) = map.designs.values().flatten().find(|d| d.name == deed).filter(|d| !d.versioned_steps.is_empty()) {
+        out.push_str("\nsteps checked where they land (the checker credits one only for a snapshot read):\n");
+        for l in &design.versioned_steps {
+            let _ = writeln!(out, "  {l}");
+        }
+    }
     let total = d.paths.len() + d.more;
     for (i, p) in d.paths.iter().enumerate() {
         let _ = writeln!(out, "\npath {} of {total}: {}", i + 1, p.outcome);

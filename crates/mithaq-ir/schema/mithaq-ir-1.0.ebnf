@@ -184,6 +184,12 @@ record SagaOpen(
     absent: [int] @lean(get = "x") )
     @lean(type = "(List Int)", build = "sagaOpenOf f_absent") ;
 
+record SagaVersion(
+    read: nat,
+    field: int,
+    keyField: int )
+    := "r" read "." field " key ." keyField ;
+
 record Saga(
     outbox: nat,
     name: int,
@@ -193,7 +199,8 @@ record Saga(
     unreached: Unreached,
     onRejection: OnRejection,
     open: SagaOpen? = none @lean(get = "(if x.«open».isEmpty then none else some x.«open»)", set = "f_open.getD []"),
-    endsWhenStepLands: bool = false ) ;
+    endsWhenStepLands: bool = false,
+    ifVersion: SagaVersion? = none ) ;
 
 record Ends(
     saga: int,

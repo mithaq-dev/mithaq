@@ -1060,6 +1060,20 @@ pub fn print_SagaOpen(st: &mut Interner, x: &ir::SagaOpen) -> Frag {
     st.node("SagaOpen", body)
 }
 
+/// `SagaVersion` written in place.
+pub fn print_SagaVersion_body(st: &mut Interner, x: &ir::SagaVersion) -> Frag {
+    let f_read = &x.read;
+    let f_field = &x.field;
+    let f_keyField = &x.key_field;
+    cat(vec![f_tok("r"), f_int(f_read), f_tok("."), f_int(f_field), f_tok(" key ."), f_int(f_keyField)])
+}
+
+/// `SagaVersion`, interned: the sharing pass may make a definition of it.
+pub fn print_SagaVersion(st: &mut Interner, x: &ir::SagaVersion) -> Frag {
+    let body = print_SagaVersion_body(st, x);
+    st.node("SagaVersion", body)
+}
+
 /// `Saga` written in place.
 pub fn print_Saga_body(st: &mut Interner, x: &ir::Saga) -> Frag {
     let f_outbox = &x.outbox;
@@ -1071,6 +1085,7 @@ pub fn print_Saga_body(st: &mut Interner, x: &ir::Saga) -> Frag {
     let f_onRejection = &x.on_rejection;
     let f_open = &x.open;
     let f_endsWhenStepLands = &x.ends_when_step_lands;
+    let f_ifVersion = &x.if_version;
     let mut rows: Vec<Frag> = Vec::new();
     rows.push(cat(vec![f_tok("outbox: "), f_int(f_outbox)]));
     rows.push(cat(vec![f_tok("name: "), f_int(f_name)]));
@@ -1081,6 +1096,7 @@ pub fn print_Saga_body(st: &mut Interner, x: &ir::Saga) -> Frag {
     rows.push(cat(vec![f_tok("onRejection: "), f_tok(sym_OnRejection(f_onRejection))]));
     if let Some(w16) = f_open { rows.push(cat(vec![f_tok("open: "), print_SagaOpen(st, w16)])); }
     if *f_endsWhenStepLands { rows.push(cat(vec![f_tok("endsWhenStepLands: "), f_bool(*f_endsWhenStepLands)])); }
+    if let Some(w17) = f_ifVersion { rows.push(cat(vec![f_tok("ifVersion: "), print_SagaVersion(st, w17)])); }
     block_frag("saga", rows)
 }
 
@@ -1119,10 +1135,10 @@ pub fn print_DeedCase_body(st: &mut Interner, x: &ir::DeedCase) -> Frag {
     rows.push(cat(vec![f_tok("when: "), print_Pred(st, f_when)]));
     if !f_writes.is_empty() { rows.push(cat(vec![f_tok("writes: "), print_List_Write(st, f_writes)])); }
     if !f_payload.is_empty() { rows.push(cat(vec![f_tok("payload: "), print_List_Val(st, f_payload)])); }
-    if let Some(w17) = f_compensatable { rows.push(cat(vec![f_tok("compensatable: "), print_List_BeforeMsg(st, w17)])); }
-    if let Some(w18) = f_outbox { rows.push(cat(vec![f_tok("outbox: "), print_List_Write(st, w18)])); }
+    if let Some(w18) = f_compensatable { rows.push(cat(vec![f_tok("compensatable: "), print_List_BeforeMsg(st, w18)])); }
+    if let Some(w19) = f_outbox { rows.push(cat(vec![f_tok("outbox: "), print_List_Write(st, w19)])); }
     if !f_sagas.is_empty() { rows.push(cat(vec![f_tok("sagas: "), print_List_Saga(st, f_sagas)])); }
-    if let Some(w19) = f_ends { rows.push(cat(vec![f_tok("ends: "), print_Ends(st, w19)])); }
+    if let Some(w20) = f_ends { rows.push(cat(vec![f_tok("ends: "), print_Ends(st, w20)])); }
     block_frag("deedCase", rows)
 }
 
@@ -1183,8 +1199,8 @@ pub fn print_Deed_body(st: &mut Interner, x: &ir::Deed) -> Frag {
     if !f_outbox.is_empty() { rows.push(cat(vec![f_tok("outbox: "), print_List_Write(st, f_outbox)])); }
     if !f_marks.is_empty() { rows.push(cat(vec![f_tok("marks: "), print_List_MarkRule(st, f_marks)])); }
     if !f_sagas.is_empty() { rows.push(cat(vec![f_tok("sagas: "), print_List_Saga(st, f_sagas)])); }
-    if let Some(w20) = f_ends { rows.push(cat(vec![f_tok("ends: "), print_Ends(st, w20)])); }
-    if let Some(w21) = f_key { rows.push(cat(vec![f_tok("key: "), f_int(w21)])); }
+    if let Some(w21) = f_ends { rows.push(cat(vec![f_tok("ends: "), print_Ends(st, w21)])); }
+    if let Some(w22) = f_key { rows.push(cat(vec![f_tok("key: "), f_int(w22)])); }
     block_frag("deed", rows)
 }
 
@@ -1232,7 +1248,7 @@ pub fn print_Dependent_body(st: &mut Interner, x: &ir::Staged) -> Frag {
             args.push(f_int(f_input));
             args.push(f_int(f_read));
             args.push(f_int(f_field));
-            if let Some(w22) = f_op { args.push(cat(vec![f_tok("op="), print_DependentOp(st, w22)])); }
+            if let Some(w23) = f_op { args.push(cat(vec![f_tok("op="), print_DependentOp(st, w23)])); }
             call_frag("field", args)
         }
     }
@@ -1307,7 +1323,7 @@ pub fn print_Kind_body(st: &mut Interner, x: &ir::Kind) -> Frag {
     if !f_fill.is_empty() { rows.push(cat(vec![f_tok("fill: "), print_List_Int(st, f_fill)])); }
     if !f_granularities.is_empty() { rows.push(cat(vec![f_tok("granularities: "), print_List_GranularitySpec(st, f_granularities)])); }
     if *f_message { rows.push(cat(vec![f_tok("message: "), f_bool(*f_message)])); }
-    if let Some(w23) = f_ids { rows.push(cat(vec![f_tok("ids: "), print_IdSource(st, w23)])); }
+    if let Some(w24) = f_ids { rows.push(cat(vec![f_tok("ids: "), print_IdSource(st, w24)])); }
     if !f_uniques.is_empty() { rows.push(cat(vec![f_tok("uniques: "), print_List_List_Int(st, f_uniques)])); }
     block_frag("kind", rows)
 }
@@ -1338,7 +1354,7 @@ pub fn print_GranularitySpec_body(st: &mut Interner, x: &ir::GroupingSpec) -> Fr
         ir::GroupingSpec::ByFields { fields: f_fields, by_fn: f_byFn, .. } => {
             let mut args: Vec<Frag> = Vec::new();
             args.push(print_List_Int(st, f_fields));
-            if let Some(w24) = f_byFn { args.push(cat(vec![f_tok("byFn="), f_int(w24)])); }
+            if let Some(w25) = f_byFn { args.push(cat(vec![f_tok("byFn="), f_int(w25)])); }
             call_frag("byFields", args)
         }
         ir::GroupingSpec::ByJoin { field: f_field, target: f_target, target_field: f_targetField, .. } => {
@@ -1437,8 +1453,8 @@ pub fn print_Arena_body(st: &mut Interner, x: &ir::Arena) -> Frag {
     rows.push(cat(vec![f_tok("readable: "), f_bool(*f_readable)]));
     if !f_required.is_empty() { rows.push(cat(vec![f_tok("required: "), print_List_Constraint(st, f_required)])); }
     if !f_runs.is_empty() { rows.push(cat(vec![f_tok("runs: "), print_List_Constraint(st, f_runs)])); }
-    if let Some(w25) = f_outbox { rows.push(cat(vec![f_tok("outbox: "), f_int(w25)])); }
-    if let Some(w26) = f_answers { rows.push(cat(vec![f_tok("answers: "), print_Answers(st, w26)])); }
+    if let Some(w26) = f_outbox { rows.push(cat(vec![f_tok("outbox: "), f_int(w26)])); }
+    if let Some(w27) = f_answers { rows.push(cat(vec![f_tok("answers: "), print_Answers(st, w27)])); }
     block_frag("arena", rows)
 }
 
@@ -1531,13 +1547,13 @@ pub fn print_ValidationTarget_body(st: &mut Interner, x: &ir::RetestTarget) -> F
         }
         ir::RetestTarget::Write { kase: f_case, write_path: f_writePath, .. } => {
             let mut args: Vec<Frag> = Vec::new();
-            args.push(match f_case { None => f_tok("_"), Some(w27) => f_int(w27) });
+            args.push(match f_case { None => f_tok("_"), Some(w28) => f_int(w28) });
             args.push(print_List_Nat(st, f_writePath));
             call_frag("write", args)
         }
         ir::RetestTarget::Outbox { kase: f_case, write_path: f_writePath, .. } => {
             let mut args: Vec<Frag> = Vec::new();
-            args.push(match f_case { None => f_tok("_"), Some(w28) => f_int(w28) });
+            args.push(match f_case { None => f_tok("_"), Some(w29) => f_int(w29) });
             args.push(print_List_Nat(st, f_writePath));
             call_frag("outbox", args)
         }
@@ -1558,7 +1574,7 @@ pub fn print_StructuralConstraint_body(st: &mut Interner, x: &ir::StructuralClau
             args.push(f_int(f_kind));
             args.push(print_List_Int(st, f_fields));
             args.push(f_int(f_code));
-            args.push(match f_byFn { None => f_tok("_"), Some(w29) => f_int(w29) });
+            args.push(match f_byFn { None => f_tok("_"), Some(w30) => f_int(w30) });
             args.push(print_UniqueFilter(st, f_filter));
             call_frag("unique", args)
         }
@@ -1673,9 +1689,9 @@ pub fn print_Body_body(st: &mut Interner, x: &ir::Body) -> Frag {
     let mut rows: Vec<Frag> = Vec::new();
     rows.push(cat(vec![f_tok("arena: "), f_int(f_arena)]));
     if !f_writes.is_empty() { rows.push(cat(vec![f_tok("writes: "), print_List_Write(st, f_writes)])); }
-    if let Some(w30) = f_protections { rows.push(cat(vec![f_tok("protections: "), print_BodyProtections(st, w30)])); }
-    if let Some(w31) = f_opens { rows.push(cat(vec![f_tok("opens: "), f_int(w31)])); }
-    if let Some(w32) = f_ends { rows.push(cat(vec![f_tok("ends: "), f_int(w32)])); }
+    if let Some(w31) = f_protections { rows.push(cat(vec![f_tok("protections: "), print_BodyProtections(st, w31)])); }
+    if let Some(w32) = f_opens { rows.push(cat(vec![f_tok("opens: "), f_int(w32)])); }
+    if let Some(w33) = f_ends { rows.push(cat(vec![f_tok("ends: "), f_int(w33)])); }
     if !f_holds.is_empty() { rows.push(cat(vec![f_tok("holds: "), print_List_Int(st, f_holds)])); }
     if !f_sends.is_empty() { rows.push(cat(vec![f_tok("sends: "), print_List_Write(st, f_sends)])); }
     block_frag("body", rows)
@@ -1821,10 +1837,10 @@ pub fn print_Machine_body(st: &mut Interner, x: &ir::Machine) -> Frag {
     let f_recordAbsent = &x.record_absent;
     let mut rows: Vec<Frag> = Vec::new();
     rows.push(cat(vec![f_tok("kind: "), f_int(f_kind)]));
-    rows.push(cat(vec![f_tok("field: "), match f_field { None => f_tok("_"), Some(w33) => f_int(w33) }]));
+    rows.push(cat(vec![f_tok("field: "), match f_field { None => f_tok("_"), Some(w34) => f_int(w34) }]));
     if !f_steps.is_empty() { rows.push(cat(vec![f_tok("steps: "), print_List_Pair_Int_Int(st, f_steps)])); }
-    if let Some(w34) = f_fieldAbsent { rows.push(cat(vec![f_tok("fieldAbsent: "), f_int(w34)])); }
-    if let Some(w35) = f_recordAbsent { rows.push(cat(vec![f_tok("recordAbsent: "), f_int(w35)])); }
+    if let Some(w35) = f_fieldAbsent { rows.push(cat(vec![f_tok("fieldAbsent: "), f_int(w35)])); }
+    if let Some(w36) = f_recordAbsent { rows.push(cat(vec![f_tok("recordAbsent: "), f_int(w36)])); }
     block_frag("machine", rows)
 }
 
@@ -1874,7 +1890,7 @@ pub fn print_Deadline_body(st: &mut Interner, x: &ir::Deadline) -> Frag {
     let mut args: Vec<Frag> = Vec::new();
     args.push(print_Machine(st, f_machine));
     args.push(print_List_Triple_Int_Int_Int(st, f_lasts));
-    if let Some(w36) = f_entered { args.push(cat(vec![f_tok("entered="), f_int(w36)])); }
+    if let Some(w37) = f_entered { args.push(cat(vec![f_tok("entered="), f_int(w37)])); }
     call_frag("deadline", args)
 }
 
@@ -1971,8 +1987,8 @@ pub fn print_RegionDecl_body(st: &mut Interner, x: &ir::RegionDecl) -> Frag {
     rows.push(cat(vec![f_tok("lockKind: "), f_int(f_lockKind)]));
     rows.push(cat(vec![f_tok("lockGranularity: "), f_int(f_lockGranularity)]));
     rows.push(cat(vec![f_tok("targetKind: "), f_int(f_targetKind)]));
-    if let Some(w37) = f_targetKeyField { rows.push(cat(vec![f_tok("targetKeyField: "), f_int(w37)])); }
-    if let Some(w38) = f_fields { rows.push(cat(vec![f_tok("fields: "), print_List_Int(st, w38)])); }
+    if let Some(w38) = f_targetKeyField { rows.push(cat(vec![f_tok("targetKeyField: "), f_int(w38)])); }
+    if let Some(w39) = f_fields { rows.push(cat(vec![f_tok("fields: "), print_List_Int(st, w39)])); }
     block_frag("regionDecl", rows)
 }
 
@@ -2119,7 +2135,7 @@ pub fn print_ArenaPredicate_body(st: &mut Interner, x: &ir::ArenaPredicate) -> F
     rows.push(cat(vec![f_tok("kinds: "), print_List_Int(st, f_kinds)]));
     rows.push(cat(vec![f_tok("label: "), f_str(f_label)]));
     rows.push(cat(vec![f_tok("trust: "), print_PredicateTrust(st, f_trust)]));
-    if let Some(w39) = f_code { rows.push(cat(vec![f_tok("code: "), f_int(w39)])); }
+    if let Some(w40) = f_code { rows.push(cat(vec![f_tok("code: "), f_int(w40)])); }
     block_frag("arenaPredicate", rows)
 }
 
@@ -2192,8 +2208,8 @@ pub fn print_Design_body(st: &mut Interner, x: &ir::Design) -> Frag {
     if !f_deadlines.is_empty() { rows.push(cat(vec![f_tok("deadlines: "), print_List_Deadline(st, f_deadlines)])); }
     if !f_timedTies.is_empty() { rows.push(cat(vec![f_tok("timedTies: "), print_List_TimedTie(st, f_timedTies)])); }
     if !f_endings.is_empty() { rows.push(cat(vec![f_tok("endings: "), print_List_Ending(st, f_endings)])); }
-    if let Some(w40) = f_staleness { rows.push(cat(vec![f_tok("staleness: "), print_List_Staleness(st, w40)])); }
-    if let Some(w41) = f_compared { rows.push(cat(vec![f_tok("compared: "), print_List_Int(st, w41)])); }
+    if let Some(w41) = f_staleness { rows.push(cat(vec![f_tok("staleness: "), print_List_Staleness(st, w41)])); }
+    if let Some(w42) = f_compared { rows.push(cat(vec![f_tok("compared: "), print_List_Int(st, w42)])); }
     if !f_sagas.is_empty() { rows.push(cat(vec![f_tok("sagas: "), print_List_Saga(st, f_sagas)])); }
     if !f_recordBounds.is_empty() { rows.push(cat(vec![f_tok("recordBounds: "), print_List_RecordBound(st, f_recordBounds)])); }
     if !f_groupFolds.is_empty() { rows.push(cat(vec![f_tok("groupFolds: "), print_List_GroupFold(st, f_groupFolds)])); }
@@ -2467,7 +2483,7 @@ pub fn print_Envelope_body(st: &mut Interner, x: &ir::Envelope) -> Frag {
     let f_design = &x.design;
     let f_offers = &x.offers;
     let f_debugNames = &x.debug_names;
-    cat(vec![f_tok("envelope "), print_Design(st, f_design), if !f_offers.is_empty() { cat(vec![f_tok(" offers "), print_List_ArenaOffer(st, f_offers)]) } else { Vec::new() }, match f_debugNames { Some(w42) => cat(vec![f_tok(" debugNames "), print_DebugNames(st, w42)]), None => Vec::new() }])
+    cat(vec![f_tok("envelope "), print_Design(st, f_design), if !f_offers.is_empty() { cat(vec![f_tok(" offers "), print_List_ArenaOffer(st, f_offers)]) } else { Vec::new() }, match f_debugNames { Some(w43) => cat(vec![f_tok(" debugNames "), print_DebugNames(st, w43)]), None => Vec::new() }])
 }
 
 /// `Envelope`, interned: the sharing pass may make a definition of it.

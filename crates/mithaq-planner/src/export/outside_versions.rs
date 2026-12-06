@@ -24,7 +24,7 @@
 //! ponytail: one read, one record replaced. Several records would need every replace to land
 //! together, which an object store does not do; widen only with a store that does.
 
-use mithaq_ir::{ArenaId, Deed, Design, OptimisticCheck, ReadKind, SetOp, UpdateMode, Write};
+use mithaq_ir::{ArenaId, Atom, Deed, Design, OnRejection, OptimisticCheck, ReadKind, SagaVersion, SetOp, UpdateMode, Val, Write};
 
 use crate::export::env::SharedIds;
 use crate::{Deployment, Need, Offer};
@@ -77,4 +77,42 @@ pub fn apply(design: &mut Design, dep: &Deployment, shared: &SharedIds) -> Vec<u
         }
     }
     credited
+}
+
+/// Conditions each step that replaces, at the version read, a record its deed read on that
+/// version (`ifVersion: r<z>.<v> key .<k>`). Only where all hold, else the saga is left as it is
+/// (and the checker asks the step's values to be kept to the commit):
+///
+/// - the saga's step is a message (an outbox entry of the deed's own branch) to an arena whose
+///   keeper has the clause `VersionMismatch` (`version_match`);
+/// - the saga is undone on a rejection (`onRejection: compensate`);
+/// - the message carries, in the field `version` of a kind of that arena, the field `version` of a
+///   read `z` by key of that kind, and in some field the key `z` was read by.
+///
+/// The checker credits it only for a snapshot read (`Mithaq.Check.outboxVersionKeptAt`); the
+/// relay then sends the replace at that version (`mithaq_runtime::relay::landing`).
+pub fn condition_steps(design: &mut Design, dep: &Deployment, shared: &SharedIds) {
+    let matching: Vec<ArenaId> = shared.arenas.iter().filter(|(n, _)| dep.keepers.get(n.as_str()).is_some_and(|k| k.offer.clauses.iter().any(|c| c.code == "VersionMismatch"))).map(|(_, &id)| id).collect();
+    if matching.is_empty() {
+        return;
+    }
+    let version_of = |kind| shared.kinds.iter().find(|(_, &id)| id == kind).and_then(|(name, _)| shared.field_id(name, "version"));
+    let kinds = design.kinds.clone();
+    for d in &mut design.deeds {
+        let (reads, owed) = (&d.reads, &d.owed);
+        for s in d.sagas.iter_mut().filter(|s| s.on_rejection == OnRejection::Compensate && s.if_version.is_none()) {
+            let Some(Write::Message { arena, payload, .. }) = usize::try_from(s.outbox).ok().and_then(|x| owed.get(x)) else { continue };
+            if !matching.contains(arena) {
+                continue;
+            }
+            s.if_version = payload.iter().find_map(|(f, v)| {
+                let Val::Atom { a: Atom::Fact { read: z, field } } = v else { return None };
+                let read = reads.get(usize::try_from(*z).ok()?)?;
+                let ReadKind::ByKey { key } = &read.spec else { return None };
+                let in_arena = kinds.iter().any(|k| k.kind == read.kind && k.arena == *arena);
+                let key_field = payload.iter().find(|(_, kv)| kv == key)?.0;
+                (in_arena && field == f && version_of(read.kind) == Some(*field)).then_some(SagaVersion { read: *z, field: *field, key_field })
+            });
+        }
+    }
 }

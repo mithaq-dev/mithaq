@@ -152,6 +152,41 @@ Read it as:
 [PORTING-AND-GAP-REPORT.md](PORTING-AND-GAP-REPORT.md) maps each `lack` to the Rust idiom that
 clears it.
 
+Where a deed's step is kept where it lands (below), the answer lists it, refused or not:
+`"keptAtLanding":[{"deed":1,"outbox":0,"read":0}]`, and a passing answer names the assumption
+`stepLandsOnlyAtItsVersion`.
+
+## A step conditioned on a version (`ifVersion`)
+
+A saga may condition its step on the version of a record the deed read. The field is optional and
+written only where present, so a design without it reads and checks exactly as before:
+
+```text
+outbox: [
+ send a1 k10000 {.0 = in0, .1 = in1, .2 = 100, .3 = r0.3}
+]
+sagas: [
+ saga {
+  outbox: 0
+  ...
+  onRejection: compensate
+  ifVersion: r0.3 key .0
+ }
+]
+```
+
+Read `ifVersion: r0.3 key .0` as: the step (outbox entry 0) replaces the record read 0 found; the
+step's field `.0` is that record's key and its field `.3` that record's field 3 (its version) as
+read; the receiving store lands it only while that version is current. The checker
+(`outboxVersionKeptAt`) keeps the copied version where the step lands, and so asks nothing of that
+outbox entry at the commit, only where all hold: read 0 is by key and read as a snapshot (every
+precondition reading it rests on a declared gap), of a kind of the step's arena (not the deciding
+one), whose offer lists `versionMatch`; the saga is compensated on a rejection; the step's key field
+is read 0's key; every other field reads only kept reads. Otherwise the entry is judged as before.
+
+The form is additive, so the header stays `mithaq-ir 1.0`, as for the earlier optional saga fields
+(`open`, `endsWhenStepLands`): every existing text reads and prints unchanged.
+
 ## Site paths
 
 A few constructs point at a place inside a design, for example the entry of a read-set validation

@@ -90,6 +90,10 @@ pub struct DeedSpans {
     /// Locks the store takes for this deed that its IR omits, with why (`lockplan::ir::Rendered::unnamed`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unnamed_locks: Vec<UnnamedLock>,
+    /// Steps the deed sends conditioned on the version of a record it read (`ifVersion`): each
+    /// checked where it lands, not at the deed's commit, one line each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versioned_steps: Vec<String>,
 }
 
 /// One step of a traced path.
@@ -547,7 +551,17 @@ pub fn deed_spans(deed: &mithaq_ir::Deed, shared: &SharedIds, t: &DeedTrace, src
     };
     let writes = writes_of(&v["writes"]);
     let cases = list(&v["cases"]).iter().map(|c| writes_of(&c["writes"])).collect();
-    DeedSpans { name: t.name.to_string(), at: deed_at(t, src), reads, locks, preconditions, writes, cases, unnamed_locks: vec![] }
+    // a step conditioned on a read's version: the eventual part of the deed, named
+    let versioned_steps = deed
+        .sagas
+        .iter()
+        .filter_map(|s| {
+            let v = s.if_version?;
+            let kind = usize::try_from(v.read).ok().and_then(|z| deed.reads.get(z)).and_then(|r| shared.kinds.iter().find(|(_, id)| **id == r.kind)).map(|(n, _)| n.as_str()).unwrap_or("?");
+            Some(format!("the replace of {kind} it read (read {}) is kept at its landing: the store refuses it there if {kind} changed since the read, and the effect's rejection ending undoes the deed", v.read))
+        })
+        .collect();
+    DeedSpans { name: t.name.to_string(), at: deed_at(t, src), reads, locks, preconditions, writes, cases, unnamed_locks: vec![], versioned_steps }
 }
 
 /// A value's short text (`brief_atom` of a yes/no value is the value's own).

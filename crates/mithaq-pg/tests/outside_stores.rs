@@ -160,12 +160,13 @@ fn two_outside_stores_are_declared_without_stand_ins() {
     // the object store declared as the fake's offer promises exports exactly the fake's offer,
     // its version match included; the version match gives the arena `readValidation` and
     // `readSetValidation`, for a deed deciding there that replaces the one record it read (the
-    // runtime sends the version read; `mithaq_planner::export::outside_versions`)
+    // runtime sends the version read; `mithaq_planner::export::outside_versions`), and the clause
+    // `versionMatch` for a step sent at a version read (`ifVersion`)
     assert_eq!(format!("{:?}", dep.keepers["Media"].offer), format!("{:?}", mithaq_runtime::fakes::objects().offer));
     let mut shared = mithaq_planner::export::env::SharedIds::default();
     shared.arenas.insert("Media".into(), 0);
     let media = &mithaq_planner::export::env::build_arena_offers(&dep, &shared)[0];
-    assert_eq!((&media.optimistic, &media.structural), (&vec!["readValidation".to_string(), "readSetValidation".to_string()], &vec!["unique".to_string()]));
+    assert_eq!((&media.optimistic, &media.structural), (&vec!["readValidation".to_string(), "readSetValidation".to_string(), "versionMatch".to_string()], &vec!["unique".to_string()]));
 }
 
 #[tokio::test]

@@ -130,8 +130,8 @@ fn version_match_credits_the_replace_of_what_was_read_alone() {
     let (with, without) = (whole(&with_match::Records::catalog()), whole(&without_match::Records::catalog()));
     // without it, as before: the arena offers no validation, `shrink` and `drop_big` keep a lock
     assert!(without.contains("name: \"Media (objects)\"\n  pessimistic: []\n  optimistic: []"), "{without}");
-    // with it: the arena runs and offers the read validation
-    assert!(with.contains("name: \"Media (objects)\"\n  pessimistic: []\n  optimistic: [\"readValidation\", \"readSetValidation\"]"), "{with}");
+    // with it: the arena runs and offers the read validation, and the version clause
+    assert!(with.contains("name: \"Media (objects)\"\n  pessimistic: []\n  optimistic: [\"readValidation\", \"readSetValidation\", \"versionMatch\"]"), "{with}");
     // the deeds deciding in the store, as exported (the shared values named, not blanked)
     let raw = mithaq_cli::export(&with_match::Records::catalog(), &mithaq_pg::deployment(&[("Attachment", "attachments")], &[])).unwrap().whole;
     let validated = raw.split("\n").find(|l| l.ends_with(": DeedProtections = deedProtections(optimistic=[")).and_then(|l| l.split(':').next()).expect("the shared readSetValidation()");

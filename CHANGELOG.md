@@ -95,10 +95,19 @@ during the alpha, so those paths are not in the public repository.
     store takes none), and any other deed deciding there loses its validation.
     `outside_version_match.rs`: `shrink` passes with `version_match`, is refused without it;
     `drop_big` (deletes what it read) is refused either way.
-  - **Not done: a versioned replace sent from a deed deciding in the database.** The step is
-    checked by the store only after the deed's commit; the checker refuses a step carrying a
-    version read from another store (`readNotLocked` at the outbox,
-    `crates/mithaq-cli/tests/outside_versioned_step.rs`). Accepting it is a checker change.
+  - **Versioned replace sent from a deed deciding in the database, at a snapshot's version.** A
+    deed that reads a `File` with `world.snapshot` and sends `File::put(..version(f.version))`
+    under an effect with a rejection ending passes: the store lands the replace only while that
+    version is current, else the rejection ending runs. New IR form `ifVersion: r0.3 key .0` on a
+    saga (`mithaq-ir` stays 1.0: additive, absent where unused), written by the new planner pass
+    `outside_versions::condition_steps`; an object store with `VersionMismatch` offers
+    `versionMatch`. Checker rule `outboxVersionKeptAt` (`lean/Mithaq/Check/Isolation/Rules.lean`),
+    proved with the kernel's line unchanged (a message lands no record), trials
+    `lean/Mithaq/Check/Trials/Part11.lean`; named assumption `stepLandsOnlyAtItsVersion`;
+    `mithaq-check` reports `keptAtLanding`, `miq check` prints "kept at landing" under the deed,
+    `miq show` lists the step. A plain read (`world.require`) stays refused as before. The relay
+    refuses a replace naming its field `version` without a version (a fault, never blind).
+    `crates/mithaq-cli/tests/outside_versioned_step.rs`, `crates/mithaq-objects/tests/versioned_step_pg.rs`.
   - **Breaking:** the object-store adapter's "insert naming a version" (an insert with a field
     `version`) is gone; a replace names its version in `Landing::Replace::version`.
 

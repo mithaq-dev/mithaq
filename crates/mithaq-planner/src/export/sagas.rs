@@ -261,6 +261,7 @@ pub fn apply(design: &mut Design, deeds: &[DeedOf], decls: &[SagaDecl], shared: 
                 on_rejection: if s.endings.iter().any(|e| !e.completion && e.observed) { OnRejection::Compensate } else { OnRejection::None },
                 open: (!open.is_empty()).then(|| SagaOpen { absent: open.clone() }),
                 ends_when_step_lands: lands,
+                if_version: None,
             };
             let default_outbox = dd.owed.clone();
             let mut branches: Vec<(String, &Vec<Write>, &Vec<Write>, &mut Vec<Saga>, &mut Option<Ends>)> = Vec::new();
@@ -425,6 +426,7 @@ fn externals(design: &mut Design, decls: &[SagaDecl], step_landing: &BTreeSet<&'
                     on_rejection: if s.endings.iter().any(|e| !e.completion && e.observed) { OnRejection::Compensate } else { OnRejection::None },
                     open: (!open.is_empty()).then(|| SagaOpen { absent: open }),
                     ends_when_step_lands: step_landing.contains(s.name) || body_ends.contains(&nm),
+                    if_version: None,
                 }
             }
         };

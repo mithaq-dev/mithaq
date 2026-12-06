@@ -777,6 +777,21 @@ pub struct Saga {
     /// An instance ends when its cross-arena step lands; written only where true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ends_when_step_lands: bool,
+    /// The step is conditioned on the version of a read (`ifVersion`); written only where present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_version: Option<SagaVersion>,
+}
+
+/// A saga's step conditioned on the version of read `read`: the step replaces the record `read`
+/// found, its payload field `key_field` holding that record's key and its payload field `field`
+/// the record's version field `field` as read. The receiving keeper lands it only while that
+/// version is current (`version_match`). Text: `ifVersion: r0.3 key .0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SagaVersion {
+    pub read: u64,
+    pub field: i64,
+    pub key_field: i64,
 }
 
 /// The branch ends the instances of saga `saga` whose records it writes.

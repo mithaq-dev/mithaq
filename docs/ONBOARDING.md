@@ -1535,7 +1535,7 @@ An adapter is a type that implements `OutsideStore` for one declared store.
    | `written_once` | a write over an existing key is refused | uniqueness by key |
    | `honours_deadline` | no first commit after the deadline a request names | `give_up_after` |
    | `cancel_wins` | a cancel by the key refuses a later create | `cancel_first` |
-   | `version_match` | a write may name the version it read, and lands only while it is current | the read-set validation of a deed deciding in the store that replaces the one record it read (see "Replacing an object") |
+   | `version_match` | a write may name the version it read, and lands only while it is current | the read-set validation of a deed deciding in the store that replaces the one record it read; a step replacing a snapshot-read record at the version read, kept where it lands (see "Replacing an object") |
 
    **`honours_deadline` is kept by the service, not the adapter.** For an effect planned
    `give_up_after(d)`, the relay names the deadline on every landing it sends
@@ -1661,7 +1661,7 @@ world.send(RemoveFile, File::delete_if_present(req.key), Removal::insert(Removal
 ```
 
 **Replacing an object.** A replace writes new bytes at a key that may already hold an object.
-It has two forms.
+It has three forms.
 
 1. **Blind replace**, sent as a step: the object is overwritten, whatever is there. Quoted from
    `crates/mithaq-objects/tests/replace_pg.rs`:
@@ -1700,13 +1700,47 @@ It has two forms.
    writes another is refused. The deed runs through `mithaq_pg::pg::execute`, since
    `PgApp::run` takes only deeds deciding in the application's own store.
 
-**A versioned replace sent from a deed deciding in the database is refused.** A step carrying
-the version a deed read (`File::put(..version(f.version))` after `world.snapshot(File::key(k), ..)`)
-is checked by the store only when the relay sends it, after the deed committed: a conflict there
-can only end the effect (`undone_on_rejection_by`), never refuse the deed. The checker has no rule
-for that yet and refuses the step (`readNotLocked` at the outbox entry,
-`crates/mithaq-cli/tests/outside_versioned_step.rs`). Decide in the object store instead, as
-`retouch` does.
+3. **Versioned replace sent from a deed deciding in the database**, at the version of a snapshot
+   read. Example: `approve_invoice` decides in the database (the invoice is open, the approver may
+   approve it) and replaces the invoice's PDF in the object store with the approved copy, at the
+   version it read. Quoted from `crates/mithaq-objects/tests/versioned_step_pg.rs`, where the deed
+   is `trim`:
+
+   ```rust
+   let f = world.snapshot(File::key(req.key), "the replace lands only at the version read").ok_or(Refuse::NotUploaded)?;
+   world.ensure(f.size > 0, Refuse::Empty)?;
+   world.send(ReplaceFile, File::put(File::new().key(req.key).staged(req.blob).size(req.size).version(f.version)), Swap::insert(Swap::new().key(req.key)));
+   ```
+
+   with `ReplaceFile` planned `keep_asking(..).done_by(swapped).undone_on_rejection_by(swap_refused)`.
+   The relay sends the replace after the deed's commit, naming the version read:
+
+   - T1 the deed reads `File/k` at v1 (a snapshot), decides, and commits its mark `Swap/k`;
+   - T2 another writer replaces `File/k`, now v2;
+   - T3 the relay sends the replace naming v1: the store refuses it (`VersionMismatch`), and the
+     effect's rejection ending `swap_refused` runs. The deed's decision is undone, never applied
+     to v2. Had nothing changed, the replace lands once and `swapped` runs.
+
+   The exporter conditions the step on that version (`ifVersion: r0.3 key .0`, docs/MITHAQ-IR.md),
+   and the checker keeps the copied version where the step lands. `miq check` says so under the
+   deed (`kept at landing: ..`), and the pass rests on the named assumption
+   `stepLandsOnlyAtItsVersion` ([ASSUMPTIONS.md](ASSUMPTIONS.md)). It credits exactly this shape:
+
+   - the read is a snapshot (`world.snapshot`, its staleness declared), never a plain
+     `world.require`/`world.get`: with a plain read the deed is refused as before
+     (`readNotLocked` at the precondition and at the outbox entry);
+   - the step replaces the record read (same kind, same key), carrying its `version` field as read;
+   - the store declares `version_match`, and the effect has a rejection ending
+     (`undone_on_rejection_by`);
+   - every other value of the step reads only what the deed keeps (a copied `f.size` is refused).
+
+   **When to decide in the store instead** (`retouch`, form 2): when the decision must hold at the
+   replace itself, not be undone after it. Form 3 commits the deed first and may undo it later:
+   between T1 and T3, other deeds see the mark (`Swap/k` open) and the decision as made. Use it
+   where the deed also writes the database (the approval, the mark) and an undo by the rejection
+   ending is an acceptable outcome; decide in the store where the replace is the whole decision.
+   The relay refuses to send a replace naming its field `version` without a version (a fault,
+   never a blind overwrite).
 
 **Reads.** A deed's read by key is one `HEAD` of `File/<k>`. A selection over the store lists every
 object: its cost grows with everything the store holds, so read by key.
@@ -1745,7 +1779,7 @@ That is the safe side: the step is sent again, and the conditional create lands 
 | **Postgres only.** The outbox table and the relay exist in `mithaq-pg` alone | an application on `mithaq-sqlite` that sends a charge | run it on Postgres; SQLite's offer lists no outbox |
 | **The outbox keeps keys as JSON text** | `mark_key` holds `[["id",{"Text":"…"}]]` | fine for the relay; a native key layout is on the [roadmap](ROADMAP-0.3.md#pillar-5-more-stores-and-a-keeper-ecosystem) |
 | **Bounds are whole seconds** | `.done_within(Duration::from_millis(1500), ..)` | `miq check` leaves the deed out as `M0008` ("no path that commits"); only `miq show <deed>` prints why: "`.done_within(..)` takes whole seconds (the design stores seconds), not 1.5s" |
-| **`version_match` protects one shape** | a deed deciding in the database that reads a `File` and sends a replace naming its version: refused (`readNotLocked`) | decide in the object store and replace the one record read (`retouch`); or read with `world.snapshot`, as `confirm_upload` does |
+| **`version_match` protects two shapes** | a deed deciding in the database that reads a `File` with a plain `world.require` and sends a replace naming its version: refused (`readNotLocked`) | decide in the object store and replace the one record read (`retouch`); or read it with `world.snapshot` and send the replace at the version read (form 3, `trim`) |
 | **A selection lists the whole store** | `world.get(File::filter(..))` over an object store | read by key |
 
 ---

@@ -222,7 +222,7 @@ fn cost_defaults() -> CostDefaults {
 
 /// The checker's names of each protection family's mechanisms, in the order an offer lists them.
 const PESSIMISTIC: [&str; 5] = ["key", "tuple", "wholeKind", "fieldScoped", "listPerItem"];
-const OPTIMISTIC: [&str; 6] = ["readValidation", "preconditionValidation", "parentVersionCas", "readSetValidation", "versionCas", "granuleValidation"];
+const OPTIMISTIC: [&str; 7] = ["readValidation", "preconditionValidation", "parentVersionCas", "readSetValidation", "versionCas", "granuleValidation", "versionMatch"];
 const STRUCTURAL: [&str; 6] = ["unique", "uniqueFiltered", "referenceOnWrite", "referenceIntegrity", "raises", "rises"];
 
 /// `have` without repeats: the names of `order` first, in its order, then the others as given.
@@ -274,6 +274,11 @@ pub fn build_arena_offers(dep: &Deployment, shared: &SharedIds) -> Vec<ArenaOffe
         // `outside_versions`)
         if super::outside_versions::versions_only(offer) {
             optimistic.extend(["readValidation", "readSetValidation"]);
+        }
+        // a write naming a version lands only while it is current: a step conditioned on a read's
+        // version (`ifVersion`, `outside_versions::condition_steps`) is checked where it lands
+        if offer.clauses.iter().any(|c| c.code == "VersionMismatch") {
+            optimistic.push("versionMatch");
         }
         // A granule validation is a lock checked at commit: only a store that holds locks offers it.
         if locks {

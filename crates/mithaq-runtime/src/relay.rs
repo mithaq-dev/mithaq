@@ -186,12 +186,15 @@ pub fn landing(plan: &SagaDecl, row: &Row) -> Result<Landing, String> {
         "insert" | "insert_or_nothing" | "insert_or_same" => Landing::Insert { kind, key, values: row.fields.clone(), deadline },
         "delete" | "delete_if_present" => Landing::Delete { kind, key, deadline },
         // a replace (`File::put(..)`, `File::at(k).set(..)`): whatever is there, or only at the
-        // version the step names in its field `version`
+        // version the step names in its field `version`; a step naming that field without a
+        // version (the record read had none) is a fault, never a blind replace: the checker may
+        // have credited the step as kept where it lands (`ifVersion`)
         "set" | "upsert" => {
-            let version = row.fields.iter().find(|(f, _)| f == "version").and_then(|(_, v)| match v {
-                Value::Text(t) => Some(t.clone()),
-                _ => None,
-            });
+            let version = match row.fields.iter().find(|(f, _)| f == "version") {
+                None => None,
+                Some((_, Value::Text(t))) => Some(t.clone()),
+                Some(_) => return Err(format!("replace of {} names its field `version` without a version, so it cannot be made conditional", row.kind)),
+            };
             let values = row.key.iter().chain(&row.fields).cloned().collect();
             Landing::Replace { kind, key, values, version, deadline }
         }
@@ -375,5 +378,22 @@ mod tests {
         assert_eq!(block_on(gw.land(other.clone(), 10 * SEC)), Answer::Landed);
         assert_eq!(block_on(gw.land(other, 70 * SEC)), Answer::Landed);
         assert_eq!(gw.store.lock().unwrap().n.charges, 1);
+    }
+
+    #[test]
+    fn a_replace_naming_its_version_field_without_a_version_is_a_fault() {
+        let file = |version: Value| Row {
+            op: "set".into(),
+            kind: "File".into(),
+            key: vec![("key".into(), Value::Text("f1".into()))],
+            fields: vec![("size".into(), Value::Int(100)), ("version".into(), version)],
+            ..row(State::Owed)
+        };
+        let plan = pay_for_booking();
+        let Landing::Replace { version, .. } = landing(&plan, &file(Value::Text("v1".into()))).unwrap() else { panic!("a replace") };
+        assert_eq!(version.as_deref(), Some("v1"), "sent at the version read");
+        assert!(landing(&plan, &file(Value::Null)).is_err(), "never a blind replace");
+        let blind = Row { fields: vec![("size".into(), Value::Int(100))], ..file(Value::Null) };
+        assert!(matches!(landing(&plan, &blind).unwrap(), Landing::Replace { version: None, .. }), "a step naming no version replaces whatever is there");
     }
 }

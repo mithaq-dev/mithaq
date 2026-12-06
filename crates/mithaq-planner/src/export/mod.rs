@@ -195,6 +195,8 @@ fn build_whole(ix: &Index, dep: &Deployment, traces: &[DeedTrace]) -> Result<Who
     pass("outside_versions", &mut design, |design| {
         outside_versions::apply(design, dep, &shared);
     });
+    // a step replacing, at the version read, a record a deed read in a version-matching store
+    pass("versioned_steps", &mut design, |design| outside_versions::condition_steps(design, dep, &shared));
     wf_check::finished("export_whole", &design);
     Ok(WholeExport { design, shared, calls, unnamed })
 }

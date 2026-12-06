@@ -188,6 +188,13 @@ response): `keep_asking`, `give_up_after`, `cancel_first` or `nothing_to_undo`, 
 its plan. *Example:* a charge under an idempotency key keeps asking. *Nearest term:* a retry
 policy; it also says whether the effect may be undone.
 
+**kept at landing**: a value a deed sends in a step that the receiving store checks again where
+the step lands, so it is not asked to be kept to the deed's commit. *Example:* `trim` reads `File/k`
+as a snapshot at v1 and sends a replace naming v1 (`ifVersion`); the store lands it only while
+`File/k` is at v1, else the effect's rejection ending runs. *Nearest term:* optimistic concurrency
+with an `If-Match` header; unlike a validation at commit, a conflict undoes the effect after the
+commit instead of refusing the deed.
+
 **staging**: where an object's bytes wait before the effect that stores them commits:
 `staging/<blob id>` in the object store, copied into place by the relay. *Example:* an upload of
 5 bytes is staged, the deed commits with the blob id, the relay copies it to `File/<key>`.
