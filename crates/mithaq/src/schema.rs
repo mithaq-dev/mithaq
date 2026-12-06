@@ -51,6 +51,8 @@ impl KeeperKind {
 /// - `cancel_wins`: a cancel by the key refuses a later create with that key;
 /// - `version_match`: a write may name the version of the record it read, and lands only while
 ///   that version is the stored one (`If-Match`).
+///   The design credits it with no protection (no runtime path re-checks a version at a
+///   commit); it is for the adapter's own use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub struct Promises {

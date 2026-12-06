@@ -116,7 +116,8 @@
 //! `object_store` 0.12 has no conditional delete (`ObjectStore::delete` takes no version), so a
 //! delete never names a version. The offer ([`Objects::offer`]) declares `version_match` only
 //! where [`Objects::version_match`] was called: call it only on a backend of the table that
-//! gives it.
+//! gives it. The design credits `version_match` with no protection (no runtime path re-checks a
+//! version at a deed's commit): it serves a step that names a version itself.
 
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};

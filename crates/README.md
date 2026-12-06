@@ -15,11 +15,14 @@ exported for the checker, and run on a store. Everything here is MIT-licensed.
 | [`mithaq-runtime`](mithaq-runtime) | runs a request (decide, commit, answer); knows no store. Also the in-memory runner for tests | [README](mithaq-runtime/README.md) |
 | [`mithaq-pg`](mithaq-pg) | the Postgres keeper: its offer, its SQL, connections, retries | [README](mithaq-pg/README.md) |
 | [`mithaq-sqlite`](mithaq-sqlite) | the SQLite keeper: its offer, and a runner inside one `BEGIN IMMEDIATE` per request | [README](mithaq-sqlite/README.md) |
+| [`mithaq-objects`](mithaq-objects) | an outside store's adapter over any `object_store` backend: files put through staging, deleted, read by key | [README](mithaq-objects/README.md) |
 
 ```text
 your deeds ──▶ mithaq (+ macros) ──▶ mithaq-planner ──▶ mithaq-ir ──▶ .miq ──▶ mithaq-check (prebuilt)
                                           │
                                           └─▶ plan ──▶ mithaq-runtime ──▶ a keeper (mithaq-pg, mithaq-sqlite, yours)
+                                                              │
+                                                              └─▶ the relay (mithaq-pg) ──▶ outside stores: mithaq-objects, your gateway adapter
 ```
 
 ## The layering rule
@@ -27,7 +30,8 @@ your deeds ──▶ mithaq (+ macros) ──▶ mithaq-planner ──▶ mithaq
 **The planner knows no store, and the runtime knows no store.** Each store has an adapter crate
 that declares what it offers (its `Offer`: locks, validations, constraints) and translates plans
 into its own statements. Everything that knows Postgres lives in `mithaq-pg`, everything that knows
-SQLite in `mithaq-sqlite`.
+SQLite in `mithaq-sqlite`. An outside store (a payment gateway, an object store) has an adapter
+too, `OutsideStore`: `mithaq-objects` for object stores, your own for a gateway.
 
 The rule is enforced by tests in `mithaq-planner`:
 - `the_planner_names_no_store` fails if a store's name appears in the planner's source;

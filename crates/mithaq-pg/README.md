@@ -17,6 +17,29 @@ let out = app.run(enroll, req).await?;
 locks, re-checks what must be re-checked, and writes. A lock is held for that one statement only,
 never across the network.
 
+## The relay
+
+Effects in another store (a charge, a file) are written to `mithaq_outbox` in the commit that
+decides them. The relay sends them after:
+
+```rust,ignore
+// ignore: `app` is a started application (`Shop::connect(pool).with(adapter).await?`)
+let relay = app.relay();       // runs each ending deed whose request implements `FromEnded`
+let stop = relay.stopper();
+let thread = relay.spawn();    // its own thread: a deed's run is not `Send`
+// ..
+stop.stop();
+thread.join().unwrap();
+```
+
+- **Claims** due rows with `FOR UPDATE SKIP LOCKED` and a lease (`holding`, 30 s by default), so two
+  relays never send one row at once, and a dead relay's rows are taken over.
+- **Asks again** under the same key after silence, where the plan says `keep_asking`.
+- **Runs the ending deeds** the plan names, on each answer and at each bound.
+- **The module comment** of `src/relay.rs` maps each relay assumption of
+  [ASSUMPTIONS.md](../../docs/ASSUMPTIONS.md#outside-stores-and-the-relay) to the code that meets
+  it. The full guide is [ONBOARDING.md §11](../../docs/ONBOARDING.md#running-the-relay).
+
 ## Layout
 
 | path | what it holds |
@@ -29,6 +52,7 @@ never across the network.
 | `src/template.rs` | a commit compiled for one path |
 | `src/conn.rs` | the connection, in Postgres's native protocol; round trips are counted |
 | `src/schema.rs` | the startup check against `pg_catalog`: tables, unique indexes, foreign keys, required columns |
+| `src/relay.rs` | the relay: claims owed `mithaq_outbox` rows, sends them through the adapters, runs the ending deeds |
 | `src/pg_process.rs` | a private Postgres cluster for tests and benchmarks |
 
 ## Notes

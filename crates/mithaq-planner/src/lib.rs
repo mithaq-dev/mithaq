@@ -187,6 +187,11 @@ impl Deployment {
 /// | `written_once` | clause `ObjectExists` (a put over an existing key is refused); realizes `Uniqueness`, written once by key |
 /// | `honours_deadline` | clause `PastDeadline` (no first commit after the deadline a request names) |
 /// | `cancel_wins` | clause `Cancelled` (a cancel by the key refuses a later create) |
+/// | `version_match` | clause `VersionMismatch` only: it realizes no need, so the design gives the arena no `readValidation` |
+///
+/// `version_match` grants no optimistic protection: no runtime path re-checks a version on an
+/// outside store at a deed's commit (a step carries a version only where the adapter's own code
+/// sets one). Crediting it would pass a design on a check nothing performs.
 pub fn promised(p: mithaq::Promises) -> Offer {
     let clause = |test: &str, code: &str| Clause { test: test.into(), after: false, defers: false, code: code.into() };
     let mut o = Offer {
@@ -218,7 +223,6 @@ pub fn promised(p: mithaq::Promises) -> Offer {
     }
     if p.version_match {
         o.clauses.push(clause("version match: the version a write names is the stored one", "VersionMismatch"));
-        o.realizes.entry(Need::ConditionalLanding).or_insert("version match (If-Match) on the one record");
     }
     o
 }

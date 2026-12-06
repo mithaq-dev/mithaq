@@ -134,7 +134,7 @@ Each row was reproduced on this repository. "Pillar" refers to [section 3](#3-th
 | L7 | a fine plan with no proved rule, in general | a second hop inside `insert_each_joined`; a lock over a range | a hard refusal (`M0301`, `M0401` to `M0404`); the author coarsens by hand (1.2) | [the five-rung ladder](PORTING-AND-GAP-REPORT.md#while-a-gap-is-open-the-five-rung-ladder) | 1 |
 | L8 | a shared whole-kind lock beside writers | `world.lock_shared(K::all())` with a writer of `K` in the catalog | the design claims the whole kind exclusively for the holder and for each writer | use it for kinds written rarely | 1 |
 | L9 | a new keeper is more work than it should be | a store other than Postgres or SQLite | the keeper model is general (an offer alone decides the plan) and two keepers ship, but the tests that prove an adapter are written against Postgres, and a store that offers little gets refusals where a coarser plan would do | write the adapter and its tests by hand, with `mithaq-sqlite` as the model | 1, 5 |
-| L10 | effects across stores | a payment provider, an object store | `hooks::OutboxEntry` covers it, with a wide typestate surface; the stock deployment names the non-database arenas as in-process stand-ins | `mithaq::hooks` | 5 |
+| L10 | effects across stores | a payment provider, an object store | **done (unreleased).** `impl Effect` declares an effect with a typed plan, `world.send` sends it, outside stores are declared by type and kept by adapters given at startup, and a relay on Postgres delivers each step ([ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store)) | `impl Effect` + `world.send`; `mithaq-objects` for an object store | 5 |
 
 **L2 deserves its own warning,** because it is the one row where 0.2 is not merely strict.
 
@@ -333,9 +333,20 @@ What remains for 0.3 is what makes the next keeper cheap to write and safe to tr
 
   For SQLite, the mechanisms it does not offer yet (parent versions, owed work across stores) are
   optional additions, each entering through its offer.
-- **Several arenas, plainly.** Deployments of more than one arena (a database, an object store, a
-  payment provider) get first-class declarations in place of the stock stand-ins, and the saga
-  hooks get an authoring surface as small as the rest of 0.2's.
+- **Several arenas, plainly: done (unreleased).**
+  - **What landed:** an outside store is declared on its type
+    (`#[store(keeper = gateway, once_per_key, readable)] pub struct Payments;`), its adapter is
+    given at startup (`.with(adapter)`), an effect is `impl Effect` + `world.send`, and a relay
+    on Postgres sends each step. `crates/mithaq-pg/tests/outside_stores.rs` declares a database,
+    a payment gateway and an object store with no stand-in.
+  - **What remains:**
+
+    | Item | Example of what it would change |
+    |---|---|
+    | the conformance kit for keepers (the first bullet) also covers outside adapters | a new gateway adapter runs one suite: a resend after silence acts once, a timeout is `Silence`, never `Rejected` |
+    | an outbox on SQLite | an application on `mithaq-sqlite` can send a charge; today only `mithaq-pg` has the outbox and the relay |
+    | a native outbox key layout | `mithaq_outbox.key` and `mark_key` hold JSON text such as `[["id",{"Text":"…"}]]`; typed columns would let an operator query them directly |
+    | an async `OutsideStore::records` | a selection over an object store lists it on a thread of its own and blocks its caller until done |
 
 [The onboarding guide](ONBOARDING.md#proposing-a-new-adapter) has the steps for proposing a keeper
 today.
@@ -348,7 +359,7 @@ today.
 | 2 | Pillar 1, auto-coarsening | no refusal remains whose only fix is "take a coarser lock"; `unnamed locks` is zero on every suite; every coarsening prints a note |
 | 3 | Pillar 3, paths | N sequential upserts trace one path; no suite deed exceeds the path warning |
 | 4 | Pillar 4, the rule | it is the review checklist for every change to the proof library |
-| 5 | Pillar 5, keepers | both shipped keepers pass one conformance kit written against no store; a deployment of two arenas is declared without stand-ins |
+| 5 | Pillar 5, keepers | both shipped keepers pass one conformance kit written against no store (open); a deployment of two arenas is declared without stand-ins (**done**: `crates/mithaq-pg/tests/outside_stores.rs`) |
 
 L2 comes first because it is the one limit that touches trust in a verdict.
 

@@ -764,8 +764,54 @@ needs no such escape hatch.) Use it when no key or group lock can protect the co
 | hook | for |
 |---|---|
 | `hooks::Pool::parts` (`take`, `give_back`, `set_total_cap`) | a heavily contended counter with a hard cap; see [below](#three-ways-to-cap-uses) |
-| `hooks::OutboxEntry`, `hooks::message` | messages to other systems, sent with the commit (a transactional outbox) |
+| `hooks::Effect` with `world.send` | a write in another store (a charge, a file), recorded with the commit and sent by the relay; see [below](#a-payment-gateway-or-an-object-store) (`hooks::OutboxEntry` is deprecated) |
+| `hooks::message` | messages to other systems, sent with the commit |
 | `hooks::state_machine` | typed state machines |
+
+#### A payment gateway or an object store
+
+The original handler usually calls the other store in the middle of its transaction, or right after
+it. Neither survives a crash or a timeout:
+
+1. **T1:** the handler inserts the booking and commits.
+2. **T2:** it calls the gateway; the gateway charges the card; the process dies before it records
+   the charge.
+3. **T3:** the booking stands with no record of its payment, and nothing will ever retry or undo it.
+
+In Mithaq the call becomes an **effect**: written in the same commit as the decision, and sent after
+it by the relay. [ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store) has the whole model;
+the port goes like this.
+
+**A payment flow** (`book_paid_room`, `tests/features/src/pay_for_booking_send.rs`):
+
+1. **Declare the gateway as an outside store,** with what it really does:
+   `#[store(keeper = gateway, once_per_key, readable)] pub struct Payments;`, and the charge as a
+   kind kept there (`#[kind(in = Payments, ids = natural)] pub struct Charge { #[key] id, amount }`).
+   Its key is the idempotency key you sent the gateway before.
+2. **Keep or add the in-flight record** (the mark): the original's `payments` row with a nullable
+   `settled_at` is one.
+3. **Write the effect:** `impl Effect for PayForBooking { type Step = Charge; type Mark = Payment; .. }`
+   with `keep_asking(lease)` and the endings: `done_by(confirm_payment)`,
+   `undone_on_rejection_by(cancel_unpaid_booking)`, `stuck_after(1 day, flag_stuck)`.
+4. **Replace the call** with `world.send(PayForBooking, Charge::insert(..), Payment::insert(..))`.
+5. **Port the webhook handler** to `app.run(confirm_payment, req)`, and make `confirm_payment`
+   `ensure` the payment is still open: webhooks arrive more than once.
+6. **Write the adapter** (`impl OutsideStore`) over your gateway client, mapping a timeout to
+   `Answer::Silence`, never to `Rejected`. Start the relay: `app.relay().spawn()`.
+
+**An upload flow** (`crates/mithaq-objects/tests/relay_pg.rs`):
+
+| The original | The port |
+|---|---|
+| the handler puts the bytes to the bucket, then inserts the row | the handler stages the bytes (`objects.stage(bytes)`), then runs a deed that inserts the row and sends `File::insert(..staged(blob))`; the relay copies the blob into place |
+| a presigned URL, then a "confirm" endpoint | `objects.upload_url(..)` (feature `cloud`), then a `confirm_upload` deed that reads `world.snapshot(File::key(req.key), ..)` and writes the request's key |
+| a delete of the row, then a delete of the object | a deed deletes the row and sends `File::delete_if_present(key)`; the relay asks again after silence |
+| a cron that removes orphans | `objects.sweep_staged(age, now)` for staged blobs; `objects.older_than("File", age, now)` for uploads never confirmed |
+
+- **Keep the sweep's `age` longer** than the effect's `stuck_after`, and longer than the URL's
+  expiry plus the confirmation window.
+- **A key is one path segment:** the object of `File` at key `k` is `File/<k>`.
+- **The relay and the outbox run on Postgres only** (`mithaq-pg`).
 
 #### Three ways to cap uses
 
@@ -1111,7 +1157,7 @@ refusal's place (`-->`). Try, in order:
 | `WellFormedness / unguardedRead` (`M0101`) | a nullable field, or the `min`/`max` of a possibly empty selection, is used without a guard | **nullable:** `if let Some(id) = booking.coupon_id { .. }`, and read or lock the target inside. **`min`/`max`:** check `if !sel.is_empty()` first, or use `sel.first(K::f)` / `sel.last(K::f)`, which return `Option` |
 | `WellFormedness / idsUndeclared`, `counterNotKept` | an inserted kind lacks `ids = ..`, or a `counter(K::f)` isn't raised | add `ids = fresh \| natural \| store \| counter(K::f)` on `#[kind]`; for `counter(K::f)`, raise `K::f` in the same deed as the insert |
 | `InvariantPreservation / …` (`M0200`) | a write can break a declared bound | guard with `world.ensure(wallet.balance >= amount, Refuse::Insufficient)?`, declare `#[check(expr, refuses = E::V)]`, or use `hooks::Pool` for a hot capped counter |
-| `Sagas / …` | an external effect has no mark, ending or undo | see `mithaq::hooks::OutboxEntry` in the rustdoc |
+| `Sagas / …` (`M0700`) | an effect in another store has no mark, ending or undo | declare it with `impl Effect` and send it with `world.send` ([ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store)) |
 | `Idempotence / …` | a retried call could decide differently | key the deed by a request id, and don't read fields excluded from the idempotence comparison |
 
 #### Last resorts (record the reason in your attempt log)
@@ -1367,7 +1413,7 @@ refusal as the original, and the original's invariants hold after a concurrent r
 | delete listed records only where a field still matches | "a read and an `if` per item" | `for line in req.lines { world.delete(Notice::filter(\|n\| n.id == line.notice && n.mark == line.mark)); }` |
 | copy a value as read, accepting later edits to its source | "the read must be locked" | `world.snapshot(Plan::key(req.plan), "reason")` |
 | timestamps | "must store a raw `i64`" | `mithaq::Instant` (`Stored`, `Ordered`, `Request`, `Answer`) |
-| call a payment provider or object store | "can't be transactional" | `hooks::OutboxEntry` (mark, ending, compensation) |
+| call a payment provider or object store | "can't be transactional" | `impl Effect` + `world.send` (a mark, its endings, an undo), delivered by the relay ([below](#a-payment-gateway-or-an-object-store)) |
 | a consistent read-only report | "needs `SERIALIZABLE`" | a deed that writes nothing reads one snapshot |
 | arbitrary pure logic (hashing, dates, text) | "the tracer can't follow it" | `#[opaque]` functions |
 | typed state transitions | "re-checked in every command" | `hooks::state_machine` on the kind |

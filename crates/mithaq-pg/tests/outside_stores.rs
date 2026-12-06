@@ -7,8 +7,11 @@
 //!    lacks a property its store promises.
 //! 3. A deed reads a record of the object store at request time, through its adapter's keyed read
 //!    (`OutsideStore::read`), never its listing.
+//! 4. The design passes the checker: the read of the object store is a `snapshot`, its key taken
+//!    from the request.
 //!
-//! The Postgres part of 3 is skipped with a note where `initdb` is not on `PATH`.
+//! The Postgres part of 3 is skipped with a note where `initdb` is not on `PATH`, and 4 where
+//! `mithaq-check` is not built.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -69,11 +72,15 @@ pub struct ConfirmUpload {
 }
 
 /// The upload of `key` is confirmed: the object store holds it (a read of `Media`), and its size
-/// is kept here.
+/// is kept here. The read is of another store, so nothing protects it as the deed commits here:
+/// it is a snapshot, whose staleness the deed accepts because an object is written once. Its key
+/// is the request's, not the one read back. (In this design no deed deletes a `File`, so the
+/// checker would pass a plain `require` too; once one does, it refuses it, `readElsewhere`, as in
+/// `mithaq-objects`' `tests/relay_pg.rs`.)
 #[deed]
 pub fn confirm_upload(world: &World<Shop>, req: ConfirmUpload) -> Result<(), Refuse> {
-    let f = world.require(File::key(req.key), Refuse::NotUploaded)?;
-    world.insert(Attachment::new().key(f.key).size(f.size));
+    let f = world.snapshot(File::key(req.key), "an object is written once").ok_or(Refuse::NotUploaded)?;
+    world.insert(Attachment::new().key(req.key).size(f.size));
     Ok(())
 }
 
@@ -150,12 +157,13 @@ fn two_outside_stores_are_declared_without_stand_ins() {
         assert!(mithaq_planner::lacks(m.promises, &mithaq_runtime::fakes::objects().offer).is_empty());
     });
     // the object store declared as the fake's offer promises exports exactly the fake's offer,
-    // its version match included (so the arena offers `readValidation`)
+    // its version match included; the version match buys the arena no `readValidation` (no
+    // runtime path re-checks a version at a commit)
     assert_eq!(format!("{:?}", dep.keepers["Media"].offer), format!("{:?}", mithaq_runtime::fakes::objects().offer));
     let mut shared = mithaq_planner::export::env::SharedIds::default();
     shared.arenas.insert("Media".into(), 0);
     let media = &mithaq_planner::export::env::build_arena_offers(&dep, &shared)[0];
-    assert_eq!((&media.optimistic, &media.structural), (&vec!["readValidation".to_string(), "preconditionValidation".into()], &vec!["unique".to_string()]));
+    assert_eq!((&media.optimistic, &media.structural), (&Vec::<String>::new(), &vec!["unique".to_string()]));
 }
 
 #[tokio::test]
@@ -220,4 +228,18 @@ fn a_deed_reads_an_outside_record_through_its_adapter() {
     if let Err(e) = result {
         std::panic::resume_unwind(e);
     }
+}
+
+/// The design passes the checker (skipped where `mithaq-check` is not built).
+#[test]
+fn the_design_passes_the_checker() {
+    let x = mithaq_cli::export(&Shop::catalog(), &Shop::deployment()).unwrap_or_else(|e| panic!("exports: {e:?}"));
+    assert_eq!(x.deeds, ["confirm_upload"]);
+    let Some(checker) = mithaq_cli::checker_path() else {
+        eprintln!("skipped: mithaq-check is not built");
+        return;
+    };
+    let answer = mithaq_cli::check_batch(&checker, &x.whole).expect("mithaq-check answers").remove(0);
+    let (by_deed, rest) = mithaq_cli::refusals_by_deed(&answer, x.deeds.len());
+    assert!(by_deed.iter().all(Vec::is_empty) && rest.is_empty(), "refused: {by_deed:?} {rest:?}");
 }

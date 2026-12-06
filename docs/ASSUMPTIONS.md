@@ -163,6 +163,41 @@ The lock stops T2 and lets T3 through.
 - **When it is not reported:** where every deed that deletes articles holds a lock on the code's
   group, the lock is an ordinary one and the design does not report `FiniteStore`.
 
+## Outside stores and the relay
+
+An effect's step is sent to an outside store (a `PaymentGateway`, an object store) after the deed
+commits ([ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store)). Two parties must keep
+promises the proof relies on: the outside store's adapter, and the relay.
+
+### What an outside store's adapter promises
+
+These are not separate names in a checker's answer. Each is part of a reported assumption, named
+in the last column, and is met by the adapter's author.
+
+| Promise | What it means | Example of breaking it | How it is checked | Part of |
+|---|---|---|---|---|
+| **`once_per_key` is honest** | a second write with the same key does nothing new | a gateway that charges twice when the relay asks again after a lost answer | startup refuses an adapter whose `offer` lacks it; the store's own idempotency is the adapter author's to test | `providerAnswersOnceInBound` |
+| **The answer mapping** | `Landed` only when the write is made (now, or before under the same key); `Rejected` only when it definitely is not; anything else `Silence` | a timeout reported as `Rejected`: the booking is undone while the card was charged | the adapter's own tests (`mithaq-objects`: `each_error_maps_to_its_answer`) | `providerAnswersOnceInBound`, `sagaStepLands` |
+| **`written_once`** | a write over an existing key is refused, never overwritten | an object store that replaces `File/42` with another upload | startup checks the offer; `mithaq-objects` tests a put over another object (`ObjectExists`) on each backend | `keepersAsDesigned` |
+| **`version_match`** | a write naming a version lands only while that version is current | a replace that ignores `If-Match` | `mithaq-objects` tests it on memory, and its refusal on a local directory | none: it grants no protection in the design, because no runtime path re-checks a version at a commit (`crates/mithaq-cli/tests/outside_version_match.rs`) |
+| **An answer within the claim's lease** | `land` returns before `Relay::holding` (30 s by default) | a send hanging for minutes: another relay takes the row and sends again | `mithaq-objects` answers `Silence` after `answering_within` (30 s by default, the same as the relay's `holding`: set it lower) | `providerAnswersOnceInBound` |
+
+### How the relay meets the relay rows
+
+The relay is `mithaq_pg::relay`. Its [module comment](../crates/mithaq-pg/src/relay.rs) maps each
+row below to the code that meets it; in short:
+
+| Assumption | How the relay meets it | Tested by (`tests/features/tests/pay_for_booking_relay.rs`) |
+|---|---|---|
+| `relayRunsOnlyOwed` | it sends only rows of `mithaq_outbox`, and a row is written only inside its opener's commit | a request that rolls back leaves no row, and nothing is sent |
+| `sagaStepLands` | an owed row is claimed again until answered: after silence (the lease later), or after a dead relay's claim expired | silence three times, then landed: four sends, one charge; a relay dies mid-send, another finishes |
+| `providerAnswersOnceInBound` (the relay's half) | a resend is the same step under the same key, only after silence or an expired claim | two relays over 40 rows: 40 charges |
+| `sagaEndingRequested`, `sagaHelpersTimely` | on each answer it runs the ending the plan names; on each pass, an ending whose bound came, at most one pass interval late | a day without an answer runs `flag_stuck` and sends no more |
+| `ActsForAfterDecided`, `NoActsForWhileHeld` | it reads only committed rows, so it acts after its opener's commit released every lock | (by construction: the opener's transaction is over) |
+
+An ending the relay cannot build a request for (no `FromEnded`) is the application's to request:
+`relay.left_to_app()` lists them, and `sagaEndingRequested` then rests on the application.
+
 ## Proved by the check
 
 Kept for lookup only. A passing design does not rest on these: the named lemma derives each from the

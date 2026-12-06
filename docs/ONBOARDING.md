@@ -10,6 +10,7 @@ purpose: read it once, then keep [section 7](#7-write-this-not-that) open while 
 | an afternoon, and deeds to write | sections 3 to 8, in order |
 | a refusal on screen | [section 9](#9-the-command-line-and-reading-a-diagnostic), then [the refusal table of the porting guide](PORTING-AND-GAP-REPORT.md#5-fix-a-refusal) |
 | a store other than Postgres | [section 10](#10-keepers-offers-and-a-new-store-adapter) |
+| a payment gateway or an object store to write to | [section 11](#11-effects-in-another-store) |
 
 The deeds shown here compile against this repository, and every verdict and lock line quoted was
 printed by `miq check` or read from an exported design.
@@ -1002,7 +1003,7 @@ the design or by `miq check`, so a reviewer sees it.
 | `world.lock_shared(K::all())` | this deed needs the whole kind stable | every writer of `K` takes the whole kind | `miq show`; the whole-kind line once a writer exists |
 | `world.lock(K::all())` | this deed needs the whole kind to itself | every other deed on `K` waits | `whole-kind exclusive locks:` |
 | `#[deed(isolation = serializable)]` | run under the store's serializable isolation | retries; every writer of every kind the deed reads must be marked the same | the export refuses an unsafe mix |
-| `hooks::OutboxEntry`, `hooks::state_machine`, `hooks::Pool` | an effect in another store; typed transitions; a sharded counter | their own declarations | the design |
+| `impl Effect` + `world.send`, `hooks::state_machine`, `hooks::Pool` | an effect in another store ([section 11](#11-effects-in-another-store)); typed transitions; a sharded counter | their own declarations; for an effect, a relay to run | the design |
 
 ### Why some correct code is refused: a checker with no solver
 
@@ -1034,7 +1035,7 @@ exists and which change removes it.
 | many sequential `if let Some` | 2^N paths, an export warning | `insert_or_skip` then `update`; value-level choices |
 | a fine-grained plan with no proved rule | a refusal, not a coarser pass | coarsen by hand: [the five-rung ladder](PORTING-AND-GAP-REPORT.md#while-a-gap-is-open-the-five-rung-ladder) |
 | a lock over a range; a walk of unknown depth; products of stored fields | refusals | [known gaps](PORTING-AND-GAP-REPORT.md#known-gaps-02-alpha) |
-| two keepers | Postgres (built for concurrency) and SQLite (one writer at a time); any other store needs an adapter | [section 10](#10-keepers-offers-and-a-new-store-adapter) |
+| two keepers | Postgres (built for concurrency) and SQLite (one writer at a time); any other store needs an adapter | [section 10](#10-keepers-offers-and-a-new-store-adapter); a payment gateway or object store written to from a deed is an outside store ([section 11](#11-effects-in-another-store)) |
 
 ---
 
@@ -1248,7 +1249,387 @@ Take MySQL, FoundationDB or TiKV. An adapter is done when it has all of this:
 
 ---
 
-## 11. Reading map
+## 11. Effects in another store
+
+A deed commits in one database. Some commands must also act somewhere else: charge a card at a
+`PaymentGateway`, put a file in an object store, delete it later. Those writes cannot commit
+together with the database.
+
+Mithaq records such a write with the decision, in the same commit, and a **relay** sends it
+afterwards. A command that rolls back leaves nothing to send.
+
+### The idea, in one timeline
+
+`book_paid_room` books a room and owes a charge at the gateway:
+
+1. **T1:** `book_paid_room` commits, in one database transaction, the `Booking`, a `Payment`
+   record whose `settled_at` is empty, and a row saying "charge payment 7 at the gateway".
+2. **T2:** the relay claims that row and sends the charge, keyed by the payment's id.
+3. **T3:** the gateway answers "charged". The relay runs the deed `confirm_payment`, which sets
+   `settled_at`. The effect is over.
+
+If T1 rolls back (the room was taken), there is no row and nothing is ever sent.
+
+| Term | What it is | In the example |
+|---|---|---|
+| **effect** | a write this application asks another store to make, declared once by type | `PayForBooking` |
+| **step** | the write itself, of a kind kept in the other store | `Charge::insert(..)` at `Payments` |
+| **mark** | a record here, written in the same commit, that says the effect is in flight | the `Payment` whose `settled_at` is empty |
+| **outside store** | a store a deed never commits in, declared with what it promises | `#[store(keeper = gateway, once_per_key, readable)] Payments` |
+| **adapter** | the code that talks to an outside store (`OutsideStore`), given at startup | a gateway client wrapped in `impl OutsideStore` |
+| **relay** | the loop that sends owed steps and runs the deeds that end them | `app.relay().spawn()` |
+| **ending deed** | an ordinary deed that closes the effect: completes it, undoes it, or flags it | `confirm_payment`, `cancel_unpaid_booking`, `flag_stuck` |
+
+### The four answers to silence
+
+**Silence** is the hard case: the relay sent the step and got no answer (a timeout, a lost
+response). The charge may or may not have happened. Every plan starts by saying what to do then,
+and there is no default.
+
+| First word of the plan | What it means | The store must declare | Example |
+|---|---|---|---|
+| `keep_asking(lease)` | send again, `lease` after each silence, until the store answers; never undo on silence | `once_per_key` | a charge under an idempotency key |
+| `give_up_after(d)` | the store makes no first commit after `d`; after it, the step is known not done and may be undone | `honours_deadline` | a payment link that expires |
+| `cancel_first()` | a cancel by the same key races the step at the store, and the first to land refuses the other | `cancel_wins` | "void" by the key before "create" |
+| `nothing_to_undo()` | nothing here is undone, whatever the store answers | nothing | deleting an object; an email |
+
+**Why the choice matters.** Undoing on silence at a store that keeps its own pace:
+
+1. **T1:** `book_paid_room` commits the booking and the owed charge.
+2. **T2:** the relay sends the charge. The gateway charges the card, and the response is lost.
+3. **T3:** a timer sees no answer and undoes: the booking is cancelled.
+4. **T4:** the gateway's webhook arrives. The card was charged for a booking that no longer exists.
+
+`keep_asking` rules out T3 by type: an undo on silence after it does not compile. Asking again at a
+store not declared `once_per_key` does not compile either
+(`crates/mithaq/tests/ui/effect_keep_asking_not_once_per_key.stderr`):
+
+```text
+error[E0277]: `Mail` is not declared to act at most once per key, so asking it again could act twice
+   = note: if the store deduplicates by key, declare it: `#[store(.., once_per_key)]`; otherwise choose `.give_up_after(..)` or `.cancel_first()`
+```
+
+### Scenario 1: pay for a booking
+
+Quoted from `tests/features/src/pay_for_booking_send.rs`, which compiles, passes the checker, and
+runs on Postgres with the relay (`tests/features/tests/pay_for_booking_relay.rs`).
+
+1. **Declare the outside store and the kind kept there.** The properties are what the gateway
+   really does: a second charge with the same key does nothing new, and a charge can be read back.
+
+   ```rust
+   #[store(keeper = gateway, once_per_key, readable)]
+   pub struct Payments;
+
+   /// The step: a charge at the gateway, keyed by our payment id (its idempotency key).
+   #[kind(in = Payments, ids = natural)]
+   pub struct Charge {
+       #[key]
+       pub id: PaymentId,
+       pub amount: i64,
+   }
+   ```
+
+2. **Declare the effect once.** `Step` is what is sent, `Mark` is the in-flight record here, and
+   `plan` is a chain: the answer to silence first, then the endings.
+
+   ```rust
+   pub struct PayForBooking;
+   impl Effect for PayForBooking {
+       type Step = Charge;
+       type Mark = Payment;
+       fn plan(e: Unplanned<Self>) -> impl Planned<Self> {
+           e.keep_asking(Duration::from_secs(30)) // the relay asks again after 30 s without an answer
+               .open_while_absent(Payment::settled_at)
+               .open_while_absent(Payment::flagged_at)
+               .done_by(confirm_payment)
+               .undone_on_rejection_by(cancel_unpaid_booking)
+               .stuck_after(Duration::from_secs(86_400), flag_stuck)
+       }
+   }
+   ```
+
+   | Call | Means |
+   |---|---|
+   | `.open_while_absent(Payment::settled_at)` | the effect is in flight while this field is empty |
+   | `.done_by(confirm_payment)` | the deed that completes it once the store said yes |
+   | `.undone_on_rejection_by(cancel_unpaid_booking)` | the deed that undoes this side when the store definitely said no |
+   | `.stuck_after(1 day, flag_stuck)` | the deed that flags it for a person if it is still open after a day |
+   | `.done_within(d, deed)`, `.undone_within(d, deed)` | an ending that runs at a bound instead of on an answer |
+
+3. **Send it from a deed** with `world.send(effect, step, mark)`. The step and the mark commit with
+   the booking, or not at all.
+
+   ```rust
+   #[deed]
+   pub fn book_paid_room(world: &World<Records>, req: BookPaidRoom) -> Result<(), Refuse> {
+       world.insert(Booking::new().id(req.booking).room(req.room).price(req.price));
+       world.send(
+           PayForBooking,
+           Charge::insert(Charge::new().id(req.payment).amount(req.price)),
+           Payment::insert(Payment::new().id(req.payment).booking(req.booking).amount(req.price)),
+       );
+       Ok(())
+   }
+   ```
+
+4. **Write the ending deeds** as ordinary deeds. A request that implements `FromEnded` can be built
+   by the relay from what it knows (the mark's key, the time), so the relay runs that deed itself.
+
+   ```rust
+   impl FromEnded for ConfirmPayment {
+       fn from_ended(e: &Ended) -> Option<Self> {
+           Some(ConfirmPayment { payment: e.key::<PaymentId>()?, at: e.at() })
+       }
+   }
+
+   #[deed]
+   pub fn confirm_payment(world: &World<Records>, req: ConfirmPayment) -> Result<(), Refuse> {
+       let payment = world.require(Payment::key(req.payment), Refuse::NoPayment)?;
+       world.ensure(payment.settled_at.is_none() && payment.flagged_at.is_none(), Refuse::NotOpen)?;
+       world.update(payment, |p| p.settled_at.set(req.at));
+       Ok(())
+   }
+   ```
+
+- **No in-flight record:** `type Mark = NoMark`, sent with `NoMark`
+  (`crates/mithaq-cli/tests/effect_forms.rs`).
+- **The older API,** `hooks::OutboxEntry` and `world.outbox`, is deprecated. `pay_for_booking`
+  written with it exports byte for byte the same design (`tests/features/tests/pay_for_booking.rs`).
+
+### Running the relay
+
+The relay runs in the application's process, on a thread of its own (a deed's run is not `Send`).
+Quoted from `tests/features/tests/pay_for_booking_relay.rs`:
+
+```rust
+let r = relay(&app).every(Duration::from_millis(20)); // relay(&app) is app.relay()
+let stop = r.stopper();
+let thread = r.spawn();
+// ..
+stop.stop();
+thread.join().expect("the relay's thread stops");
+```
+
+| Knob | Default | What it sets |
+|---|---|---|
+| `.every(d)` | 1 s | the wait between two passes |
+| `.holding(d)` | 30 s | how long a claim holds a row; a send must answer within it |
+| `.claiming(n)` | 64 | how many rows one pass claims at most |
+| `.left_to_app()` | | the ending deeds the relay cannot run (their request has no `FromEnded`): the application requests them |
+| `.step(now)` | | one pass, for tests: claimed, sent, ran, ended, faults |
+
+**What the relay guarantees,** each tested in `pay_for_booking_relay.rs`:
+
+- **No send without a commit.** A row is written only by its opener's commit. A request that rolls
+  back sends nothing.
+- **Asked again under the same key.** Under `keep_asking`, silence three times then "charged" is
+  four sends and one charge.
+- **One relay at a time per row.** Rows are claimed with `FOR UPDATE SKIP LOCKED` and a lease. Two
+  relays over 40 rows make 40 charges. A relay that dies mid-send leaves its row to another once
+  the lease passes.
+- **Bounds run.** A charge with no answer for a day gets `flag_stuck`, and is not sent again.
+
+How each of these meets a row of [ASSUMPTIONS.md](ASSUMPTIONS.md#outside-stores-and-the-relay) is
+written in the module comment of [`mithaq-pg`'s relay](../crates/mithaq-pg/src/relay.rs).
+
+### The webhook pattern
+
+Many gateways also call you back (a webhook) when a charge settles. The handler is yours; it runs
+the same ending deed as the relay:
+
+```rust,ignore
+// ignore: the HTTP framework and the event's parsing are yours; only the last line is Mithaq's
+async fn on_payment_settled(event: GatewayEvent) -> Result<(), Error> {
+    let req = ConfirmPayment { payment: PaymentId(event.idempotency_key), at: event.settled_at };
+    app.run(confirm_payment, req).await?; // Ok(Err(Refuse::NotOpen)) when already settled
+    Ok(())
+}
+```
+
+**Why `confirm_payment` must `ensure` the payment is still open.** Webhooks are delivered more than
+once, and the relay may see the same charge land:
+
+1. **T1:** the relay sends the charge; the gateway charges it and answers "charged".
+2. **T2:** the relay runs `confirm_payment`: `settled_at` is set.
+3. **T3:** the gateway's webhook for the same charge arrives; the handler runs `confirm_payment`.
+4. **T4:** the gateway retries the webhook (it got no 200 in time); the handler runs it again.
+
+Without the `ensure`, T3 and T4 each settle the payment again and move `settled_at`. With it, they
+are refused `NotOpen`, and the handler can answer the gateway with success all the same.
+
+A deed whose request does not implement `FromEnded` is listed by `relay.left_to_app()`: the relay
+never runs it, so a webhook (or a poll) must. Until it does, the row waits for its next bound.
+
+### Writing an adapter for your own payment gateway
+
+An adapter is a type that implements `OutsideStore` for one declared store.
+
+1. **Declare only what the gateway really does.** Each property is a promise the design relies on.
+
+   | Property | The store's promise | It allows |
+   |---|---|---|
+   | `once_per_key` | a second request with the same key does nothing new (an idempotency key) | `keep_asking` |
+   | `readable` | a record can be read back by its key | a deed's read of it, such as `world.snapshot(File::key(k), ..)` |
+   | `written_once` | a write over an existing key is refused | uniqueness by key |
+   | `honours_deadline` | no first commit after the deadline a request names | `give_up_after` |
+   | `cancel_wins` | a cancel by the key refuses a later create | `cancel_first` |
+   | `version_match` | a write may name the version it read, and lands only while it is current | the adapter's own use; it grants no protection (no runtime path re-checks a version at a commit) |
+
+2. **Implement `OutsideStore`.** `offer` states the properties; `land` makes one write and maps
+   the gateway's result to an `Answer`.
+
+   ```rust,ignore
+   // ignore: `GatewayClient` and its results stand for your gateway's own SDK
+   impl OutsideStore for MyGateway {
+       type Arena = Payments;
+       fn offer(&self) -> mithaq_planner::Offer {
+           mithaq_planner::promised(mithaq::Promises { once_per_key: true, readable: true, ..Default::default() })
+       }
+       async fn land(&self, write: Landing, _now: i64) -> Answer {
+           let (Some(key), Some(Value::Int(amount))) = (write.key_text(), write.get("amount")) else {
+               return Answer::Rejected("not a charge".into());
+           };
+           match self.client.charge(&key, *amount).await {           // key = the idempotency key
+               Ok(_) => Answer::Landed,                               // made now, or made before under this key
+               Err(GatewayError::Declined(why)) => Answer::Rejected(why), // definitely not made
+               Err(_) => Answer::Silence,                             // a timeout, a 5xx: unknown
+           }
+       }
+   }
+   ```
+
+   | Answer | Return it only when | The relay then |
+   |---|---|---|
+   | `Landed` | the write is made, now or earlier under the same key | runs the completion |
+   | `Rejected(why)` | the store definitely did not act | runs the undo, if the plan has one |
+   | `Silence` | anything else: a timeout, a lost response, an unclassified error | asks again (`keep_asking`) or waits for a bound |
+
+   **When unsure, answer `Silence`.** A wrong `Rejected` undoes a booking whose card was charged
+   (the timeline above). A wrong `Silence` costs one more send, which `once_per_key` absorbs.
+3. **Override `read`** where the store reads one record cheaply. The default searches `records`,
+   the whole listing.
+4. **Give it at startup.** The application refuses to start without it, or when its offer gives
+   less than the store declares (`crates/mithaq-pg/tests/outside_stores.rs`):
+
+   ```rust,ignore
+   // ignore: `pool`, `gateway` and `objects` are built by your startup code
+   let app = Shop::connect(pool).with(gateway).with(objects).await?;
+   ```
+
+   ```text
+   the kind `File` is kept in the outside store `Media`, and no adapter keeps it: start the application `.with(..)` an adapter whose `Arena` is `Media`
+   ```
+
+5. **Test it with failures on purpose.** `mithaq_runtime::fakes` has a gateway and an object store
+   that lose answers and decline by seed; `pay_for_booking_relay.rs` shows how to wrap one.
+
+### The object-store adapter: `mithaq-objects`
+
+`mithaq-objects` keeps an outside store on any backend of the `object_store` crate: memory, a local
+directory, an S3-compatible store, and GCS or Azure per that crate. A record of kind `File` at key
+`k` is the object `File/<k>`, so a key must be one path segment (no `/`).
+
+**A server upload goes through staging**, so a commit never carries the bytes, only a blob id:
+
+1. The handler puts the bytes at `staging/<blob id>` with `objects.stage(bytes)` and gets the id.
+2. The deed sends the step with that id: `File::insert(File::new().key(k).staged(blob).size(n))`.
+3. The relay sends it: the adapter copies the blob to `File/<k>` only if nothing is there, then
+   removes the staged copy.
+
+**A crash at any point leaves at most an orphaned staged blob:**
+
+| Crash or answer | What is left | What happens next |
+|---|---|---|
+| before step 2 commits, or the deed refused | a staged blob | swept |
+| between the copy and the removal | the object, and the staged blob | the resend finds the object with the same bytes: `Landed` |
+| the copy made, its answer lost | the object | the resend finds it: `Landed`, one object |
+| another object already at the key | both | `Rejected("ObjectExists")`, the undo runs, the blob is swept |
+
+`objects.sweep_staged(age, now)` removes staged blobs older than `age`. **Keep `age` longer than the
+effect's `stuck_after`:** a blob swept before its step lands makes the step `StagedMissing`.
+
+**A direct upload** (the client puts the bytes itself): `objects.upload_url(kind, key, expires_in)`
+(feature `cloud`) signs a URL for `PUT File/<k>`. A deed then confirms it. Quoted from
+`crates/mithaq-objects/tests/relay_pg.rs`:
+
+```rust
+#[deed]
+pub fn confirm_upload(world: &World<Shop>, req: ConfirmUpload) -> Result<(), Refuse> {
+    let f = world.snapshot(File::key(req.key), "an object is written once, and only this application removes it").ok_or(Refuse::NotUploaded)?;
+    world.insert(Upload::new().key(req.key).size(f.size));
+    Ok(())
+}
+```
+
+- **It reads with `world.snapshot`.** No lock or validation protects a read of another store while
+  the deed commits here. Where some deed deletes `File`, a plain `require` is refused
+  (`readElsewhere`).
+- **The key comes from the request,** not from the record read back (a copied key is refused,
+  `readsFact`).
+- **Sweep the uploads never confirmed.** `objects.older_than("File", age, now)` lists the keys
+  older than `age`; send a delete for each one you hold no record of.
+- **Keep that `age` longer than the URL's expiry plus the time a confirmation may take,** or a slow
+  client's upload is removed under it.
+
+**A delete** is an effect too, idempotent: an object already gone is `Landed`.
+
+```rust
+pub struct RemoveFile;
+impl Effect for RemoveFile {
+    type Step = File;
+    type Mark = Removal;
+    fn plan(e: Unplanned<Self>) -> impl Planned<Self> {
+        e.keep_asking(Duration::from_secs(30)).open_while_absent(Removal::removed_at).done_by(file_removed)
+    }
+}
+// in the deed `detach`:
+world.send(RemoveFile, File::delete_if_present(req.key), Removal::insert(Removal::new().key(req.key)));
+```
+
+**Reads.** A deed's read by key is one `HEAD` of `File/<k>`. A selection over the store lists every
+object: its cost grows with everything the store holds, so read by key.
+
+**Which backend gives what** (from the crate's docs; only memory and the local directory run in
+this repository's default tests):
+
+| Backend | conditional create (`written_once`, `once_per_key`) | `version_match` | signed upload URL |
+|---|---|---|---|
+| memory | yes | yes | no |
+| local directory | yes | no | no |
+| S3-compatible | with conditional put by ETag configured (`S3ConditionalPut::ETagMatch`) | with `ETagMatch` | yes |
+| GCS, Azure (per `object_store`'s docs; not tested here) | yes | yes | yes |
+
+The S3-compatible test is gated on environment variables
+([TESTING.md](TESTING.md#effects-in-another-store-family-06)); it has not been run against a real
+server in this repository.
+
+**How backend errors become answers:**
+
+| Backend result | Answer |
+|---|---|
+| done; `NotFound` on a delete | `Landed` |
+| `AlreadyExists` on an insert | `Landed` with the same bytes, else `Rejected("ObjectExists")` |
+| `Precondition` (a version moved) | `Rejected("VersionMismatch")` |
+| `PermissionDenied`, `Unauthenticated`, `InvalidPath`, `NotSupported`, .. | `Rejected` |
+| `Generic` (a network or server error), a timeout (30 s by default), anything else | `Silence` |
+
+`Generic` counts as silence because it also covers an HTTP refusal the backend does not classify.
+That is the safe side: the step is sent again, and the conditional create lands it at most once.
+
+### Limits
+
+| Limit | Example | Today |
+|---|---|---|
+| **Postgres only.** The outbox table and the relay exist in `mithaq-pg` alone | an application on `mithaq-sqlite` that sends a charge | run it on Postgres; SQLite's offer lists no outbox |
+| **The outbox keeps keys as JSON text** | `mark_key` holds `[["id",{"Text":"…"}]]` | fine for the relay; a native key layout is on the [roadmap](ROADMAP-0.3.md#pillar-5-more-stores-and-a-keeper-ecosystem) |
+| **Bounds are whole seconds** | `.done_within(Duration::from_millis(1500), ..)` | `miq check` leaves the deed out as `M0008` ("no path that commits"); only `miq show <deed>` prints why: "`.done_within(..)` takes whole seconds (the design stores seconds), not 1.5s" |
+| **`version_match` grants no protection** | a deed hoping the object store re-checks a version at its commit | read with `world.snapshot`, as `confirm_upload` does |
+| **A selection lists the whole store** | `world.get(File::filter(..))` over an object store | read by key |
+
+---
+
+## 12. Reading map
 
 | Document | Read it for |
 |---|---|
@@ -1260,6 +1641,7 @@ Take MySQL, FoundationDB or TiKV. An adapter is done when it has all of this:
 | [GLOSSARY.md](GLOSSARY.md) | every term, with an example and the nearest familiar term |
 | [MITHAQ-IR.md](MITHAQ-IR.md) | the text format of a design and the checker's own commands |
 | [TESTING.md](TESTING.md) | which test guards what, and how to add a case |
+| [../crates/mithaq-objects/README.md](../crates/mithaq-objects/README.md) | the object-store adapter: its writes, its backends, its features |
 | [../README.md](../README.md) | the coupon race and its fix, the comparison with other tools, the measurements |
 | [../bench/README.md](../bench/README.md) | the benchmark: its method, three scenarios, every mode and what the numbers do not say |
 | [../AGENTS.md](../AGENTS.md) | the gates to run for each kind of change to this repository |

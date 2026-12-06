@@ -5,6 +5,7 @@ Where to start depends on what you're doing.
 | you want to | read |
 |---|---|
 | learn Mithaq from zero: the mental model, the idioms, the first deeds | [ONBOARDING.md](ONBOARDING.md) |
+| charge a payment gateway or keep files in an object store from a deed | [ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store) |
 | port an existing application, step by step, and report what doesn't fit | [PORTING-AND-GAP-REPORT.md](PORTING-AND-GAP-REPORT.md) |
 | understand how the Rust kit and the Lean checker fit, and what is proved | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | know what the proof assumes about the store, and what each adapter must do | [ASSUMPTIONS.md](ASSUMPTIONS.md) |

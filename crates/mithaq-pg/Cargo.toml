@@ -23,6 +23,8 @@ fallible-iterator = "0.2"
 sha2 = "0.11.1"
 
 [dev-dependencies]
+# tests/outside_stores.rs: the design's export, judged by the checker where it is built
+mithaq-cli.workspace = true
 mithaq-ir.workspace = true
 # tests/lockplan_snapshots.rs: the conformance suites' catalogs, as `miq test` exports them
 mithaq-classics = { path = "../../tests/bench" }

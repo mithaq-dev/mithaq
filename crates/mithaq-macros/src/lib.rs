@@ -50,6 +50,8 @@ mod util;
 ///   - `cancel_wins`: a cancel by the key refuses a later create;
 ///   - `version_match`: a write may name the version it read, and lands only while that version
 ///     is the stored one (`If-Match`).
+///     The design credits it with no protection (no runtime path re-checks a version at a
+///     commit); it is for the adapter's own use.
 ///
 ///   Three of them allow an effect's answer to silence (`mithaq::hooks::Effect`): `once_per_key`
 ///   allows `e.keep_asking(..)`, `honours_deadline` allows `e.give_up_after(..)`, and `cancel_wins`

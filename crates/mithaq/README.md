@@ -74,8 +74,14 @@ app! {
   `ensure`, `lock`/`lock_shared`/`hold`, `insert`/`insert_or_skip`/`insert_or_same`/`put`/
   `insert_each`/`put_each`, `update` (`+=`/`-=` vs `.set`), `delete`, and `snapshot`.
 - **`#[opaque]`**: Pure Rust logic (hashing, normalization, pricing) held by the checker as read.
-- **`mithaq::hooks`**: Escape hatches for high-contention sharded pools (`hooks::Pool`), outbox
-  entries (`hooks::OutboxEntry`), and typed state machines (`hooks::state_machine`).
+- **Effects in another store**: an outside store is declared on its type
+  (`#[store(keeper = gateway, once_per_key, readable)] pub struct Payments;`); an effect is declared
+  once with `impl hooks::Effect` (`type Step`, `type Mark`, and a `plan` such as
+  `e.keep_asking(lease).done_by(confirm_payment)`), and a deed sends it with
+  `world.send(PayForBooking, step, mark)`. An invalid plan is a compile error. See
+  [ONBOARDING.md §11](../../docs/ONBOARDING.md#11-effects-in-another-store).
+- **`mithaq::hooks`**: Escape hatches for high-contention sharded pools (`hooks::Pool`) and typed
+  state machines (`hooks::state_machine`). `hooks::OutboxEntry` is deprecated for `hooks::Effect`.
 
 ## Thread-Local Trace State
 

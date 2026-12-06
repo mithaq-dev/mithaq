@@ -8,6 +8,46 @@ during the alpha, so those paths are not in the public repository.
 
 ## Unreleased
 
+- **Effects in another store, end to end.** A deed can charge a payment gateway or put and delete
+  files in an object store; the write is recorded in the deciding commit and sent after it.
+  `docs/ONBOARDING.md` §11 is the guide.
+  - **Outside stores are declared by type:** `#[store(keeper = gateway, once_per_key, readable)]
+    pub struct Payments;`, with the properties `once_per_key`, `readable`, `written_once`,
+    `honours_deadline`, `cancel_wins` and `version_match`. Each has an adapter
+    (`mithaq_runtime::outside::OutsideStore`) given at startup:
+    `Shop::connect(pool).with(adapter).await?`. Startup refuses a store with no adapter, and an
+    adapter whose offer gives less than its store declares. The hard-coded `Media` and `Payments`
+    stand-ins are gone; the fakes of `mithaq_runtime::fakes` are test adapters.
+  - **`impl Effect` and `world.send`:** an effect is declared once, `type Step` (sent), `type Mark`
+    (the in-flight record, or `NoMark`) and a `plan` whose first word is its answer to silence:
+    `keep_asking(lease)` (needs `once_per_key`), `give_up_after(d)` (`honours_deadline`),
+    `cancel_first()` (`cancel_wins`) or `nothing_to_undo()`; then `.done_by`, `.done_within`,
+    `.undone_on_rejection_by`, `.undone_within`, `.stuck_after`. Five invalid plans are compile
+    errors with a plain message (`crates/mithaq/tests/ui/effect_*`). A bound is whole seconds.
+    `hooks::OutboxEntry` and `world.outbox` are deprecated; `pay_for_booking` exports byte for byte
+    the same design either way (`tests/features/golden/pay_for_booking.miq`).
+  - **The relay** (`mithaq_pg::relay`, decisions in `mithaq_runtime::relay`): claims owed rows of
+    `mithaq_outbox` with `FOR UPDATE SKIP LOCKED` and a lease, sends them, asks again under the same
+    key after silence, and runs the ending deeds whose request implements `FromEnded`; the others
+    are listed by `left_to_app()`. `relay.spawn()` runs it on its own thread.
+    `tests/features/tests/pay_for_booking_relay.rs`: silence three times then landed is 4 sends and
+    1 charge; two relays over 40 rows make 40 charges; a dead relay's row is taken over.
+  - **`mithaq-objects`**, an adapter over the `object_store` crate (`=0.12.5`): a put copies a
+    staged blob to `File/<key>` only if absent, a delete is idempotent, a read by key is one `HEAD`,
+    and backend errors map to answers with `Generic` as silence. Feature `cloud` signs direct-upload
+    URLs; feature `s3` enables S3-compatible stores and an environment-gated test (not run against
+    a real server here). A deed confirming a direct upload reads it with `world.snapshot`.
+  - **A read by key of an outside kind** asks its adapter for that record alone
+    (`OutsideStore::read`); only a selection lists the store.
+  - **The exporter** sends a step to another store as a message to that store, and refuses a saga
+    it can't attach.
+- **`version_match` grants no protection.** It made an outside store's arena run and offer
+  `readValidation`, a re-check at commit that no runtime path performs on an outside store. No
+  verdict depended on it (the checker refused every probed read of the store either way), but the
+  design said something false. It now adds only its `VersionMismatch` clause, for the adapter's own
+  use; `crates/mithaq-cli/tests/outside_version_match.rs` exports a design with and without it and
+  finds the same text.
+
 - **First-hour fixes from a fresh-user audit.** The README's first `miq check` command now shows its
   export step; ONBOARDING §2 holds the whole crate setup (`cargo new`, `Cargo.toml`, the export
   binary), run beside a checkout; the README's comparisons moved to `docs/COMPARED.md`. `miq`: an

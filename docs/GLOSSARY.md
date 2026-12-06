@@ -158,6 +158,41 @@ gets the stored first answer.
 with the first commit and delivered by a **relay**; a step that cannot complete is undone by its
 **compensation**. *Nearest term:* the transactional outbox pattern.
 
+**outside store**: a store a deed never commits in, but asks to make writes: declared on a type
+with what it promises (`#[store(keeper = gateway, once_per_key, readable)] pub struct Payments;`).
+*Example:* a `PaymentGateway`; an object store. *Nearest term:* a third-party API; unlike a plain
+API client, its promises are declared and checked at startup.
+
+**adapter** (of an outside store): the code that makes the writes of one outside store and reads it
+back (`impl OutsideStore`), given to the application at startup (`.with(adapter)`). *Example:*
+`mithaq_objects::Objects<Media>`. *Nearest term:* a client wrapper; it must also say what it
+offers, and map each result to an answer.
+
+**effect**: a write this application asks an outside store to make, declared once by type
+(`impl Effect for PayForBooking`) and sent from a deed with `world.send`. *Example:* charge payment
+7 at the gateway. *Nearest term:* a saga step; an effect is one step with its endings.
+
+**step**: the write an effect sends, of a kind kept in the outside store. *Example:*
+`Charge::insert(Charge::new().id(p).amount(500))`. *Nearest term:* an outbox message.
+
+**mark**: a record here, written in the same commit as the decision, that says an effect is in
+flight while some of its fields are empty. *Example:* a `Payment` whose `settled_at` is empty.
+*Nearest term:* a "pending" status row; the mark is that row, made part of the proof.
+
+**relay**: the loop that sends owed steps after their commit, records each answer, and runs the
+deeds that end each effect (`app.relay().spawn()`, `mithaq-pg`). *Example:* it charges payment 7,
+sees "charged", and runs `confirm_payment`. *Nearest term:* an outbox poller.
+
+**answer to silence**: what an effect does when its store gives no answer (a timeout, a lost
+response): `keep_asking`, `give_up_after`, `cancel_first` or `nothing_to_undo`, the first word of
+its plan. *Example:* a charge under an idempotency key keeps asking. *Nearest term:* a retry
+policy; it also says whether the effect may be undone.
+
+**staging**: where an object's bytes wait before the effect that stores them commits:
+`staging/<blob id>` in the object store, copied into place by the relay. *Example:* an upload of
+5 bytes is staged, the deed commits with the blob id, the relay copies it to `File/<key>`.
+*Nearest term:* an upload to a temporary key; here the commit carries only its id.
+
 **constraint**: a declared invariant over records (`#[check(..)]`, `#[unique]`, an enforced
 `#[reference]`). **Structural constraint**: one
 the store enforces itself, such as a unique key.

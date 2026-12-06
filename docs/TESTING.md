@@ -143,11 +143,54 @@ Rust-side tests, not in the proof.
 | 03 | dependent locks | TPC-C `payment` locks the customer it found by last name | classics (`payment`, `delivery`) |
 | 04 | optimistic validation | a scan re-checked at commit | classics (12 read-set validations), controls "without its validation" |
 | 05 | idempotence and retries | a request key; a retry gets the first answer | IR level; theorem `check_ok_gives_retries` |
-| 06 | sagas and outbox relays | a payment call with its compensation | `tests/features/src/pay_for_booking.rs` (`world.outbox::<PayForBooking>`: a charge at the payment gateway, its `Payment` mark, a completion, a compensation and an undetermined ending; the export pinned in `tests/features/golden/pay_for_booking.miq`; without its undo or any ending refused, `M0700`) |
+| 06 | effects in another store, and their relay | a charge at a payment gateway with its compensation; a file put through staging | covered: the export (`tests/features/tests/pay_for_booking.rs`, golden file), the relay on Postgres, the object-store adapter, startup refusals, compile-fail plans. See [below](#effects-in-another-store-family-06) |
 | 07 | declared bounds and group folds | the sum of a coupon's parts stays under its cap | IR level; `mithaq-ir` round trip of `recordBounds`, `groupFolds`, `setOneOf` |
 | 08 | unique inserts and store constraints | one wallet per user | classics (`#[unique(customer_id)]`), venue desk (a wallet keyed by its user) |
 | 09 | command line and incremental check | one deed edited, only that edit re-checked | `mithaq-test` (26 CLI and 11 incremental checks) |
 | 10 | declarations and well-formedness | a write to a field its kind does not declare | compile-fail tests in `crates/mithaq/tests/ui`, planner unit tests, `mithaq-test` |
+
+### Effects in another store (family 06)
+
+Each test file, what it guards, and how it fails when broken. The Postgres ones are skipped with a
+note where `initdb` is not on `PATH`; the checker ones where `mithaq-check` is not built.
+
+| File | What it shows |
+|---|---|
+| `tests/features/tests/pay_for_booking.rs` | the export is the golden file `tests/features/golden/pay_for_booking.miq`, and the effect API (`pay_for_booking_send.rs`) exports it byte for byte; without its undo or any ending it is refused (`M0700`) |
+| `tests/features/tests/pay_for_booking_relay.rs` | the relay on Postgres with the gateway fake: the happy path, a decline, silence three times then landed (4 sends, 1 charge), a relay that dies mid-send, two relays over 40 rows (40 charges), a charge stuck for a day, no send for a request that rolled back, the relay on its own thread |
+| `crates/mithaq-runtime/src/relay.rs` (unit tests) | the relay's decisions per answer and plan, with no store |
+| `crates/mithaq-pg/tests/outside_stores.rs` | both outside stores declared without stand-ins; startup refuses a store with no adapter and an adapter short of a property; a deed reads an outside record by key, never a listing; the design passes the checker |
+| `crates/mithaq-cli/tests/effect_forms.rs` | an effect with no mark exports; a sub-second bound leaves the deed out |
+| `crates/mithaq-cli/tests/outside_version_match.rs` | `version_match` gives the design no `readValidation`: the same design with and without it exports the same text; the checker refuses each read of the object store |
+| `crates/mithaq/tests/ui/effect_*.rs` | five invalid plans fail to compile, each with a plain message |
+| `crates/mithaq-objects/tests/adapter.rs` | the adapter alone on memory and a local directory, objects counted: a staged put, its resend, `ObjectExists`, a crash between copy and removal, `StagedMissing`, an idempotent delete, a version match, a listing, silence after a timeout, the error table |
+| `crates/mithaq-objects/tests/relay_pg.rs` | files through the relay on Postgres, on memory and a local directory: a staged put, its resend after silence, a written-once refusal, a confirmed direct upload, a delete asked again; the design passes the checker |
+
+**Run them:**
+
+```sh
+cargo test -p mithaq-features --test pay_for_booking --test pay_for_booking_relay
+cargo test -p mithaq-objects
+cargo test -p mithaq-pg --test outside_stores
+cargo test -p mithaq-cli --test effect_forms --test outside_version_match
+```
+
+**The S3-compatible test** runs only with the feature `s3` and four environment variables.
+
+- **Without them** it prints a skip line and passes.
+- **With them** it runs the adapter's checks against the bucket, and a direct upload through a
+  signed URL (`curl -T`).
+- **Give it a bucket for tests:** it empties `File/` and `staging/` first, and needs conditional
+  put by ETag.
+
+```sh
+MITHAQ_S3_ENDPOINT=http://127.0.0.1:9000 MITHAQ_S3_BUCKET=mithaq-test \
+MITHAQ_S3_ACCESS_KEY_ID=... MITHAQ_S3_SECRET_ACCESS_KEY=... MITHAQ_S3_REGION=us-east-1 \
+  cargo test -p mithaq-objects --features s3 --test adapter
+```
+
+`MITHAQ_S3_REGION` is optional (`us-east-1` by default). It has not been run against a real server
+in this repository; `an_upload_url_names_the_object_and_its_expiry` (same feature) needs no server.
 
 ### Adding a feature case, red first
 
