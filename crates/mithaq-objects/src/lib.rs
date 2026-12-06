@@ -38,8 +38,8 @@
 //!   its key, `size` (bytes), `version` (the backend's ETag) and `written_at` (µs since the Unix
 //!   epoch).
 //! - **Listing** ([`OutsideStore::records`]): only for a deed's selection over the store. It
-//!   lists every object, on a thread of its own, and blocks the caller until done; its cost
-//!   grows with the store. Read by key where you can.
+//!   lists every object (async, bounded by [`Objects::answering_within`]); its cost grows with
+//!   the store. Read by key where you can.
 //!
 //! # Answers
 //!
@@ -433,20 +433,11 @@ impl<A: Arena> OutsideStore for Objects<A> {
         }
     }
 
-    // ponytail: `records` is sync, so a listing runs on a thread of its own and blocks the caller;
-    // make `OutsideStore::records` async if selections over large stores matter.
-    fn records(&self, _now: i64) -> Memory {
-        let store = self.store.clone();
-        let listed: Vec<ObjectMeta> = std::thread::scope(|s| {
-            s.spawn(|| {
-                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-                rt.block_on(store.list(None).try_collect()).ok()
-            })
-            .join()
-            .ok()
-            .flatten()
-        })
-        .unwrap_or_default();
+    async fn records(&self, _now: i64) -> Result<Memory, String> {
+        let listed: Vec<ObjectMeta> = tokio::time::timeout(self.within, self.store.list(None).try_collect())
+            .await
+            .map_err(|_| format!("no listing from the object store within {:?}", self.within))?
+            .map_err(|e| e.to_string())?;
         let mut mem = Memory::default();
         for m in &listed {
             let parts: Vec<String> = m.location.parts().map(|p| p.as_ref().to_string()).collect();
@@ -456,6 +447,6 @@ impl<A: Arena> OutsideStore for Objects<A> {
             let f = fields(vec![(field.to_string(), Value::Text(key.clone()))], m);
             mem.put(kind, rec(&f.iter().map(|(k, v)| (k.as_str(), v.clone())).collect::<Vec<_>>()));
         }
-        mem
+        Ok(mem)
     }
 }

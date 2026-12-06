@@ -416,8 +416,8 @@ impl<A: mithaq::Arena> OutsideStore for Fake<A, Gateway> {
             Landing::Delete { .. } => answer(g.refund(&key, now)),
         }
     }
-    fn records(&self, now: i64) -> Memory {
-        self.store.lock().unwrap().records(now)
+    async fn records(&self, now: i64) -> Result<Memory, String> {
+        Ok(self.store.lock().unwrap().records(now))
     }
 }
 
@@ -445,7 +445,7 @@ impl<A: mithaq::Arena> OutsideStore for Fake<A, ObjectStore> {
             Landing::Delete { .. } => answer(o.delete(&key, now)),
         }
     }
-    fn records(&self, now: i64) -> Memory {
-        self.store.lock().unwrap().records(now)
+    async fn records(&self, now: i64) -> Result<Memory, String> {
+        Ok(self.store.lock().unwrap().records(now))
     }
 }

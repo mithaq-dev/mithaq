@@ -79,8 +79,8 @@ impl OutsideStore for Gate {
         }
         answer
     }
-    fn records(&self, now: i64) -> Memory {
-        self.fake.records(now)
+    async fn records(&self, now: i64) -> Result<Memory, String> {
+        self.fake.records(now).await
     }
 }
 

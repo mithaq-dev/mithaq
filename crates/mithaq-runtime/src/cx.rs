@@ -147,7 +147,7 @@ pub async fn fake_fetch(cx: &Cx, arena: &str, snap: &mut Snapshot, misses: &[Mis
     }
     let rest: Vec<Miss> = misses.iter().filter(|m| !matches!(m, Miss::Rec { .. })).cloned().collect();
     if !rest.is_empty() {
-        let mem: Memory = adapter.records(cx.now());
+        let mem: Memory = adapter.records(cx.now()).await?;
         mem.fetch(snap, &rest);
     }
     Ok(())

@@ -18,6 +18,9 @@ during the alpha, so those paths are not in the public repository.
     `Shop::connect(pool).with(adapter).await?`. Startup refuses a store with no adapter, and an
     adapter whose offer gives less than its store declares. The hard-coded `Media` and `Payments`
     stand-ins are gone; the fakes of `mithaq_runtime::fakes` are test adapters.
+  - **`OutsideStore::records` (the listing) is async**, like `land` and `read`; a failed listing
+    is an error, no longer an empty store. Its future and `read`'s are no longer `Send` (a deed's
+    run is not either).
   - **`#[check]` on a kind in an outside store is a compile error.** It was dropped from the
     export without a word; no outside store can enforce it.
   - **`mithaq-objects` takes a write as silence after 10 s** (was 30 s, the relay's claim), so

@@ -436,7 +436,7 @@ pub fn conflict(code: &str, msg: &str) -> String {
 /// the selection's order and limit. One round trip (none when the fake holds no record).
 pub(crate) async fn cross_select(cx: &Cx, conn: &mut Conn, pg: &sql::Pg<'_>, arena: &str, sel: &SelRef, open: &[String]) -> Result<(Option<String>, Vec<RecVals>, Vec<String>), String> {
     let now = cx.now();
-    let all: Vec<RecVals> = cx.outside.get(arena)?.records(now)
+    let all: Vec<RecVals> = cx.outside.get(arena)?.records(now).await?
     .recs
     .remove(&sel.kind)
     .unwrap_or_default();

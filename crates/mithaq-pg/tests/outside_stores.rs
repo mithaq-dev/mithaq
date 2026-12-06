@@ -120,13 +120,13 @@ impl mithaq_runtime::outside::OutsideStore for Keyed {
     async fn land(&self, write: mithaq_runtime::outside::Landing, now: i64) -> mithaq_runtime::outside::Answer {
         self.fake.land(write, now).await
     }
-    fn records(&self, now: i64) -> mithaq_runtime::Memory {
+    async fn records(&self, now: i64) -> Result<mithaq_runtime::Memory, String> {
         self.listings.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.fake.records(now)
+        self.fake.records(now).await
     }
     async fn read(&self, kind: &str, key: &[(String, mithaq::inspect::Value)], now: i64) -> Result<Option<mithaq_runtime::outside::Fields>, String> {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(self.fake.records(now).find(kind, key).map(|r| r.iter().map(|(f, v)| (f.clone(), v.clone())).collect()))
+        Ok(self.fake.records(now).await?.find(kind, key).map(|r| r.iter().map(|(f, v)| (f.clone(), v.clone())).collect()))
     }
 }
 

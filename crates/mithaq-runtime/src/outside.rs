@@ -85,16 +85,16 @@ pub trait OutsideStore: Send + Sync + 'static {
     /// runtime's clock, in microseconds.
     fn land(&self, write: Landing, now: i64) -> impl Future<Output = Answer> + Send;
     /// Every record it holds now, for a deed's reads of its arena. None where it is not readable.
-    fn records(&self, _now: i64) -> Memory {
-        Memory::default()
+    /// `Err`: no answer (the request fails, and may be run again).
+    fn records(&self, _now: i64) -> impl Future<Output = Result<Memory, String>> {
+        std::future::ready(Ok(Memory::default()))
     }
     /// The record of `kind` at `key`, as its fields, or `None` where the store holds none: a deed's
     /// read by key. `Err`: no answer (the request fails, and may be run again). The default
     /// searches [`OutsideStore::records`]; an adapter whose store reads one record cheaply
     /// overrides it.
-    fn read(&self, kind: &str, key: &[(String, Value)], now: i64) -> impl Future<Output = Result<Option<Fields>, String>> + Send {
-        let found = self.records(now).find(kind, key).map(|r| r.iter().map(|(f, v)| (f.clone(), v.clone())).collect());
-        std::future::ready(Ok(found))
+    fn read(&self, kind: &str, key: &[(String, Value)], now: i64) -> impl Future<Output = Result<Option<Fields>, String>> {
+        async move { Ok(self.records(now).await?.find(kind, key).map(|r| r.iter().map(|(f, v)| (f.clone(), v.clone())).collect())) }
     }
 }
 
@@ -107,7 +107,7 @@ pub fn as_rec(fields: Fields) -> mithaq::inspect::RecVals {
 }
 
 /// The future of [`Adapter::read`].
-pub type Read<'a> = Pin<Box<dyn Future<Output = Result<Option<Fields>, String>> + Send + 'a>>;
+pub type Read<'a> = Pin<Box<dyn Future<Output = Result<Option<Fields>, String>> + 'a>>;
 
 /// An [`OutsideStore`] as the runtime holds it, whatever its arena.
 pub trait Adapter: Send + Sync {
@@ -116,7 +116,7 @@ pub trait Adapter: Send + Sync {
     /// [`OutsideStore::land`].
     fn land(&self, write: Landing, now: i64) -> Pin<Box<dyn Future<Output = Answer> + Send + '_>>;
     /// [`OutsideStore::records`].
-    fn records(&self, now: i64) -> Memory;
+    fn records(&self, now: i64) -> Pin<Box<dyn Future<Output = Result<Memory, String>> + '_>>;
     /// [`OutsideStore::read`].
     fn read<'a>(&'a self, kind: &'a str, key: &'a [(String, Value)], now: i64) -> Read<'a>;
 }
@@ -128,8 +128,8 @@ impl<S: OutsideStore> Adapter for S {
     fn land(&self, write: Landing, now: i64) -> Pin<Box<dyn Future<Output = Answer> + Send + '_>> {
         Box::pin(OutsideStore::land(self, write, now))
     }
-    fn records(&self, now: i64) -> Memory {
-        OutsideStore::records(self, now)
+    fn records(&self, now: i64) -> Pin<Box<dyn Future<Output = Result<Memory, String>> + '_>> {
+        Box::pin(OutsideStore::records(self, now))
     }
     fn read<'a>(&'a self, kind: &'a str, key: &'a [(String, Value)], now: i64) -> Read<'a> {
         Box::pin(OutsideStore::read(self, kind, key, now))

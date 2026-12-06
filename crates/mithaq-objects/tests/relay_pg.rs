@@ -227,8 +227,8 @@ impl OutsideStore for Lossy {
     async fn read(&self, kind: &str, key: &[(String, Value)], now: i64) -> Result<Option<Fields>, String> {
         self.objects.read(kind, key, now).await
     }
-    fn records(&self, now: i64) -> mithaq_runtime::Memory {
-        self.objects.records(now)
+    async fn records(&self, now: i64) -> Result<mithaq_runtime::Memory, String> {
+        self.objects.records(now).await
     }
 }
 

@@ -116,8 +116,9 @@ async fn suite(o: Objects<Media>, label: &str) {
     let read = o.read("File", &key, t).await.unwrap().expect("k2 is stored");
     assert!(read.contains(&("size".into(), Value::Int(5))), "{read:?}");
     assert_eq!(o.read("File", &[("key".into(), Value::Text("k9".into()))], t).await, Ok(None));
-    let listed = Shop::catalog().with_registry(|| o.records(t));
-    assert_eq!(listed.recs["File"].len(), 2, "{label}: the listing, staging left out");
+    // the listing names kinds through the catalog's registry, installed on the thread polling it
+    let listed = std::thread::scope(|s| s.spawn(|| Shop::catalog().with_registry(|| tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(o.records(t)).map(|m| m.recs["File"].len()))).join().unwrap()).unwrap();
+    assert_eq!(listed, 2, "{label}: the listing, staging left out");
     assert_eq!(o.older_than("File", Duration::ZERO, now() + 1_000_000).await.unwrap(), ["k1", "k2"]);
     assert!(o.older_than("File", Duration::from_secs(3600), now()).await.unwrap().is_empty());
     // 7. a delete is idempotent

@@ -395,7 +395,7 @@ async fn other_keeper<S: Store>(cx: &Cx, conn: &mut S, a: &str, m: &Miss, s: &mu
         }
         return Ok(());
     }
-    let mem = adapter.records(cx.now());
+    let mem = adapter.records(cx.now()).await?;
     fake_miss(&mem, s, m);
     Ok(())
 }
