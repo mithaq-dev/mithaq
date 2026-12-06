@@ -435,7 +435,7 @@ fn main() -> std::process::ExitCode {
                 (None, Some(url)) => {
                     tokio::task::LocalSet::new().block_on(&rt, async {
                         let db = plain(url).await;
-                        let reset = format!("DROP TABLE IF EXISTS bookings, coupons, rooms, wallets, users, mithaq_outbox, mithaq_removals CASCADE;\n{schema}\n{}", mithaq_pg::engine::RUNTIME_TABLES);
+                        let reset = format!("DROP TABLE IF EXISTS bookings, coupons, rooms, wallets, users, mithaq_outbox CASCADE;\n{schema}\n{}", mithaq_pg::engine::RUNTIME_TABLES);
                         db.batch_execute(&reset).await.expect("reset the venue desk's tables");
                     });
                     url.clone()

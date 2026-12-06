@@ -1308,7 +1308,6 @@ pub const RUNTIME_TABLES: &str = "CREATE TABLE mithaq_outbox (
   claimed_until timestamptz,
   last text
 );
-CREATE INDEX mithaq_outbox_due ON mithaq_outbox (next_at) WHERE state <> 'ended';
-CREATE TABLE mithaq_removals (file text PRIMARY KEY);";
+CREATE INDEX mithaq_outbox_due ON mithaq_outbox (next_at) WHERE state <> 'ended';";
 
 

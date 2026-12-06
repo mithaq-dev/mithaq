@@ -218,7 +218,7 @@ pub fn run(o: &Opts, pg: Option<&Pg>, external: Option<&str>) {
             }
             (None, Some(url)) => {
                 tokio::task::LocalSet::new().block_on(&rt, async {
-                    let reset = format!("DROP TABLE IF EXISTS promos, promo_uses, pool_parts, pool_uses, mithaq_outbox, mithaq_removals CASCADE;\n{}\n{}", schema(cap, parts), mithaq_pg::engine::RUNTIME_TABLES);
+                    let reset = format!("DROP TABLE IF EXISTS promos, promo_uses, pool_parts, pool_uses, mithaq_outbox CASCADE;\n{}\n{}", schema(cap, parts), mithaq_pg::engine::RUNTIME_TABLES);
                     plain(url).await.batch_execute(&reset).await.expect("reset the promotion's tables");
                 });
                 url.to_string()
