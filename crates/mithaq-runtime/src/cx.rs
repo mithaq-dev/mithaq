@@ -135,10 +135,21 @@ fn input_substs<R: RawRequest>(req: &R) -> Vec<(Expr, Value)> {
 
 pub const MAX_TRIES: u64 = 50;
 
-/// Serve an outside arena's reads into the snapshot, from its adapter's records.
-pub fn fake_fetch(cx: &Cx, arena: &str, snap: &mut Snapshot, misses: &[Miss]) -> Result<(), String> {
-    let mem: Memory = cx.outside.get(arena)?.records(cx.now());
-    mem.fetch(snap, misses);
+/// Serve an outside arena's reads into the snapshot: a record by its key from its adapter's
+/// keyed read, a selection from its adapter's listing (asked only where a selection is missed).
+pub async fn fake_fetch(cx: &Cx, arena: &str, snap: &mut Snapshot, misses: &[Miss]) -> Result<(), String> {
+    let adapter = cx.outside.get(arena)?;
+    for m in misses {
+        if let Miss::Rec { kind, key } = m {
+            let found = adapter.read(kind, key, cx.now()).await?;
+            snap.recs.insert((kind.clone(), crate::trace_key(key)), found.map(crate::outside::as_rec));
+        }
+    }
+    let rest: Vec<Miss> = misses.iter().filter(|m| !matches!(m, Miss::Rec { .. })).cloned().collect();
+    if !rest.is_empty() {
+        let mem: Memory = adapter.records(cx.now());
+        mem.fetch(snap, &rest);
+    }
     Ok(())
 }
 

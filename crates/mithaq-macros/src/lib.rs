@@ -47,7 +47,9 @@ mod util;
 ///   - `readable`: its records can be read back;
 ///   - `written_once`: key-addressed, a write over an existing key is refused;
 ///   - `honours_deadline`: no first commit after the deadline a request names;
-///   - `cancel_wins`: a cancel by the key refuses a later create.
+///   - `cancel_wins`: a cancel by the key refuses a later create;
+///   - `version_match`: a write may name the version it read, and lands only while that version
+///     is the stored one (`If-Match`).
 ///
 ///   Three of them allow an effect's answer to silence (`mithaq::hooks::Effect`): `once_per_key`
 ///   allows `e.keep_asking(..)`, `honours_deadline` allows `e.give_up_after(..)`, and `cancel_wins`

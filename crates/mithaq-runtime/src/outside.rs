@@ -12,6 +12,15 @@
 //! application at startup (`Shop::connect(pool).with(gateway).await?`). The application refuses to
 //! start when a kind's arena has no adapter, or when an adapter's [`OutsideStore::offer`] lacks a
 //! property its store's declaration promises ([`Outsides::check`]).
+//!
+//! # Reads
+//!
+//! A deed's read of one record by its key (`world.require(File::key(k), ..)`) asks the adapter
+//! for that record alone ([`OutsideStore::read`]): one request to the store, such as an object
+//! store's `HEAD`. A selection (`world.query(..)`) still asks for the whole listing
+//! ([`OutsideStore::records`]) and filters it here: its cost grows with everything the store holds,
+//! so a deed over a large store reads by key. `read` defaults to a search of `records`, so an
+//! adapter that only lists keeps working.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -79,7 +88,26 @@ pub trait OutsideStore: Send + Sync + 'static {
     fn records(&self, _now: i64) -> Memory {
         Memory::default()
     }
+    /// The record of `kind` at `key`, as its fields, or `None` where the store holds none: a deed's
+    /// read by key. `Err`: no answer (the request fails, and may be run again). The default
+    /// searches [`OutsideStore::records`]; an adapter whose store reads one record cheaply
+    /// overrides it.
+    fn read(&self, kind: &str, key: &[(String, Value)], now: i64) -> impl Future<Output = Result<Option<Fields>, String>> + Send {
+        let found = self.records(now).find(kind, key).map(|r| r.iter().map(|(f, v)| (f.clone(), v.clone())).collect());
+        std::future::ready(Ok(found))
+    }
 }
+
+/// One record's fields, as an adapter reads it.
+pub type Fields = Vec<(String, Value)>;
+
+/// A record read by an adapter, as the runtime holds it.
+pub fn as_rec(fields: Fields) -> mithaq::inspect::RecVals {
+    std::rc::Rc::new(fields.into_iter().collect())
+}
+
+/// The future of [`Adapter::read`].
+pub type Read<'a> = Pin<Box<dyn Future<Output = Result<Option<Fields>, String>> + Send + 'a>>;
 
 /// An [`OutsideStore`] as the runtime holds it, whatever its arena.
 pub trait Adapter: Send + Sync {
@@ -89,6 +117,8 @@ pub trait Adapter: Send + Sync {
     fn land(&self, write: Landing, now: i64) -> Pin<Box<dyn Future<Output = Answer> + Send + '_>>;
     /// [`OutsideStore::records`].
     fn records(&self, now: i64) -> Memory;
+    /// [`OutsideStore::read`].
+    fn read<'a>(&'a self, kind: &'a str, key: &'a [(String, Value)], now: i64) -> Read<'a>;
 }
 
 impl<S: OutsideStore> Adapter for S {
@@ -100,6 +130,9 @@ impl<S: OutsideStore> Adapter for S {
     }
     fn records(&self, now: i64) -> Memory {
         OutsideStore::records(self, now)
+    }
+    fn read<'a>(&'a self, kind: &'a str, key: &'a [(String, Value)], now: i64) -> Read<'a> {
+        Box::pin(OutsideStore::read(self, kind, key, now))
     }
 }
 

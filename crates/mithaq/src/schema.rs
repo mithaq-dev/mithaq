@@ -48,7 +48,9 @@ impl KeeperKind {
 /// - `readable`: its records can be read back;
 /// - `written_once`: key-addressed, a write over an existing key is refused (no overwrite);
 /// - `honours_deadline`: it makes no first commit after the deadline a request names;
-/// - `cancel_wins`: a cancel by the key refuses a later create with that key.
+/// - `cancel_wins`: a cancel by the key refuses a later create with that key;
+/// - `version_match`: a write may name the version of the record it read, and lands only while
+///   that version is the stored one (`If-Match`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub struct Promises {
@@ -57,6 +59,7 @@ pub struct Promises {
     pub written_once: bool,
     pub honours_deadline: bool,
     pub cancel_wins: bool,
+    pub version_match: bool,
 }
 
 impl Promises {
@@ -68,6 +71,7 @@ impl Promises {
             (self.written_once, "written_once"),
             (self.honours_deadline, "honours_deadline"),
             (self.cancel_wins, "cancel_wins"),
+            (self.version_match, "version_match"),
         ]
         .into_iter()
         .filter_map(|(on, n)| on.then_some(n))

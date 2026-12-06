@@ -339,15 +339,13 @@ impl Gateway {
 
 // ---------------------------------------------------------------- the fakes' offers
 
-use mithaq_planner::{Clause, Keeper, Need, Offer};
+use mithaq_planner::{Keeper, Offer};
 
 /// An object store: one write per message; an object is written once (a put over an existing key
 /// is refused) and a delete may name the version it read (`If-Match`); a listing is readable. Its
-/// offer is a store declared `written_once, readable`, and the version match besides.
+/// offer is a store declared `written_once, readable, version_match`.
 pub fn objects() -> Keeper {
-    let mut offer = mithaq_planner::promised(mithaq::Promises { written_once: true, readable: true, ..Default::default() });
-    offer.clauses.push(Clause { test: "version match: the version a write names is the stored one".into(), after: false, defers: false, code: "VersionMismatch".into() });
-    offer.realizes.insert(Need::ConditionalLanding, "version match (If-Match) on the one record");
+    let offer = mithaq_planner::promised(mithaq::Promises { written_once: true, readable: true, version_match: true, ..Default::default() });
     Keeper { name: "objects (in memory)", offer, tables: BTreeMap::new(), view: None }
 }
 

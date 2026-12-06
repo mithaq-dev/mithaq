@@ -5,7 +5,8 @@
 //! 1. The deployment derives both arenas from the declarations, with the offers the fakes give.
 //! 2. The application refuses to start where a store has no adapter, or where an adapter's offer
 //!    lacks a property its store promises.
-//! 3. A deed reads a record of the object store at request time, through its adapter.
+//! 3. A deed reads a record of the object store at request time, through its adapter's keyed read
+//!    (`OutsideStore::read`), never its listing.
 //!
 //! The Postgres part of 3 is skipped with a note where `initdb` is not on `PATH`.
 
@@ -24,8 +25,9 @@ pub struct Shop;
 #[store(keeper = gateway, once_per_key, readable)]
 pub struct Payments;
 
-/// An object store: an object is written once, by its key.
-#[store(keeper = objects, written_once, readable)]
+/// An object store: an object is written once, by its key, and a write may name the version it
+/// read.
+#[store(keeper = objects, written_once, readable, version_match)]
 pub struct Media;
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
@@ -95,6 +97,32 @@ fn objects() -> Fake<Media, ObjectStore> {
     Fake::new(ObjectStore::new(1, Default::default()))
 }
 
+/// The object store fake, whose listing is counted: a read by key must not list.
+#[derive(Clone)]
+struct Keyed {
+    fake: Fake<Media, ObjectStore>,
+    listings: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    reads: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl mithaq_runtime::outside::OutsideStore for Keyed {
+    type Arena = Media;
+    fn offer(&self) -> mithaq_planner::Offer {
+        self.fake.offer()
+    }
+    async fn land(&self, write: mithaq_runtime::outside::Landing, now: i64) -> mithaq_runtime::outside::Answer {
+        self.fake.land(write, now).await
+    }
+    fn records(&self, now: i64) -> mithaq_runtime::Memory {
+        self.listings.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.fake.records(now)
+    }
+    async fn read(&self, kind: &str, key: &[(String, mithaq::inspect::Value)], now: i64) -> Result<Option<mithaq_runtime::outside::Fields>, String> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(self.fake.records(now).find(kind, key).map(|r| r.iter().map(|(f, v)| (f.clone(), v.clone())).collect()))
+    }
+}
+
 /// A pool nothing listens behind: the refusals come before any connection.
 fn nowhere() -> Pool {
     Pool::new("postgres://nobody@127.0.0.1:1/nothing", Duration::ZERO)
@@ -117,10 +145,17 @@ fn two_outside_stores_are_declared_without_stand_ins() {
     Shop::catalog().with_registry(|| {
         let (p, m) = (promised("Payments").unwrap().outside.unwrap(), promised("Media").unwrap().outside.unwrap());
         assert_eq!(p.promises.names(), ["once_per_key", "readable"]);
-        assert_eq!(m.promises.names(), ["readable", "written_once"]);
+        assert_eq!(m.promises.names(), ["readable", "written_once", "version_match"]);
         assert!(mithaq_planner::lacks(p.promises, &gw).is_empty());
         assert!(mithaq_planner::lacks(m.promises, &mithaq_runtime::fakes::objects().offer).is_empty());
     });
+    // the object store declared as the fake's offer promises exports exactly the fake's offer,
+    // its version match included (so the arena offers `readValidation`)
+    assert_eq!(format!("{:?}", dep.keepers["Media"].offer), format!("{:?}", mithaq_runtime::fakes::objects().offer));
+    let mut shared = mithaq_planner::export::env::SharedIds::default();
+    shared.arenas.insert("Media".into(), 0);
+    let media = &mithaq_planner::export::env::build_arena_offers(&dep, &shared)[0];
+    assert_eq!((&media.optimistic, &media.structural), (&vec!["readValidation".to_string(), "preconditionValidation".into()], &vec!["unique".to_string()]));
 }
 
 #[tokio::test]
@@ -136,7 +171,7 @@ async fn an_adapter_short_of_a_promise_refuses_to_start() {
     let Err(Fault::Outside(msg)) = Shop::connect(nowhere()).with(gateway()).with(wrong).await else { panic!("Media is declared written_once: refused") };
     assert_eq!(
         msg,
-        "the adapter `mithaq_runtime::fakes::Fake<outside_stores::Media, mithaq_runtime::fakes::Gateway>` keeps `Media`, which is declared `readable, written_once`, but its offer does not give `written_once`"
+        "the adapter `mithaq_runtime::fakes::Fake<outside_stores::Media, mithaq_runtime::fakes::Gateway>` keeps `Media`, which is declared `readable, written_once, version_match`, but its offer does not give `written_once, version_match`"
     );
 }
 
@@ -166,12 +201,15 @@ fn a_deed_reads_an_outside_record_through_its_adapter() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
             let url = pg.url("outside_stores");
-            let media = objects();
-            media.store.lock().unwrap().put(F1, 7, "image/png", 0).unwrap();
+            let fake = objects();
+            fake.store.lock().unwrap().put(F1, 7, "image/png", 0).unwrap();
+            let media = Keyed { fake: fake.clone(), listings: Default::default(), reads: Default::default() };
             let app = Shop::connect(Pool::new(&url, Duration::ZERO)).with(gateway()).with(media.clone()).await.expect("both stores have their adapter");
             assert_eq!(app.run(confirm_upload, ConfirmUpload { key: FileKey(F1.into()) }).await.unwrap(), Ok(()));
             assert_eq!(app.run(confirm_upload, ConfirmUpload { key: FileKey(F2.into()) }).await.unwrap(), Err(Refuse::NotUploaded), "not in the object store");
-            assert!(media.store.lock().unwrap().n.reads >= 2, "read through the adapter");
+            let (reads, listings) = (media.reads.load(std::sync::atomic::Ordering::SeqCst), media.listings.load(std::sync::atomic::Ordering::SeqCst));
+            assert!(reads >= 2 && listings == 0, "read by key through the adapter, never listed: {reads} reads, {listings} listings");
+            println!("confirm_upload x2: {reads} keyed reads, {listings} listings");
             let (db, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
             tokio::spawn(conn);
             let rows: Vec<(String, i64)> = db.query("SELECT key::text, size FROM attachments", &[]).await.unwrap().iter().map(|r| (r.get(0), r.get(1))).collect();

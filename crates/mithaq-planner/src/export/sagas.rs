@@ -265,7 +265,10 @@ pub fn apply(design: &mut Design, deeds: &[DeedOf], decls: &[SagaDecl], shared: 
             let mut step_seen = false;
             for (at, writes, outbox, sagas, ends_slot) in branches {
                 if opens {
-                    let x = outbox.iter().position(|w| touches(std::slice::from_ref(w), step));
+                    // a step kind both put (a message) and deleted in one design: its delete is
+                    // written by the kind itself
+                    let by_kind = shared.kinds.get(s.step_kind.as_str()).copied();
+                    let x = outbox.iter().position(|w| touches(std::slice::from_ref(w), step) || by_kind.is_some_and(|k| touches(std::slice::from_ref(w), k)));
                     step_seen |= x.is_some();
                     let instance = s.mark_kind.is_none() || inserts(writes, inst);
                     if let (Some(x), true) = (x, instance) {

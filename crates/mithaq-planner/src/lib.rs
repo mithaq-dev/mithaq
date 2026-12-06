@@ -216,6 +216,10 @@ pub fn promised(p: mithaq::Promises) -> Offer {
     if p.cancel_wins {
         o.clauses.push(clause("cancel first: a cancel by the key refuses a later create", "Cancelled"));
     }
+    if p.version_match {
+        o.clauses.push(clause("version match: the version a write names is the stored one", "VersionMismatch"));
+        o.realizes.entry(Need::ConditionalLanding).or_insert("version match (If-Match) on the one record");
+    }
     o
 }
 
@@ -232,6 +236,7 @@ pub fn lacks(p: mithaq::Promises, offer: &Offer) -> Vec<&'static str> {
                 written_once: *n == "written_once",
                 honours_deadline: *n == "honours_deadline",
                 cancel_wins: *n == "cancel_wins",
+                version_match: *n == "version_match",
             };
             let need = promised(one);
             (need.readable && !offer.readable) || need.clauses.iter().any(|c| !offer.clauses.iter().any(|o| o.code == c.code)) || need.realizes.keys().any(|k| !offer.realizes.contains_key(k))

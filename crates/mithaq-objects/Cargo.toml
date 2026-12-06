@@ -1,0 +1,32 @@
+[package]
+name = "mithaq-objects"
+description = "The object-store adapter of Mithaq: any object store `object_store` reaches, as an outside store"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# signed upload URLs (`Objects::signing_with`, `Objects::upload_url`): a cloud backend's `Signer`
+cloud = ["object_store/cloud", "dep:http"]
+# the S3-compatible backend, for the environment-gated test (`tests/adapter.rs`, check 11)
+s3 = ["cloud", "object_store/aws"]
+
+[dependencies]
+mithaq.workspace = true
+mithaq-planner.workspace = true
+mithaq-runtime.workspace = true
+tokio.workspace = true
+# MIT OR Apache-2.0; 0.12.5 is the last line on Rust 1.64 (0.13 needs 1.85, above the workspace's 1.82)
+object_store = { version = "=0.12.5", default-features = false, features = ["fs"] }
+futures-util = "0.3"
+# the method a signed URL is for (`object_store` signs with `http::Method`)
+http = { version = "1", optional = true }
+
+[dev-dependencies]
+mithaq-pg.workspace = true
+# tests/relay_pg.rs: the design's export, judged by the checker where it is built
+mithaq-cli.workspace = true
+tokio-postgres.workspace = true

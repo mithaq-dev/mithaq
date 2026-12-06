@@ -1,0 +1,459 @@
+//! The adapter of an outside store that is an object store: any store the `object_store` crate
+//! reaches (an S3-compatible store, GCS, Azure, a local filesystem, memory) kept as
+//! [`OutsideStore`] for a store declared in the deed crate.
+//!
+//! ```ignore
+//! #[store(keeper = objects, once_per_key, written_once, readable)]
+//! pub struct Media;
+//!
+//! #[kind(in = Media, ids = natural)]
+//! pub struct File { #[key] pub key: FileKey, pub staged: BlobId, pub size: i64 }
+//!
+//! let media = Objects::<Media>::new(Arc::new(backend));      // any `Arc<dyn ObjectStore>`
+//! let app = Shop::connect(pool).with(media.clone()).await?;
+//! ```
+//!
+//! # Where an object lives
+//!
+//! A record of kind `File` at key `k` is the object `File/<k>` ([`Objects::path`]). A staged blob
+//! is the object `staging/<blob id>`.
+//!
+//! # What each write does
+//!
+//! - **Insert** (an effect's step `File::insert(..)`): the insert names its staged blob in the
+//!   field `staged`. The adapter copies `staging/<blob>` to `File/<k>` only if no object is
+//!   there (`copy_if_not_exists`; where the backend lacks it, a read of the blob and a
+//!   `PutMode::Create`), then removes the staged copy.
+//!   - An object already at `File/<k>` with the same bytes is [`Answer::Landed`]: a resend after
+//!     silence lands once.
+//!   - An object already there with other bytes is [`Answer::Rejected`] (`ObjectExists`).
+//!   - A staged blob already gone with an object at `File/<k>` is `Landed`. The staged copy is
+//!     removed only after its copy landed, so this is a resend whose first send landed and lost
+//!     its answer.
+//! - **Insert naming a version** (a field `version` holding the version read): with
+//!   [`Objects::version_match`], the object at `File/<k>` is replaced only while its version is
+//!   that one (`PutMode::Update`). Otherwise it is `Rejected` (`VersionMismatch`).
+//! - **Delete**: removes `File/<k>`. An object already gone is `Landed`: a delete is idempotent.
+//! - **Read by key** ([`OutsideStore::read`]): one `HEAD` of `File/<k>`. The record's fields are
+//!   its key, `size` (bytes), `version` (the backend's ETag) and `written_at` (µs since the Unix
+//!   epoch).
+//! - **Listing** ([`OutsideStore::records`]): only for a deed's selection over the store. It
+//!   lists every object, on a thread of its own, and blocks the caller until done; its cost
+//!   grows with the store. Read by key where you can.
+//!
+//! # Answers
+//!
+//! | The backend's result | Answer |
+//! |---|---|
+//! | done | `Landed` |
+//! | `AlreadyExists` on an insert | `Landed` when the stored object has the staged bytes, else `Rejected("ObjectExists: ..")` |
+//! | `Precondition` (a version match failed) | `Rejected("VersionMismatch: ..")` |
+//! | `NotFound` on a delete | `Landed` |
+//! | `NotFound` of the staged blob, with no object at the key | `Rejected("StagedMissing: ..")` |
+//! | `PermissionDenied`, `Unauthenticated`, `InvalidPath`, `NotSupported`, `NotImplemented`, `UnknownConfigurationKey`, `NotModified` | `Rejected` (the store definitely did not act) |
+//! | no answer within [`Objects::answering_within`] (default 30 s), `Generic` (a network or server error), any other error | `Silence` (the store may or may not have acted) |
+//!
+//! A `Generic` error also covers an HTTP refusal the backend does not classify. It is taken
+//! as silence, the safe side: under `keep_asking` the step is sent again, and the conditional
+//! create makes that second send land at most once.
+//!
+//! # Where the bytes wait: the staging area
+//!
+//! A deed's commit never carries an object's bytes; it carries the blob id that names them.
+//!
+//! 1. Before running the deed, the application's handler puts the bytes under a fresh key,
+//!    `staging/<blob id>`, with [`Objects::stage`]. It returns the id.
+//! 2. The deed sends its step with that id (`File::new().key(k).staged(blob)`). The step and its
+//!    mark commit with the decision.
+//! 3. The relay sends the step: the adapter copies the blob to `File/<k>`, then removes the staged
+//!    copy.
+//!
+//! A crash at any point leaves at most an orphaned staged blob.
+//! - Before step 2 commits (a crash, or a refusal of the deed): the staged blob is orphaned.
+//! - Between the copy and the removal: the object is stored and the staged blob orphaned. The
+//!   resend after silence finds the object, and either compares it with the blob (blob still
+//!   there) or takes it as landed (blob gone).
+//! - A refused step (`ObjectExists`): the staged blob stays, orphaned.
+//!
+//! [`Objects::sweep_staged`] removes staged blobs older than a bound. Keep that bound longer than
+//! the longest a step may wait to be sent (its effect's `stuck_after`). A blob swept before its
+//! step lands makes the step `StagedMissing`, refused, unless an object is already at its key.
+//!
+//! # Direct upload: the client puts the object
+//!
+//! `Objects::upload_url` (feature `cloud`, where the backend signs URLs) gives the client a URL
+//! to `PUT` the object at `File/<k>` until it expires. A deed `confirm_upload` then reads
+//! `File::key(k)` (one `HEAD`) and records it, or refuses `NotUploaded`:
+//!
+//! ```ignore
+//! #[deed]
+//! pub fn confirm_upload(world: &World<Shop>, req: ConfirmUpload) -> Result<(), Refuse> {
+//!     let f = world.snapshot(File::key(req.key), "an object is written once, and only this application removes it")
+//!         .ok_or(Refuse::NotUploaded)?;
+//!     world.insert(Upload::new().key(req.key).size(f.size));
+//!     Ok(())
+//! }
+//! ```
+//!
+//! The read is a `snapshot`: the deed commits in the database, where no lock or validation
+//! protects a read of the object store (the checker refuses a plain read, `readElsewhere`). The
+//! staleness is safe here because an object is written once and only this application's own
+//! effect removes it. The key written comes from the request, not from the snapshot (a key
+//! copied from a snapshot is refused, `readsFact`). Uploads never confirmed
+//! are found by [`Objects::older_than`]: each key it returns whose record the application does
+//! not hold is removed by a deed that sends the delete (the store's effect, as for any file).
+//! Keep that bound longer than the URL's expiry plus the time a confirmation may take.
+//!
+//! # Which backend gives what
+//!
+//! | Backend | conditional create (`written_once`, `once_per_key`) | `version_match` | signed upload URL |
+//! |---|---|---|---|
+//! | `InMemory` | yes | yes | no |
+//! | `LocalFileSystem` | yes (a hard link that refuses an existing file) | no: `PutMode::Update` is not implemented | no |
+//! | S3-compatible (`AmazonS3`) | with `with_conditional_put(S3ConditionalPut::ETagMatch)` (or `copy_if_not_exists` configured) | with `ETagMatch` | yes (`Signer`) |
+//! | GCS, Azure (per `object_store`'s docs; not tested here) | yes | yes | yes (`Signer`) |
+//!
+//! `object_store` 0.12 has no conditional delete (`ObjectStore::delete` takes no version), so a
+//! delete never names a version. The offer ([`Objects::offer`]) declares `version_match` only
+//! where [`Objects::version_match`] was called: call it only on a backend of the table that
+//! gives it.
+
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::TryStreamExt;
+use mithaq::inspect::{kind_info, Value};
+use mithaq::{Arena, Promises};
+use mithaq_planner::Offer;
+use mithaq_runtime::outside::{Answer, Fields, Landing, OutsideStore};
+use mithaq_runtime::{rec, Memory};
+use object_store::path::Path;
+use object_store::{Error, ObjectMeta, ObjectStore, PutMode, PutOptions, PutPayload, UpdateVersion};
+
+pub use object_store;
+
+/// The prefix staged blobs are put under.
+pub const STAGING: &str = "staging";
+
+/// The object-store adapter of the store `A`. Clones share the backend.
+pub struct Objects<A> {
+    store: Arc<dyn ObjectStore>,
+    version_match: bool,
+    within: Duration,
+    #[cfg(feature = "cloud")]
+    signer: Option<Arc<dyn object_store::signer::Signer>>,
+    at: PhantomData<fn() -> A>,
+}
+
+impl<A> Clone for Objects<A> {
+    fn clone(&self) -> Self {
+        Objects {
+            store: self.store.clone(),
+            version_match: self.version_match,
+            within: self.within,
+            #[cfg(feature = "cloud")]
+            signer: self.signer.clone(),
+            at: PhantomData,
+        }
+    }
+}
+
+impl<A: Arena> Objects<A> {
+    /// The adapter over `store`. It offers the conditional create, the idempotent delete and the
+    /// read by key; not `version_match` ([`Objects::version_match`]).
+    pub fn new(store: Arc<dyn ObjectStore>) -> Self {
+        Objects {
+            store,
+            version_match: false,
+            within: Duration::from_secs(30),
+            #[cfg(feature = "cloud")]
+            signer: None,
+            at: PhantomData,
+        }
+    }
+
+    /// An in-memory store (tests), with its version match.
+    pub fn in_memory() -> Self {
+        Self::new(Arc::new(object_store::memory::InMemory::new())).version_match()
+    }
+
+    /// A store in the directory `dir` (which must exist). It has no version match.
+    pub fn local(dir: impl AsRef<std::path::Path>) -> Result<Self, Error> {
+        Ok(Self::new(Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir)?)))
+    }
+
+    /// The backend replaces an object only while its version is the one named
+    /// (`PutMode::Update`): the offer then gives `version_match`. Only for a backend that does
+    /// (see the crate's table).
+    pub fn version_match(mut self) -> Self {
+        self.version_match = true;
+        self
+    }
+
+    /// How long a write may take before it is taken as silence (default 30 s). Keep it under the
+    /// relay's claim (`Relay::holding` in `mithaq-pg`).
+    pub fn answering_within(mut self, d: Duration) -> Self {
+        self.within = d;
+        self
+    }
+
+    /// Signs upload URLs with `signer` (the backend itself, for one that implements `Signer`).
+    #[cfg(feature = "cloud")]
+    pub fn signing_with(mut self, signer: Arc<dyn object_store::signer::Signer>) -> Self {
+        self.signer = Some(signer);
+        self
+    }
+
+    /// The backend.
+    pub fn store(&self) -> &Arc<dyn ObjectStore> {
+        &self.store
+    }
+
+    /// Where the record of `kind` at `key` lives: `<kind>/<key>`, the key one path part (a `/` in
+    /// it is escaped).
+    pub fn path(kind: &str, key: &str) -> Path {
+        Path::from_iter([kind, key])
+    }
+
+    /// Where the staged blob `blob` lives: `staging/<blob>`.
+    pub fn staged(blob: &str) -> Path {
+        Path::from_iter([STAGING, blob])
+    }
+
+    /// Puts `bytes` under a fresh staging key and returns its blob id (a random UUID, as text), for
+    /// the step that names it (`File::new().key(k).staged(BlobId(id))`). Called by the handler
+    /// before it runs the deed.
+    pub async fn stage(&self, bytes: impl Into<PutPayload>) -> Result<String, Error> {
+        let blob = fresh_id();
+        self.store.put(&Self::staged(&blob), bytes.into()).await?;
+        Ok(blob)
+    }
+
+    /// Removes the staged blobs written more than `age` before `now` (µs since the Unix epoch),
+    /// and returns how many. Run it on a schedule, `age` longer than any step may wait to be sent.
+    pub async fn sweep_staged(&self, age: Duration, now: i64) -> Result<usize, Error> {
+        let old = self.older(&Path::from(STAGING), age, now).await?;
+        for m in &old {
+            ignore_gone(self.store.delete(&m.location).await)?;
+        }
+        Ok(old.len())
+    }
+
+    /// The keys, sorted, of the objects of `kind` written more than `age` before `now`: the candidates of
+    /// a sweep of uploads never confirmed (the application removes those it holds no record of).
+    pub async fn older_than(&self, kind: &str, age: Duration, now: i64) -> Result<Vec<String>, Error> {
+        let old = self.older(&Path::from_iter([kind]), age, now).await?;
+        let mut keys: Vec<String> = old.iter().filter_map(|m| m.location.parts().nth(1).map(|p| p.as_ref().to_string())).collect();
+        keys.sort();
+        Ok(keys)
+    }
+
+    /// The number of objects under `prefix` (`"File"`, `"staging"`, or `""` for all).
+    pub async fn count(&self, prefix: &str) -> Result<usize, Error> {
+        let p = (!prefix.is_empty()).then(|| Path::from(prefix));
+        Ok(self.store.list(p.as_ref()).try_collect::<Vec<_>>().await?.len())
+    }
+
+    /// A URL the client `PUT`s the object of `kind` at `key` to, valid for `expires_in`. Only on a
+    /// backend that signs (`Objects::signing_with`).
+    #[cfg(feature = "cloud")]
+    pub async fn upload_url(&self, kind: &str, key: &str, expires_in: Duration) -> Result<String, Error> {
+        let signer = self.signer.as_ref().ok_or(Error::NotImplemented)?;
+        Ok(signer.signed_url(http::Method::PUT, &Self::path(kind, key), expires_in).await?.to_string())
+    }
+
+    async fn older(&self, prefix: &Path, age: Duration, now: i64) -> Result<Vec<ObjectMeta>, Error> {
+        let cut = now - age.as_micros() as i64;
+        let all: Vec<ObjectMeta> = self.store.list(Some(prefix)).try_collect().await?;
+        Ok(all.into_iter().filter(|m| m.last_modified.timestamp_micros() < cut).collect())
+    }
+
+    /// The insert of the staged `blob` at `to`.
+    async fn insert(&self, to: &Path, blob: &str, version: Option<String>) -> Result<Answer, Error> {
+        let from = Self::staged(blob);
+        if let Some(v) = version {
+            if !self.version_match {
+                return Ok(Answer::Rejected("NotSupported: this backend does not replace by version".into()));
+            }
+            let bytes = match self.store.get(&from).await {
+                Ok(g) => g.bytes().await?,
+                Err(Error::NotFound { .. }) => return self.gone(to, blob).await,
+                Err(e) => return Err(e),
+            };
+            let mode = PutMode::Update(UpdateVersion { e_tag: Some(v), version: None });
+            self.store.put_opts(to, bytes.into(), PutOptions { mode, ..Default::default() }).await?;
+            ignore_gone(self.store.delete(&from).await)?;
+            return Ok(Answer::Landed);
+        }
+        let copied = match self.store.copy_if_not_exists(&from, to).await {
+            Err(Error::NotImplemented | Error::NotSupported { .. }) => self.create(&from, to).await,
+            r => r,
+        };
+        match copied {
+            Ok(()) => {}
+            Err(Error::AlreadyExists { .. }) => {
+                if !self.same(&from, to).await? {
+                    return Ok(Answer::Rejected(format!("ObjectExists: `{to}` holds another object")));
+                }
+            }
+            Err(Error::NotFound { .. }) => return self.gone(to, blob).await,
+            Err(e) => return Err(e),
+        }
+        // the staged copy goes once the object is stored; a failure here leaves it to the sweep
+        let _ = self.store.delete(&from).await;
+        Ok(Answer::Landed)
+    }
+
+    /// The answer where the staged blob is gone: landed where an object is at `to` (the blob goes
+    /// only after its copy landed: this is a resend), else refused.
+    async fn gone(&self, to: &Path, blob: &str) -> Result<Answer, Error> {
+        match self.store.head(to).await {
+            Ok(_) => Ok(Answer::Landed),
+            Err(Error::NotFound { .. }) => Ok(Answer::Rejected(format!("StagedMissing: the blob `{blob}` is not staged (never staged, or swept before its step was sent)"))),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The conditional create by a read of the blob, where the backend has no `copy_if_not_exists`.
+    async fn create(&self, from: &Path, to: &Path) -> Result<(), Error> {
+        let bytes = self.store.get(from).await?.bytes().await?;
+        self.store.put_opts(to, bytes.into(), PutOptions { mode: PutMode::Create, ..Default::default() }).await.map(|_| ())
+    }
+
+    /// Does `to` hold the bytes staged at `from`? A blob gone is taken as yes (see the crate's
+    /// docs: the staged copy goes only after the copy).
+    async fn same(&self, from: &Path, to: &Path) -> Result<bool, Error> {
+        let staged = match self.store.get(from).await {
+            Ok(g) => g.bytes().await?,
+            Err(Error::NotFound { .. }) => return Ok(true),
+            Err(e) => return Err(e),
+        };
+        let stored = self.store.get(to).await?.bytes().await?;
+        Ok(staged == stored)
+    }
+
+    async fn land_now(&self, write: &Landing) -> Result<Answer, Error> {
+        let Some(key) = write.key_text() else { return Ok(Answer::Rejected("InvalidPath: a write with no key".into())) };
+        match write {
+            Landing::Insert { kind, .. } => {
+                let Some(Value::Text(blob)) = write.get("staged") else {
+                    return Ok(Answer::Rejected(format!("an insert of `{kind}` names its staged blob in the field `staged`")));
+                };
+                let version = match write.get("version") {
+                    Some(Value::Text(v)) => Some(v.clone()),
+                    _ => None,
+                };
+                self.insert(&Self::path(kind, &key), blob, version).await
+            }
+            Landing::Delete { kind, .. } => {
+                ignore_gone(self.store.delete(&Self::path(kind, &key)).await)?;
+                Ok(Answer::Landed)
+            }
+        }
+    }
+}
+
+/// The backend's error as an answer (the crate's table).
+pub fn answer(e: &Error) -> Answer {
+    match e {
+        Error::Precondition { .. } => Answer::Rejected(format!("VersionMismatch: {e}")),
+        Error::AlreadyExists { .. } => Answer::Rejected(format!("ObjectExists: {e}")),
+        Error::NotFound { .. }
+        | Error::PermissionDenied { .. }
+        | Error::Unauthenticated { .. }
+        | Error::InvalidPath { .. }
+        | Error::NotSupported { .. }
+        | Error::NotImplemented
+        | Error::UnknownConfigurationKey { .. }
+        | Error::NotModified { .. } => Answer::Rejected(e.to_string()),
+        _ => Answer::Silence,
+    }
+}
+
+/// A delete of something already gone is done.
+fn ignore_gone(r: Result<(), Error>) -> Result<(), Error> {
+    match r {
+        Err(Error::NotFound { .. }) => Ok(()),
+        r => r,
+    }
+}
+
+/// A random UUID (v4) as text, from the standard library's per-process random hash keys.
+fn fresh_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let half = || {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(N.fetch_add(1, Ordering::Relaxed));
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        h.finish()
+    };
+    let n = (u128::from(half()) << 64 | u128::from(half())) & !(0xF000 << 64 | 0xC000 << 48) | (0x4000 << 64 | 0x8000 << 48);
+    let x = format!("{n:032x}");
+    format!("{}-{}-{}-{}-{}", &x[..8], &x[8..12], &x[12..16], &x[16..20], &x[20..])
+}
+
+/// One object's record: its key, `size`, `version`, `written_at`.
+fn fields(key: Vec<(String, Value)>, m: &ObjectMeta) -> Fields {
+    let mut f = key;
+    f.push(("size".into(), Value::Int(m.size as i64)));
+    f.push(("version".into(), m.e_tag.clone().map_or(Value::Null, Value::Text)));
+    f.push(("written_at".into(), Value::Int(m.last_modified.timestamp_micros())));
+    f
+}
+
+impl<A: Arena> OutsideStore for Objects<A> {
+    type Arena = A;
+
+    /// A store declared `once_per_key, written_once, readable`, and `version_match` where the
+    /// backend gives it ([`Objects::version_match`]).
+    fn offer(&self) -> Offer {
+        mithaq_planner::promised(Promises { once_per_key: true, written_once: true, readable: true, version_match: self.version_match, ..Default::default() })
+    }
+
+    async fn land(&self, write: Landing, _now: i64) -> Answer {
+        match tokio::time::timeout(self.within, self.land_now(&write)).await {
+            Ok(Ok(a)) => a,
+            Ok(Err(e)) => answer(&e),
+            Err(_) => Answer::Silence,
+        }
+    }
+
+    async fn read(&self, kind: &str, key: &[(String, Value)], _now: i64) -> Result<Option<Fields>, String> {
+        let Some(text) = (Landing::Delete { kind: kind.into(), key: key.to_vec() }).key_text() else { return Ok(None) };
+        let head = tokio::time::timeout(self.within, self.store.head(&Self::path(kind, &text))).await.map_err(|_| format!("no answer from the object store within {:?}", self.within))?;
+        match head {
+            Ok(m) => Ok(Some(fields(key.to_vec(), &m))),
+            Err(Error::NotFound { .. }) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    // ponytail: `records` is sync, so a listing runs on a thread of its own and blocks the caller;
+    // make `OutsideStore::records` async if selections over large stores matter.
+    fn records(&self, _now: i64) -> Memory {
+        let store = self.store.clone();
+        let listed: Vec<ObjectMeta> = std::thread::scope(|s| {
+            s.spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+                rt.block_on(store.list(None).try_collect()).ok()
+            })
+            .join()
+            .ok()
+            .flatten()
+        })
+        .unwrap_or_default();
+        let mut mem = Memory::default();
+        for m in &listed {
+            let parts: Vec<String> = m.location.parts().map(|p| p.as_ref().to_string()).collect();
+            let [kind, key] = &parts[..] else { continue };
+            let Some(info) = kind_info(kind).filter(|_| kind != STAGING) else { continue };
+            let Some(field) = info.key.first() else { continue };
+            let f = fields(vec![(field.to_string(), Value::Text(key.clone()))], m);
+            mem.put(kind, rec(&f.iter().map(|(k, v)| (k.as_str(), v.clone())).collect::<Vec<_>>()));
+        }
+        mem
+    }
+}

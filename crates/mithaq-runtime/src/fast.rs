@@ -387,7 +387,15 @@ async fn other_keeper<S: Store>(cx: &Cx, conn: &mut S, a: &str, m: &Miss, s: &mu
             return conn.cross(cx, a, sel, s, st).await;
         }
     }
-    let mem = cx.outside.get(a)?.records(cx.now());
+    let adapter = cx.outside.get(a)?;
+    if let Miss::Rec { kind, key } = m {
+        let found = adapter.read(kind, key, cx.now()).await?;
+        if let Some(info) = kind_info(kind) {
+            s.recs.insert((info.name, CSnap::key_vals(info, key)), found.map(crate::outside::as_rec));
+        }
+        return Ok(());
+    }
+    let mem = adapter.records(cx.now());
     fake_miss(&mem, s, m);
     Ok(())
 }

@@ -825,7 +825,7 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                 // a selection of a fake keeper's records filtered by what the database holds is
                 // answered by both (`cross_select`), never by the fake alone
                 let (cross, plain): (Vec<Miss>, Vec<Miss>) = ms.iter().cloned().partition(|m| matches!(m, Miss::Sel { sel } | Miss::SelDerived { sel } if reads_another_keeper(sel)));
-                if let Err(e) = fake_fetch(cx, a, &mut snap, &plain) {
+                if let Err(e) = fake_fetch(cx, a, &mut snap, &plain).await {
                     st.fault = Some(e);
                     break 'attempt;
                 }

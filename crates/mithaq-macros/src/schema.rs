@@ -19,7 +19,7 @@ use crate::deed::lower_expr;
 // ---------------------------------------------------------------------------
 
 /// The store properties `#[store(..)]` takes on an outside store, as `Promises` fields.
-const PROMISES: [&str; 5] = ["once_per_key", "readable", "written_once", "honours_deadline", "cancel_wins"];
+const PROMISES: [&str; 6] = ["once_per_key", "readable", "written_once", "honours_deadline", "cancel_wins", "version_match"];
 
 /// The keepers that are a database: their store is the arena `Records` unless named otherwise.
 /// Any other keeper is an outside store, its arena the type's name.
@@ -28,7 +28,7 @@ const DATABASES: [&str; 3] = ["postgres", "memory", "sqlite"];
 pub fn store(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr_ts: TS = attr.into();
     let item_ts: TS = item.into();
-    if let Err(e) = check_args(&attr_ts, "store", &["keeper", "arena", "once_per_key", "readable", "written_once", "honours_deadline", "cancel_wins"]) {
+    if let Err(e) = check_args(&attr_ts, "store", &["keeper", "arena", "once_per_key", "readable", "written_once", "honours_deadline", "cancel_wins", "version_match"]) {
         return e.to_compile_error().into();
     }
     let s: ItemStruct = match syn::parse2(item_ts) {

@@ -380,7 +380,7 @@ impl Memory {
     }
 }
 
-fn trace_key(k: &[(String, Value)]) -> String {
+pub(crate) fn trace_key(k: &[(String, Value)]) -> String {
     format!("{k:?}")
 }
 
