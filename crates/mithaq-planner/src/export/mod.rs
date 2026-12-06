@@ -926,7 +926,7 @@ fn export_deed_inner(
             }
 
             if q.is_value {
-                // Record declared written values for `#[tolerate(written = ...)]`.
+                // Record declared written values for an accepted written-value gap.
                 if matches!(q.verdict, Verdict::Accepted { .. }) || q.partial_gap {
                     for lbl in std::iter::once(q.label.as_str())
                         .chain(q.also.iter().filter_map(|o| o.as_deref()))
@@ -1602,7 +1602,7 @@ fn export_deed_inner(
         claims.retain(|c| locks(c.arena));
     }
 
-    // A locked deed that copies a read into a declared written field (`#[tolerate(written = ..)]`)
+    // A locked deed that copies a read into a declared written field (an accepted written-value gap)
     // claims no read-set validation where its by-key locks keep every keyed read it holds. Its
     // landing does not re-check the tolerated read (that question's verdict is `Accepted`), and a
     // read-set validation would say the keeper re-checks every record the deed read. The checker

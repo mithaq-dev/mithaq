@@ -106,9 +106,10 @@ impl<D: Named> Compensation<D> {
 }
 
 /// A precondition's mark policy (kernel `policy::MarkPolicy`, scoped by `scope::MarkScopes`,
-/// bounded by `wait::WaitBounds`): `#[mark_policy(precondition = name, reads = [Kind,..], reject =
-/// Code)]`, `wait = Code, within = Duration::seconds(n)`, or `proceed`. `precondition = cases`: the
-/// questions outside every named precondition.
+/// bounded by `wait::WaitBounds`): what a precondition does when a record it reads carries an
+/// in-flight mark: refuse with a code, wait for at most a bound, or proceed. `precondition = cases`:
+/// the questions outside every named precondition. No attribute declares one yet (see
+/// `docs/ROADMAP-0.3.md`, "Declaring what a deed does on an in-flight record"), so none is exported.
 #[derive(Debug, Clone)]
 #[allow(missing_docs)]
 pub struct MarkPolicy {
@@ -253,7 +254,7 @@ pub fn is_marked(kind: &str) -> bool {
 /// A kind whose records can carry a mark: the outbox entry declared with `type Mark = Self`.
 pub trait Marked: Kind {}
 
-/// `#[on_mark(K, ..)]` names a kind that can carry a mark (study probe m10).
+/// A kind that can carry a mark (`CatalogBuilder::marked`).
 #[doc(hidden)]
 pub const fn __marked<K: Marked>() -> &'static str {
     K::INFO.name

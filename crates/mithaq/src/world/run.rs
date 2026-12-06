@@ -446,7 +446,7 @@ impl Catalog {
         crate::registry::with_registry(&self.registry, f)
     }
 
-    /// Validates `#[on_mark]` `reject = Code` / `wait = Code` policies on every deed in this
+    /// Validates the mark policies' refuse and wait codes on every deed in this
     /// catalog (`answer = Code` names an answer state and is not checked against `Rejection`).
     pub fn validate_deed_policies(&self) {
         for d in &self.deeds {
@@ -455,7 +455,7 @@ impl Catalog {
                     OnMark::Refuse(code) if !p.as_answer => {
                         assert!(
                             d.rejections.contains(&code),
-                            "catalog!: deed `{}` precondition `{}` has #[on_mark(..., reject = {})], which is not a variant of its Rejection type",
+                            "catalog!: deed `{}` precondition `{}` has a mark policy refusing with `{}`, which is not a variant of its Rejection type",
                             d.name,
                             p.precondition,
                             code,
@@ -464,7 +464,7 @@ impl Catalog {
                     OnMark::Wait { code, .. } => {
                         assert!(
                             d.rejections.contains(&code),
-                            "catalog!: deed `{}` precondition `{}` has #[on_mark(..., wait = {})], which is not a variant of its Rejection type",
+                            "catalog!: deed `{}` precondition `{}` has a mark policy waiting with `{}`, which is not a variant of its Rejection type",
                             d.name,
                             p.precondition,
                             code,
@@ -477,8 +477,8 @@ impl Catalog {
     }
 
     /// Validates that every constraint `code` and every store-assumed schema predicate `code` is
-    /// declared by at least one deed's `Rejection`, and every `#[on_mark]` `reject = Code` /
-    /// `wait = Code` matches a `Rejection` variant on its own deed (`answer = Code` names an
+    /// declared by at least one deed's `Rejection`, and every mark policy's refuse or wait code
+    /// matches a `Rejection` variant on its own deed (`answer = Code` names an
     /// answer state and is not checked against `Rejection`).
     pub fn validate(&self) {
         for c in &self.constraints {

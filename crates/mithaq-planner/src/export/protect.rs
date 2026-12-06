@@ -5,7 +5,7 @@
 //!   field-scoped claims) matches the exact lock the planner/adapter takes.
 //! - Every `Clause` (`Notes`, `Unique`, `Pointer`, `Raises`, `ParentVersion`, `ForeignKey`,
 //!   `Retest`) matches an actual keeper guarantee or landing re-check.
-//! - Every `Window` (`Rest::AtLanding` / `Rest::Gap`) reflects `#[tolerate]` faithfully.
+//! - Every `Window` (`Rest::AtLanding` / `Rest::Gap`) reflects the deed's accepted gaps faithfully.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -123,7 +123,7 @@ pub struct QuestionRecord {
     pub across_gap: bool,
     pub partial_gap: bool,
     /// An accepted gap covers this question and lets go every kind its atom reads (an
-    /// `#[tolerate(answer = …)]` declares the answer position stale; the export states it as a
+    /// An accepted answer gap declares the answer position stale; the export states it as a
     /// `PayloadDecl`, see `export::proposal`)
     pub covers_gap: bool,
     pub is_value: bool,

@@ -158,7 +158,7 @@ pub struct SourceMap {
     /// The deeds left out of the export.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<ExportError>,
-    /// Every tolerance a deed declares (`world.snapshot`, `#[tolerate(..)]`): `miq check` lists
+    /// Every tolerance a deed declares (`world.snapshot`): `miq check` lists
     /// them and `--deny-anomalies` refuses those of the kinds named.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anomalies: Vec<Anomaly>,

@@ -195,8 +195,8 @@ pub fn accepted(ix: &Index, dep: &Deployment, t: &DeedTrace) -> (Vec<String>, Ve
                 at: t.file.into(),
                 text: match g.written() {
                     _ if g.answer().is_some() => format!("an accepted answer gap: no path that lands answers {} with a value read from a record", g.answer().unwrap_or_default()),
-                    Some(f) => format!("#[tolerate(written = ..)]: the deed writes no value of {f} read from a record on any path"),
-                    None => format!("#[tolerate(premise = {})]: the deed asks no premise of that name on any path", g.precondition),
+                    Some(f) => format!("an accepted written-value gap: the deed writes no value of {f} read from a record on any path"),
+                    None => format!("an accepted gap of `{}`: the deed asks no premise of that name on any path", g.precondition),
                 },
             });
             continue;
@@ -448,7 +448,7 @@ pub fn marks(t: &DeedTrace) -> (Vec<String>, Vec<Finding>) {
         let ks = kinds.iter().cloned().collect::<Vec<_>>().join(", ");
         let mine: Vec<&MarkPolicy> = t.policies.iter().filter(|p| p.precondition == premise).collect();
         let Some(p) = mine.first() else {
-            find(at, "undeclared mark policy", format!("the precondition `{premise}` reads {ks}, a kind that can carry a mark, and declares no policy on one: `#[mark_policy(precondition = {premise}, reads = [{ks}], reject = Code | wait = Code, within = .. | proceed)]` (kernel policy::an_undeclared_premise_is_refused; no default)"));
+            find(at, "undeclared mark policy", format!("the precondition `{premise}` reads {ks}, a kind that can carry a mark, and declares no policy on one: refuse, wait (bounded) or proceed, with no default (kernel policy::an_undeclared_premise_is_refused; no attribute declares one yet: docs/ROADMAP-0.3.md)"));
             continue;
         };
         if mine.len() > 1 {

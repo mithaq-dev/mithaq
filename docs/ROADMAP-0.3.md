@@ -432,6 +432,51 @@ refund from its failure path is refused, naming the failure path left without an
 relay test kills the process between every pair of steps and finds each order completed or fully
 undone.
 
+#### Declaring what a deed does on an in-flight record
+
+**The case.** An effect's mark says a step is in flight: `Payment` with `settled_at` still empty
+while the charge is sent. Another deed may read that record meanwhile, such as a refund asked for
+while the charge is in flight. What it should do then is a product decision: **refuse**, **wait**
+for at most a bound, or **proceed**.
+
+**Today.** The deed handles it in its own code, and nothing checks that it does:
+
+```rust
+world.ensure(p.settled_at.is_some() || p.flagged_at.is_some(), Refuse::StillInFlight)?;
+```
+
+A deed that forgets the in-flight case still passes `miq check`.
+
+**What is built.** The checker side is complete: the exported design states a policy per
+precondition (`MarkRule`, `Unmarked`), the checker enforces it, and the planner exports it
+(`emit_mark_rules`) and requires one, with no default, for every precondition reading a kind that
+can carry a mark (`marks` in `checks.rs`). **What is missing** is the kit side: no kind is
+registered as able to carry a mark (`CatalogBuilder::marked` is never called), and no attribute or
+call declares a policy. So the requirement never fires.
+
+**What 0.3 adds.**
+
+- Every effect's `Mark` kind is registered as able to carry a mark, automatically.
+- Each precondition that reads one declares refuse, wait (with a bound) or proceed, in a
+  Rust-native form at the read (for example an option of `world.require`), not in an attribute
+  away from it.
+
+**Done when** a deed reading an in-flight `Payment` without a declared policy is refused by
+`miq check`, naming the precondition and the kind, and each of the three policies passes and runs
+as declared in a relay test.
+
+#### Accepted staleness beyond a read
+
+`world.snapshot(query, reason)` accepts a stale read, and everything decided or copied from it. Two
+narrower cases have no form yet, and wait for a port that needs them:
+
+- **an answer field** read from another store and allowed to lag (a balance shown that may be
+  stale); today the deed must read it where it commits;
+- **staleness against some writers only:** a read that may be stale against writes of kind `X`
+  but stays protected against writes of kind `Y`; a snapshot is stale against every writer.
+
+Either would be an option of `world.snapshot`, never a separate attribute.
+
 [The onboarding guide](ONBOARDING.md#proposing-a-new-adapter) has the steps for proposing a keeper
 today.
 
