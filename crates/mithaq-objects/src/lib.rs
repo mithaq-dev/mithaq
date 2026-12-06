@@ -51,7 +51,7 @@
 //! | `NotFound` on a delete | `Landed` |
 //! | `NotFound` of the staged blob, with no object at the key | `Rejected("StagedMissing: ..")` |
 //! | `PermissionDenied`, `Unauthenticated`, `InvalidPath`, `NotSupported`, `NotImplemented`, `UnknownConfigurationKey`, `NotModified` | `Rejected` (the store definitely did not act) |
-//! | no answer within [`Objects::answering_within`] (default 30 s), `Generic` (a network or server error), any other error | `Silence` (the store may or may not have acted) |
+//! | no answer within [`Objects::answering_within`] (default 10 s), `Generic` (a network or server error), any other error | `Silence` (the store may or may not have acted) |
 //!
 //! A `Generic` error also covers an HTTP refusal the backend does not classify. It is taken
 //! as silence, the safe side: under `keep_asking` the step is sent again, and the conditional
@@ -168,7 +168,7 @@ impl<A: Arena> Objects<A> {
         Objects {
             store,
             version_match: false,
-            within: Duration::from_secs(30),
+            within: Duration::from_secs(10),
             #[cfg(feature = "cloud")]
             signer: None,
             at: PhantomData,
@@ -193,8 +193,9 @@ impl<A: Arena> Objects<A> {
         self
     }
 
-    /// How long a write may take before it is taken as silence (default 30 s). Keep it under the
-    /// relay's claim (`Relay::holding` in `mithaq-pg`).
+    /// How long a write may take before it is taken as silence (default 10 s). Keep it well under
+    /// the relay's claim (`Relay::holding` in `mithaq-pg`, 30 s by default), so an answer never
+    /// arrives after another relay has taken the row.
     pub fn answering_within(mut self, d: Duration) -> Self {
         self.within = d;
         self

@@ -982,6 +982,10 @@ pub fn kind(attr: TokenStream, item: TokenStream) -> TokenStream {
                 let _: fn(&#enum_path) -> &'static str = ::mithaq::Rejection::code;
                 let _ = #refuses_path;
             };
+            const _: () = ::core::assert!(
+                <#store_ty as ::mithaq::Arena>::OUTSIDE.is_none(),
+                "#[check] is for a kind in a database store: an outside store has no check of its own to enforce it"
+            );
         });
         check_defs.push(quote!(<#check_ty as ::mithaq::support::ConstraintDef>::def()));
     }

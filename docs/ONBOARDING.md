@@ -1612,7 +1612,7 @@ server in this repository.
 | `AlreadyExists` on an insert | `Landed` with the same bytes, else `Rejected("ObjectExists")` |
 | `Precondition` (a version moved) | `Rejected("VersionMismatch")` |
 | `PermissionDenied`, `Unauthenticated`, `InvalidPath`, `NotSupported`, .. | `Rejected` |
-| `Generic` (a network or server error), a timeout (30 s by default), anything else | `Silence` |
+| `Generic` (a network or server error), a timeout (10 s by default), anything else | `Silence` |
 
 `Generic` counts as silence because it also covers an HTTP refusal the backend does not classify.
 That is the safe side: the step is sent again, and the conditional create lands it at most once.

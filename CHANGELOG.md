@@ -18,6 +18,10 @@ during the alpha, so those paths are not in the public repository.
     `Shop::connect(pool).with(adapter).await?`. Startup refuses a store with no adapter, and an
     adapter whose offer gives less than its store declares. The hard-coded `Media` and `Payments`
     stand-ins are gone; the fakes of `mithaq_runtime::fakes` are test adapters.
+  - **`#[check]` on a kind in an outside store is a compile error.** It was dropped from the
+    export without a word; no outside store can enforce it.
+  - **`mithaq-objects` takes a write as silence after 10 s** (was 30 s, the relay's claim), so
+    an answer never arrives after another relay has taken the row.
   - **`impl Effect` and `world.send`:** an effect is declared once, `type Step` (sent), `type Mark`
     (the in-flight record, or `NoMark`) and a `plan` whose first word is its answer to silence:
     `keep_asking(lease)` (needs `once_per_key`), `give_up_after(d)` (`honours_deadline`),

@@ -9,6 +9,7 @@ fn guardrails() {
     t.compile_fail("tests/ui/lt_on_tuple_and_option.rs");
     t.compile_fail("tests/ui/unwrap_in_deed.rs");
     t.compile_fail("tests/ui/fresh_id_non_fresh_key.rs");
+    t.compile_fail("tests/ui/check_on_outside_kind.rs");
     t.compile_fail("tests/ui/reference_wrong_key_type.rs");
     t.compile_fail("tests/ui/missing_required_field.rs");
     t.compile_fail("tests/ui/owned_kind_written_directly.rs");
