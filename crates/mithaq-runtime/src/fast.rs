@@ -379,7 +379,7 @@ fn writes_text(writes: &[W]) -> String {
 
 
 
-/// A miss in another keeper (a fake), or a selection of its records this store filters: read
+/// A miss in an outside store (its adapter's records), or a selection of its records this store filters: read
 /// into the snapshot.
 async fn other_keeper<S: Store>(cx: &Cx, conn: &mut S, a: &str, m: &Miss, s: &mut CSnap, st: &mut Stats) -> Result<(), String> {
     if let Miss::Sel { sel } | Miss::SelDerived { sel } = m {
@@ -387,11 +387,7 @@ async fn other_keeper<S: Store>(cx: &Cx, conn: &mut S, a: &str, m: &Miss, s: &mu
             return conn.cross(cx, a, sel, s, st).await;
         }
     }
-    let now = cx.now();
-    let mem = match a {
-        "Media" => cx.media.lock().unwrap().records(now),
-        _ => cx.gateway.lock().unwrap().records(now),
-    };
+    let mem = cx.outside.get(a)?.records(cx.now());
     fake_miss(&mem, s, m);
     Ok(())
 }
@@ -562,7 +558,7 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
             Ok(Ok(a)) => a,
         };
         if decides_in != "Records" {
-            match pgm::land_fake(cx, decides_in, &r.writes) {
+            match pgm::land_fake(cx, decides_in, &r.writes).await {
                 Ok(()) => {
                     st.outcome = "ok".into();
                     answer = Some(Ok(out));

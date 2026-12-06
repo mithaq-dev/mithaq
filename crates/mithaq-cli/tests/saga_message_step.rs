@@ -7,8 +7,8 @@ use mithaq::prelude::*;
 #[store(keeper = postgres)]
 pub struct Records;
 
-#[store(keeper = gateway, arena = "Payments")]
-pub struct Gateway;
+#[store(keeper = gateway, once_per_key, readable)]
+pub struct Payments;
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
 #[stored(fresh)]
@@ -21,7 +21,7 @@ pub struct Refund {
     pub settled_at: Option<Instant>,
 }
 
-#[message(arena = Gateway)]
+#[message(arena = Payments)]
 pub struct RefundCall {
     pub id: Text,
     pub amount: Int,

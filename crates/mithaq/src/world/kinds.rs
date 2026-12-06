@@ -5,6 +5,9 @@ use super::*;
 pub trait Arena: 'static {
     /// The arena's declared name.
     const NAME: &'static str;
+    /// An outside store's declaration (`#[store(keeper = gateway, once_per_key)]`): its keeper and
+    /// what it promises. `None`: the database, whose offer its adapter gives.
+    const OUTSIDE: Option<crate::Outside> = None;
 }
 
 /// A kind's description.
@@ -22,6 +25,8 @@ pub struct KindInfo {
     pub message: bool,
     /// The fields declared `Option`: the others never hold nothing.
     pub optional: &'static [&'static str],
+    /// Its arena's declaration where that arena is an outside store ([`Arena::OUTSIDE`]).
+    pub outside: Option<crate::Outside>,
 }
 
 #[allow(missing_docs)]

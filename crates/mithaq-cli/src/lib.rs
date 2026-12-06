@@ -116,6 +116,10 @@ fn export_with(cats: &[(&str, &Catalog)], dep: &Deployment, with_controls: bool)
     let mut names = String::new();
     let (mut map, mut src) = (SourceMap::new(), Sources::new());
     for (name, cat) in cats {
+        // the outside stores the catalog declares, with what their declarations promise
+        let mut declared = dep.clone();
+        declared.declare_outside(&cat.kinds);
+        let dep = &declared;
         let mut abort_err: Option<Vec<String>> = None;
         cat.with_registry(|| {
             if let Err(iso_err) = cat.check_isolation() {

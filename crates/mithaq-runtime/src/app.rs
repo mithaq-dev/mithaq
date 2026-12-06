@@ -26,6 +26,9 @@ pub enum Fault {
     Isolation(IsolationError),
     /// Startup schema verification found a missing or unvalidated unique/FK constraint in Postgres.
     Schema(String),
+    /// An outside store the application declares has no adapter, or its adapter does not offer
+    /// what the store's declaration promises (`Outsides::check`).
+    Outside(String),
 }
 
 impl fmt::Display for Fault {
@@ -35,6 +38,7 @@ impl fmt::Display for Fault {
             Fault::Runtime(m) => write!(f, "runtime fault: {m}"),
             Fault::Isolation(e) => write!(f, "{e}"),
             Fault::Schema(m) => write!(f, "schema verification failed: {m}"),
+            Fault::Outside(m) => write!(f, "refused to start: {m}"),
         }
     }
 }
@@ -104,7 +108,7 @@ pub struct MemoryApp<S: AppSpec> {
     _store: PhantomData<fn() -> S>,
 }
 
-fn memory_deployment(schema: &mithaq::AppSchema) -> Deployment {
+fn memory_deployment(schema: &mithaq::AppSchema, kinds: &[&'static mithaq::inspect::KindInfo]) -> Deployment {
     let mut keeper = Keeper {
         name: "memory",
         offer: Offer {
@@ -131,8 +135,7 @@ fn memory_deployment(schema: &mithaq::AppSchema) -> Deployment {
     populate_keeper_from_schema(schema, &mut keeper);
     let mut dep = Deployment::default();
     dep.keepers.insert(schema.arena, keeper);
-    dep.keepers.insert("Media", crate::fakes::objects());
-    dep.keepers.insert("Payments", crate::fakes::gateway());
+    dep.declare_outside(kinds);
     dep
 }
 
@@ -140,8 +143,8 @@ impl<S: AppSpec> MemoryApp<S> {
     /// Constructs a new empty in-memory handle for `S`.
     pub fn new() -> Self {
         let schema = S::schema();
-        let dep = memory_deployment(&schema);
         let cat = S::catalog();
+        let dep = memory_deployment(&schema, &cat.kinds);
         let isolation_error = cat.check_isolation().err();
         let (_, ix) = cat.with_registry(|| mithaq_planner::export::trace_and_index(&cat, &dep));
         let registry = cat.registry;

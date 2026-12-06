@@ -81,13 +81,6 @@ item "whole" design {
    arena: 1
    readable: true
   }
-  arena {
-   arena: 2
-   readable: true
-   runs: [
-    optimistic(readValidation(1))
-   ]
-  }
  ]
  deeds: [
   deed {
@@ -193,18 +186,9 @@ item "whole" design {
  }
  arenaOffer {
   arena: 1
-  name: "Payments (gateway (in memory))"
+  name: "Payments (gateway)"
   pessimistic: []
   optimistic: []
-  structural: ["unique"]
-  schemaEvolutions: []
-  costDefaults: %1340cfdd1c
- }
- arenaOffer {
-  arena: 2
-  name: "Media (objects (in memory))"
-  pessimistic: []
-  optimistic: ["readValidation", "preconditionValidation"]
   structural: ["unique"]
   schemaEvolutions: []
   costDefaults: %1340cfdd1c

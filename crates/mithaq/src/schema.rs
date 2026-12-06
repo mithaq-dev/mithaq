@@ -41,6 +41,51 @@ impl KeeperKind {
     }
 }
 
+/// What an outside store promises, declared on it: `#[store(keeper = gateway, once_per_key,
+/// readable)]`. The design relies on these facts; at startup the adapter's offer must give each.
+///
+/// - `once_per_key`: a second request with the same key does nothing new (an idempotency key);
+/// - `readable`: its records can be read back;
+/// - `written_once`: key-addressed, a write over an existing key is refused (no overwrite);
+/// - `honours_deadline`: it makes no first commit after the deadline a request names;
+/// - `cancel_wins`: a cancel by the key refuses a later create with that key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct Promises {
+    pub once_per_key: bool,
+    pub readable: bool,
+    pub written_once: bool,
+    pub honours_deadline: bool,
+    pub cancel_wins: bool,
+}
+
+impl Promises {
+    /// Each property promised, by its name in `#[store(..)]`.
+    pub fn names(self) -> Vec<&'static str> {
+        [
+            (self.once_per_key, "once_per_key"),
+            (self.readable, "readable"),
+            (self.written_once, "written_once"),
+            (self.honours_deadline, "honours_deadline"),
+            (self.cancel_wins, "cancel_wins"),
+        ]
+        .into_iter()
+        .filter_map(|(on, n)| on.then_some(n))
+        .collect()
+    }
+}
+
+/// An outside store as declared with `#[store]`: the keeper named and what it promises. A store
+/// whose keeper is not a database (`postgres`, `memory`, `sqlite`) is an outside store; its arena
+/// is the type's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Outside {
+    /// The keeper named in `#[store(keeper = ..)]` (`gateway`).
+    pub keeper: &'static str,
+    /// What it promises.
+    pub promises: Promises,
+}
+
 /// Marker implemented by `#[mithaq::store]` structs (e.g. `Venue`).
 pub trait StoreDef: crate::Arena {
     /// The declared keeper for this store.

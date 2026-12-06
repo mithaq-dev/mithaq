@@ -104,14 +104,10 @@ pub fn sqlite(tables: &[(&'static str, &'static str)], uniques: &[(&'static str,
     }
 }
 
-/// A deployment for one SQLite database: SQLite keeps the arena `Records`, and the arenas `Media`
-/// (an object store) and `Payments` (a payment gateway) are the in-process fakes of
-/// `mithaq_runtime::fakes`.
+/// A deployment for one SQLite database: SQLite keeps the arena `Records`.
 pub fn deployment(tables: &[(&'static str, &'static str)], uniques: &[(&'static str, &[&'static str])]) -> Deployment {
     let mut d = Deployment::default();
     d.keepers.insert("Records", sqlite(tables, uniques));
-    d.keepers.insert("Media", mithaq_runtime::fakes::objects());
-    d.keepers.insert("Payments", mithaq_runtime::fakes::gateway());
     d
 }
 
@@ -128,6 +124,7 @@ pub trait SqliteStore: AppSpec {
             dep.keepers.insert(schema.arena, k);
         }
         populate_keeper_from_schema(&schema, dep.keepers.get_mut(schema.arena).expect("the SQLite keeper"));
+        dep.declare_outside(&Self::catalog().kinds);
         dep
     }
 

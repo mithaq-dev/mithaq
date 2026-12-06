@@ -25,9 +25,10 @@ use mithaq::prelude::*;
 #[store(keeper = postgres)]
 pub struct Records;
 
-/// The payment gateway: the arena `Payments` of the deployment (`mithaq_pg::deployment`).
-#[store(keeper = gateway, arena = "Payments")]
-pub struct PaymentGateway;
+/// The payment gateway, an outside store (its arena is `Payments`, the type's name): a second
+/// charge with the same key does nothing new, and a charge can be read back.
+#[store(keeper = gateway, once_per_key, readable)]
+pub struct Payments;
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
 #[stored(fresh)]
@@ -61,7 +62,7 @@ pub struct Payment {
 }
 
 /// The step: a charge at the gateway, keyed by our payment id (its idempotency key).
-#[kind(in = PaymentGateway, ids = natural)]
+#[kind(in = Payments, ids = natural)]
 pub struct Charge {
     #[key]
     pub id: PaymentId,

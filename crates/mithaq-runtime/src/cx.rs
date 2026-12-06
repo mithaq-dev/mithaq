@@ -2,14 +2,14 @@
 //! strategies, the shared context, the statistics, the fakes' reads and landings, the checker, and
 //! `execute`, which runs a request on a store (`crate::store::Store`).
 
-use crate::fakes::{Gateway, ObjectStore};
+use crate::outside::{Answer, Landing, Outsides};
 use crate::Memory;
 use crate::store::Store;
 use mithaq::*; use mithaq::inspect::*;
 use mithaq_planner::*;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Strategy {
@@ -32,7 +32,7 @@ impl Strategy {
 }
 
 /// What every request shares: the deployment, the checker's index and guarantees, `Narrow`'s
-/// read-lock plans, the two fakes and the simulated clock.
+/// read-lock plans, the outside stores' adapters and the simulated clock.
 pub struct Cx {
     pub dep: Deployment,
     pub ix: Index,
@@ -45,8 +45,8 @@ pub struct Cx {
     /// aggregate over a read's rows whose predicate the call alone states, on a deed whose writing
     /// paths do not all read it.
     pub value_reads: BTreeMap<&'static str, Vec<(SelRef, mithaq::inspect::AggOp, Option<String>)>>,
-    pub media: Arc<Mutex<ObjectStore>>,
-    pub gateway: Arc<Mutex<Gateway>>,
+    /// The adapters of the outside stores, by arena (`Outsides::check`ed at startup).
+    pub outside: Outsides,
     pub clock: Arc<AtomicI64>,
     pub observer: Option<Arc<dyn crate::observe::Observer>>,
 }
@@ -135,32 +135,11 @@ fn input_substs<R: RawRequest>(req: &R) -> Vec<(Expr, Value)> {
 
 pub const MAX_TRIES: u64 = 50;
 
-/// Serve a fake arena's reads into the snapshot.
-pub fn fake_fetch(cx: &Cx, arena: &str, snap: &mut Snapshot, misses: &[Miss]) {
-    let now = cx.now();
-    let mem: Memory = match arena {
-        "Media" => {
-            let mut m = cx.media.lock().unwrap();
-            for x in misses {
-                if let Miss::Rec { key, .. } = x {
-                    if let Some((_, Value::Text(k))) = key.first() {
-                        if m.deleting.contains_key(k) {
-                            m.n.reads_while_deleting += 1;
-                        }
-                    }
-                }
-            }
-            let mem = m.records(now);
-            for x in misses {
-                if let Miss::Sel { sel } = x {
-                    m.n.reads_while_deleting += mem.select(sel).iter().filter(|r| matches!(r.get("key"), Some(Value::Text(k)) if m.deleting.contains_key(k))).count() as u32;
-                }
-            }
-            mem
-        }
-        _ => cx.gateway.lock().unwrap().records(now),
-    };
+/// Serve an outside arena's reads into the snapshot, from its adapter's records.
+pub fn fake_fetch(cx: &Cx, arena: &str, snap: &mut Snapshot, misses: &[Miss]) -> Result<(), String> {
+    let mem: Memory = cx.outside.get(arena)?.records(cx.now());
     mem.fetch(snap, misses);
+    Ok(())
 }
 
 /// Does a selection's predicate read records beyond its own (a selection inside it, a keyed or
@@ -185,19 +164,25 @@ pub fn miss_kind(m: &Miss) -> &str {
     }
 }
 
-/// The landing in a fake arena (a deed that decides in `Media`): its writes, one by one.
-pub fn land_fake(cx: &Cx, arena: &str, writes: &[W]) -> Result<(), String> {
-    let now = cx.now();
+/// The landing in an outside arena (a deed that decides there): its writes, one by one, by the
+/// arena's adapter. Only inserts and deletes; silence is a fault (the write may or may not be made).
+pub async fn land_fake(cx: &Cx, arena: &str, writes: &[W]) -> Result<(), String> {
+    let adapter = cx.outside.get(arena)?;
+    let vals = |v: &[(String, Expr)]| v.iter().map(|(f, e)| (f.clone(), e.val().unwrap_or(Value::Null))).collect::<Vec<_>>();
     for w in writes {
-        match (arena, &w.write) {
-            ("Media", Write::Delete { kind, key, .. }) if kind == "File" => {
-                let k = match key.first().and_then(|(_, e)| e.val()) {
-                    Some(Value::Text(t)) => t,
-                    _ => return Err("a delete with no key".into()),
-                };
-                cx.media.lock().unwrap().delete(&k, now).map_err(|e| e.to_string())?;
+        let landing = match &w.write {
+            Write::Insert { kind, fields, .. } => {
+                let key = kind_info(kind).map(|i| i.key).unwrap_or(&[]);
+                let values = vals(fields);
+                Landing::Insert { kind: kind.clone(), key: values.iter().filter(|(f, _)| key.contains(&f.as_str())).cloned().collect(), values }
             }
-            (a, other) => return Err(format!("{} of {} in {a}: no fake landing for it", other.op(), other.kind())),
+            Write::Delete { kind, key, .. } => Landing::Delete { kind: kind.clone(), key: vals(key) },
+            other => return Err(format!("{} of {} in {arena}: an outside store takes inserts and deletes", other.op(), other.kind())),
+        };
+        match adapter.land(landing, cx.now()).await {
+            Answer::Landed => {}
+            Answer::Rejected(why) => return Err(why),
+            Answer::Silence => return Err("no answer (silence)".into()),
         }
     }
     Ok(())

@@ -66,7 +66,7 @@ pub mod sql;
 pub mod template;
 
 pub use app::{
-    prelude, Fault, InMemoryStore, MemoryApp, PgApp, Pool, PostgresStore, SchemaError,
+    prelude, Connect, Fault, InMemoryStore, MemoryApp, PgApp, Pool, PostgresStore, SchemaError,
     SchemaMismatch, Seed, Stats, Strategy,
 };
 
@@ -153,9 +153,9 @@ pub fn id_sources_report() -> Vec<String> {
 }
 
 /// A deployment for one Postgres database: Postgres keeps the arena `Records` (the kinds named
-/// in `tables`, with their unique keys), and the arenas `Media` (an object store) and `Payments`
-/// (a payment gateway) are the in-process fakes of `mithaq_runtime::fakes`. Each keeper's offer
-/// is its adapter's.
+/// in `tables`, with their unique keys), with its adapter's offer. The outside stores a catalog
+/// declares are added from their declarations where it is exported or run
+/// ([`Deployment::declare_outside`]).
 ///
 /// `tables` maps a kind's name to its table; `uniques` lists each unique key as the kind and its
 /// fields.
@@ -176,14 +176,14 @@ pub fn deployment(tables: &[(&'static str, &'static str)], uniques: &[(&'static 
     let _ = mithaq_runtime::RENDER_LANDING.set(render_landing);
     let mut d = Deployment::default();
     d.keepers.insert("Records", postgres(tables, uniques));
-    d.keepers.insert("Media", mithaq_runtime::fakes::objects());
-    d.keepers.insert("Payments", mithaq_runtime::fakes::gateway());
     d
 }
 
 /// Everything a service needs to run the deeds of `cat` on `dep`: the planner's index and plans,
-/// the re-checks each landing owes, and a clock started at the current time. Build it once and
-/// share it (`Arc<Cx>`); pass it to [`pg::execute`] with a connection.
+/// the re-checks each landing owes, and a clock started at the current time. The outside stores
+/// `cat` declares are added to `dep` from their declarations; their adapters are given afterwards
+/// (`Cx::outside`, checked with `Outsides::check`). Build it once and share it (`Arc<Cx>`); pass
+/// it to [`pg::execute`] with a connection.
 ///
 /// ```no_run
 /// # use mithaq::prelude::*;
@@ -191,7 +191,8 @@ pub fn deployment(tables: &[(&'static str, &'static str)], uniques: &[(&'static 
 /// let dep = mithaq_pg::deployment(&[("Room", "rooms")], &[]);
 /// let cx = std::sync::Arc::new(mithaq_pg::context(&catalog(), dep));
 /// ```
-pub fn context(cat: &mithaq::inspect::Catalog, dep: Deployment) -> pg::Cx {
+pub fn context(cat: &mithaq::inspect::Catalog, mut dep: Deployment) -> pg::Cx {
+    dep.declare_outside(&cat.kinds);
     let (ix, guarantees, plans) = mithaq_runtime::cx::checker(cat, &dep);
     let traces: Vec<mithaq::inspect::DeedTrace> = cat.deeds.iter().map(|d| (d.trace_paths)(20_000)).collect();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0);
@@ -202,8 +203,7 @@ pub fn context(cat: &mithaq::inspect::Catalog, dep: Deployment) -> pg::Cx {
         ix,
         guarantees,
         plans,
-        media: Arc::new(std::sync::Mutex::new(mithaq_runtime::fakes::ObjectStore::new(1, Default::default()))),
-        gateway: Arc::new(std::sync::Mutex::new(mithaq_runtime::fakes::Gateway::new(1, Default::default()))),
+        outside: Default::default(),
         clock: Arc::new(std::sync::atomic::AtomicI64::new(now)),
         observer: None,
     }

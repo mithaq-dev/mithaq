@@ -165,10 +165,85 @@ impl Deployment {
     }
 }
 
+impl Deployment {
+    /// Adds a keeper for each outside store a kind of `kinds` is kept in (`#[store(keeper =
+    /// gateway, once_per_key)]`), its offer what the store's declaration promises ([`promised`]).
+    /// An arena the deployment already keeps is left as it is.
+    pub fn declare_outside(&mut self, kinds: &[&'static mithaq::inspect::KindInfo]) {
+        for k in kinds {
+            if let Some(o) = k.outside {
+                self.keepers.entry(k.arena).or_insert_with(|| Keeper { name: o.keeper, offer: promised(o.promises), tables: BTreeMap::new(), view: None });
+            }
+        }
+    }
+}
+
+/// The offer an outside store's declaration promises: one write per message, and per property
+///
+/// | property | in the offer |
+/// |---|---|
+/// | `once_per_key` | clause `Duplicate` (a second create with the key returns the first); realizes `Uniqueness` by the idempotency key |
+/// | `readable` | `readable` |
+/// | `written_once` | clause `ObjectExists` (a put over an existing key is refused); realizes `Uniqueness`, written once by key |
+/// | `honours_deadline` | clause `PastDeadline` (no first commit after the deadline a request names) |
+/// | `cancel_wins` | clause `Cancelled` (a cancel by the key refuses a later create) |
+pub fn promised(p: mithaq::Promises) -> Offer {
+    let clause = |test: &str, code: &str| Clause { test: test.into(), after: false, defers: false, code: code.into() };
+    let mut o = Offer {
+        width: 1,
+        clauses: vec![],
+        readable: p.readable,
+        owed: None,
+        answers: None,
+        realizes: BTreeMap::new(),
+        uniques: BTreeMap::new(),
+        nullable: BTreeMap::new(),
+        foreign_keys: vec![],
+        bounds: vec![],
+        mechanisms: Mechanisms::default(),
+    };
+    if p.once_per_key {
+        o.clauses.push(clause("idempotency key: a second create with the key returns the first", "Duplicate"));
+        o.realizes.entry(Need::Uniqueness).or_insert("idempotency key");
+    }
+    if p.written_once {
+        o.clauses.push(clause("written once: a put over an existing key", "ObjectExists"));
+        o.realizes.entry(Need::Uniqueness).or_insert("written once, by key");
+    }
+    if p.honours_deadline {
+        o.clauses.push(clause("deadline: no first commit after the deadline a request names", "PastDeadline"));
+    }
+    if p.cancel_wins {
+        o.clauses.push(clause("cancel first: a cancel by the key refuses a later create", "Cancelled"));
+    }
+    o
+}
+
+/// The properties of `p` an adapter's `offer` does not give: each one's clauses (by code), its
+/// `readable` and the needs it realizes must all be in the offer. Empty: the offer keeps the
+/// declaration.
+pub fn lacks(p: mithaq::Promises, offer: &Offer) -> Vec<&'static str> {
+    p.names()
+        .into_iter()
+        .filter(|n| {
+            let one = mithaq::Promises {
+                once_per_key: *n == "once_per_key",
+                readable: *n == "readable",
+                written_once: *n == "written_once",
+                honours_deadline: *n == "honours_deadline",
+                cancel_wins: *n == "cancel_wins",
+            };
+            let need = promised(one);
+            (need.readable && !offer.readable) || need.clauses.iter().any(|c| !offer.clauses.iter().any(|o| o.code == c.code)) || need.realizes.keys().any(|k| !offer.realizes.contains_key(k))
+        })
+        .collect()
+}
+
 /// Populates a [`Keeper`]'s `tables`, `offer.uniques`, `offer.nullable`, and `offer.foreign_keys`
-/// from a Mithaq 0.2 [`AppSchema`].
+/// from a Mithaq 0.2 [`AppSchema`]: the kinds kept in the store's own arena (an outside store's
+/// kinds are its adapter's).
 pub fn populate_keeper_from_schema(schema: &mithaq::AppSchema, keeper: &mut Keeper) {
-    for k in &schema.kinds {
+    for k in schema.kinds.iter().filter(|k| k.arena == schema.arena) {
         keeper.tables.insert(k.name, k.stored_as);
         for u in k.uniques {
             let cols = u.offer_cols.to_vec();

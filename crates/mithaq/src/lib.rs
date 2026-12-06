@@ -158,7 +158,7 @@ pub use reply::{Answer, IntoSym, Out, Tree};
 pub use run::{ensure, require, Filter};
 pub use schema::{
     AppSchema, AppSpec, Field, FieldProvided, IndexSchema, IntoRecord, KeeperKind, KindKey,
-    KindSchema, KindSpec, NewRecord, RefMode, RefSchema, ReferenceTarget, SetSpec, StoreDef,
+    KindSchema, KindSpec, NewRecord, Outside, Promises, RefMode, RefSchema, ReferenceTarget, SetSpec, StoreDef,
     UniqueSchema,
 };
 pub use snapshot::{ReadStale, SNAPSHOT};

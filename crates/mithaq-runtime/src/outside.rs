@@ -1,0 +1,148 @@
+//! Outside stores: the adapters of the stores an effect writes to (a payment gateway, an object
+//! store), registered by the arena their store declares.
+//!
+//! The store is declared in the deed crate, with what it promises:
+//!
+//! ```ignore
+//! #[store(keeper = gateway, once_per_key, readable)]
+//! pub struct Payments;
+//! ```
+//!
+//! An adapter implements [`OutsideStore`] for it (`type Arena = Payments`) and is given to the
+//! application at startup (`Shop::connect(pool).with(gateway).await?`). The application refuses to
+//! start when a kind's arena has no adapter, or when an adapter's [`OutsideStore::offer`] lacks a
+//! property its store's declaration promises ([`Outsides::check`]).
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use mithaq::inspect::{KindInfo, Value};
+use mithaq::Arena;
+use mithaq_planner::Offer;
+
+use crate::Memory;
+
+/// One write an outside store makes under its key. It may be asked again with the same key after
+/// silence.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Landing {
+    /// Insert the record `values` of `kind`, keyed by `key`.
+    Insert { kind: String, key: Vec<(String, Value)>, values: Vec<(String, Value)> },
+    /// Delete the record of `kind` at `key`.
+    Delete { kind: String, key: Vec<(String, Value)> },
+}
+
+impl Landing {
+    /// The value of `field` (an insert's field, or a key field).
+    pub fn get(&self, field: &str) -> Option<&Value> {
+        let (key, values) = match self {
+            Landing::Insert { key, values, .. } => (key, &values[..]),
+            Landing::Delete { key, .. } => (key, &[][..]),
+        };
+        values.iter().chain(key).find(|(f, _)| f == field).map(|(_, v)| v)
+    }
+
+    /// The key as one text (its first field): what an outside store keys by.
+    pub fn key_text(&self) -> Option<String> {
+        let (Landing::Insert { key, .. } | Landing::Delete { key, .. }) = self;
+        match key.first().map(|(_, v)| v) {
+            Some(Value::Text(t)) => Some(t.clone()),
+            Some(Value::Int(n)) => Some(n.to_string()),
+            _ => None,
+        }
+    }
+}
+
+/// What an outside store answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// The write is made (or was made before, under the same key).
+    Landed,
+    /// The store definitely refused it, and why.
+    Rejected(String),
+    /// No answer: a timeout or a lost response. The write may or may not be made.
+    Silence,
+}
+
+/// The adapter of an outside store.
+pub trait OutsideStore: Send + Sync + 'static {
+    /// The store it keeps, as declared with `#[store]`.
+    type Arena: Arena;
+    /// What it really does. It must give every property its store's declaration promises.
+    fn offer(&self) -> Offer;
+    /// Make one write under its key; called again with the same key after silence. `now` is the
+    /// runtime's clock, in microseconds.
+    fn land(&self, write: Landing, now: i64) -> impl Future<Output = Answer> + Send;
+    /// Every record it holds now, for a deed's reads of its arena. None where it is not readable.
+    fn records(&self, _now: i64) -> Memory {
+        Memory::default()
+    }
+}
+
+/// An [`OutsideStore`] as the runtime holds it, whatever its arena.
+pub trait Adapter: Send + Sync {
+    /// [`OutsideStore::offer`].
+    fn offer(&self) -> Offer;
+    /// [`OutsideStore::land`].
+    fn land(&self, write: Landing, now: i64) -> Pin<Box<dyn Future<Output = Answer> + Send + '_>>;
+    /// [`OutsideStore::records`].
+    fn records(&self, now: i64) -> Memory;
+}
+
+impl<S: OutsideStore> Adapter for S {
+    fn offer(&self) -> Offer {
+        OutsideStore::offer(self)
+    }
+    fn land(&self, write: Landing, now: i64) -> Pin<Box<dyn Future<Output = Answer> + Send + '_>> {
+        Box::pin(OutsideStore::land(self, write, now))
+    }
+    fn records(&self, now: i64) -> Memory {
+        OutsideStore::records(self, now)
+    }
+}
+
+/// The adapters an application started with, by the arena each keeps.
+#[derive(Clone, Default)]
+pub struct Outsides {
+    by_arena: BTreeMap<&'static str, (&'static str, Arc<dyn Adapter>)>,
+}
+
+impl Outsides {
+    /// Adds `store` as the adapter of its arena (replacing one given before).
+    pub fn with<S: OutsideStore>(mut self, store: S) -> Self {
+        self.by_arena.insert(<S::Arena as Arena>::NAME, (std::any::type_name::<S>(), Arc::new(store)));
+        self
+    }
+
+    /// The adapter of `arena`.
+    pub fn get(&self, arena: &str) -> Result<&dyn Adapter, String> {
+        self.by_arena.get(arena).map(|(_, a)| &**a).ok_or_else(|| format!("no adapter keeps the arena `{arena}`"))
+    }
+
+    /// Refuses to start, with a plain message, where a kind of `kinds` is kept in an outside store
+    /// with no adapter, or where an adapter's offer lacks a property its store promises.
+    pub fn check(&self, kinds: &[&'static KindInfo]) -> Result<(), String> {
+        let mut seen = std::collections::BTreeSet::new();
+        for k in kinds {
+            let Some(o) = k.outside else { continue };
+            if !seen.insert(k.arena) {
+                continue;
+            }
+            let Some((name, a)) = self.by_arena.get(k.arena) else {
+                return Err(format!("the kind `{}` is kept in the outside store `{}`, and no adapter keeps it: start the application `.with(..)` an adapter whose `Arena` is `{}`", k.name, k.arena, k.arena));
+            };
+            let lacks = mithaq_planner::lacks(o.promises, &a.offer());
+            if !lacks.is_empty() {
+                return Err(format!(
+                    "the adapter `{name}` keeps `{}`, which is declared `{}`, but its offer does not give `{}`",
+                    k.arena,
+                    o.promises.names().join(", "),
+                    lacks.join(", ")
+                ));
+            }
+        }
+        Ok(())
+    }
+}

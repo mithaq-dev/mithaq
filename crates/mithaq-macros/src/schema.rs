@@ -18,10 +18,17 @@ use crate::deed::lower_expr;
 // #[mithaq::store(keeper = postgres)]
 // ---------------------------------------------------------------------------
 
+/// The store properties `#[store(..)]` takes on an outside store, as `Promises` fields.
+const PROMISES: [&str; 5] = ["once_per_key", "readable", "written_once", "honours_deadline", "cancel_wins"];
+
+/// The keepers that are a database: their store is the arena `Records` unless named otherwise.
+/// Any other keeper is an outside store, its arena the type's name.
+const DATABASES: [&str; 3] = ["postgres", "memory", "sqlite"];
+
 pub fn store(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr_ts: TS = attr.into();
     let item_ts: TS = item.into();
-    if let Err(e) = check_args(&attr_ts, "store", &["keeper", "arena"]) {
+    if let Err(e) = check_args(&attr_ts, "store", &["keeper", "arena", "once_per_key", "readable", "written_once", "honours_deadline", "cancel_wins"]) {
         return e.to_compile_error().into();
     }
     let s: ItemStruct = match syn::parse2(item_ts) {
@@ -29,15 +36,10 @@ pub fn store(attr: TokenStream, item: TokenStream) -> TokenStream {
         Err(e) => return e.to_compile_error().into(),
     };
     let parsed = args(attr_ts);
-    let keeper = match arg(&parsed, "keeper") {
-        None => quote!(::mithaq::KeeperKind::Postgres),
+    let keeper_name = match arg(&parsed, "keeper") {
+        None => "postgres".to_string(),
         Some(ts) => match syn::parse2::<Ident>(ts) {
-            Ok(k) if k == "postgres" => quote!(::mithaq::KeeperKind::Postgres),
-            Ok(k) if k == "memory" => quote!(::mithaq::KeeperKind::Memory),
-            Ok(k) => {
-                let n = k.to_string();
-                quote!(::mithaq::KeeperKind::Custom(#n))
-            }
+            Ok(k) => k.to_string(),
             Err(_) => {
                 return syn::Error::new_spanned(&s.ident, "#[store(keeper = ..)]: the keeper is a name, such as `postgres`, `memory` or `sqlite`")
                     .to_compile_error()
@@ -45,18 +47,44 @@ pub fn store(attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         },
     };
+    let keeper = match keeper_name.as_str() {
+        "postgres" => quote!(::mithaq::KeeperKind::Postgres),
+        "memory" => quote!(::mithaq::KeeperKind::Memory),
+        n => quote!(::mithaq::KeeperKind::Custom(#n)),
+    };
+    let database = DATABASES.contains(&keeper_name.as_str());
+    let name = &s.ident;
+    let promised: Vec<&str> = PROMISES.iter().copied().filter(|p| parsed.iter().any(|(n, v)| n == p && v.is_empty())).collect();
+    if database && !promised.is_empty() {
+        let msg = format!("#[store(keeper = {keeper_name}, {})]: store properties are declared on an outside store; a database's offer is its adapter's", promised.join(", "));
+        return syn::Error::new_spanned(&s.ident, msg).to_compile_error().into();
+    }
     let arena_name: String = match arg(&parsed, "arena") {
-        None => "Records".to_string(),
+        None if database => "Records".to_string(),
+        None => name.to_string(),
         Some(ts) => match syn::parse2::<syn::LitStr>(ts) {
             Ok(lit) => lit.value(),
             Err(e) => return e.to_compile_error().into(),
         },
     };
-    let name = &s.ident;
+    let outside = if database {
+        quote!()
+    } else {
+        let flags = PROMISES.iter().map(|p| {
+            let f = format_ident!("{}", p);
+            let on = promised.contains(p);
+            quote!(#f: #on)
+        });
+        quote! {
+            const OUTSIDE: ::core::option::Option<::mithaq::Outside> =
+                ::core::option::Option::Some(::mithaq::Outside { keeper: #keeper_name, promises: ::mithaq::Promises { #(#flags),* } });
+        }
+    };
     quote! {
         #s
         impl ::mithaq::Arena for #name {
             const NAME: &'static str = #arena_name;
+            #outside
         }
         impl ::mithaq::StoreDef for #name {
             const KEEPER: ::mithaq::KeeperKind = #keeper;
@@ -1324,6 +1352,7 @@ pub fn kind(attr: TokenStream, item: TokenStream) -> TokenStream {
                 outbox: false,
                 message: false,
                 optional: &[#(#optional_lits),*],
+                outside: <#store_ty as ::mithaq::Arena>::OUTSIDE,
             };
             #ids_const
             fn values(&self) -> ::std::vec::Vec<(::std::string::String, ::mithaq::support::Expr)> {

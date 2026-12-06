@@ -430,16 +430,13 @@ pub fn conflict(code: &str, msg: &str) -> String {
     }
 }
 
-/// A selection over a fake keeper (`Media`) whose predicate also reads the database. The fake gives
+/// A selection over an outside store whose predicate also reads the database. Its adapter gives
 /// its records; one statement asks the database every literal it can state over them, sent as a
 /// `VALUES` list (`s`); the rest (a hatch over a field: `in_swept_folder`) is evaluated here; then
 /// the selection's order and limit. One round trip (none when the fake holds no record).
 pub(crate) async fn cross_select(cx: &Cx, conn: &mut Conn, pg: &sql::Pg<'_>, arena: &str, sel: &SelRef, open: &[String]) -> Result<(Option<String>, Vec<RecVals>, Vec<String>), String> {
     let now = cx.now();
-    let all: Vec<RecVals> = match arena {
-        "Media" => cx.media.lock().unwrap().records(now),
-        _ => cx.gateway.lock().unwrap().records(now),
-    }
+    let all: Vec<RecVals> = cx.outside.get(arena)?.records(now)
     .recs
     .remove(&sel.kind)
     .unwrap_or_default();
@@ -828,7 +825,10 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                 // a selection of a fake keeper's records filtered by what the database holds is
                 // answered by both (`cross_select`), never by the fake alone
                 let (cross, plain): (Vec<Miss>, Vec<Miss>) = ms.iter().cloned().partition(|m| matches!(m, Miss::Sel { sel } | Miss::SelDerived { sel } if reads_another_keeper(sel)));
-                fake_fetch(cx, a, &mut snap, &plain);
+                if let Err(e) = fake_fetch(cx, a, &mut snap, &plain) {
+                    st.fault = Some(e);
+                    break 'attempt;
+                }
                 // one statement per predicate: a selection ordered or limited otherwise is the same
                 // records, ordered and cut here
                 let mut base: BTreeMap<String, Vec<RecVals>> = BTreeMap::new();
@@ -1079,7 +1079,7 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
         };
         if decides_in != "Records" {
             // a deed that decides in a fake arena: its landing there, the reads' locks held across it
-            let res = land_fake(cx, decides_in, &r.writes);
+            let res = land_fake(cx, decides_in, &r.writes).await;
             if in_tx {
                 let _ = conn.exec("COMMIT").await;
             }

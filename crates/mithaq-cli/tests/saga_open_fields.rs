@@ -8,8 +8,8 @@ use mithaq::prelude::*;
 #[store(keeper = postgres)]
 pub struct Records;
 
-#[store(keeper = gateway, arena = "Payments")]
-pub struct Gateway;
+#[store(keeper = gateway, once_per_key, readable)]
+pub struct Payments;
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
 #[stored(fresh)]
@@ -23,7 +23,7 @@ pub struct Payment {
 }
 
 /// The step: a charge at the gateway, keyed by our payment id (its idempotency key).
-#[kind(in = Gateway, ids = natural)]
+#[kind(in = Payments, ids = natural)]
 pub struct Charge {
     #[key]
     pub id: PaymentId,

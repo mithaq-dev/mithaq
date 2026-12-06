@@ -2,7 +2,9 @@
 //! (fixing `Strategy::Planned`, validating the SSI isolation mix guard, and verifying Postgres
 //! unique/FK constraints at startup), and `Venue::for_test(pool, strategy)`.
 
+use std::future::{Future, IntoFuture};
 use std::marker::PhantomData;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use mithaq::inspect::{register, Isolation, Registry};
@@ -17,6 +19,7 @@ pub use crate::schema::{
 };
 pub use mithaq_runtime::cx::{Stats, Strategy};
 pub use mithaq_runtime::{Fault, InMemoryStore, MemoryApp, Seed};
+use mithaq_runtime::outside::{OutsideStore, Outsides};
 
 /// Extension trait adding `Store::deployment()`, `Store::connect(pool)`, and
 /// `Store::for_test(pool, strategy)` to every `#[store]` / `app!` store.
@@ -30,6 +33,7 @@ pub trait PostgresStore: AppSpec {
         if let Some(keeper) = dep.keepers.get_mut(schema.arena) {
             populate_keeper_from_schema(&schema, keeper);
         }
+        dep.declare_outside(&Self::catalog().kinds);
         dep
     }
 
@@ -38,9 +42,17 @@ pub trait PostgresStore: AppSpec {
     /// 2. Verifies every declared unique constraint and enforced foreign key exists and is valid
     ///    in Postgres (`pg_catalog`),
     /// 3. Fixes the runtime strategy to `Strategy::Planned` (or `Strategy::Serializable` for deeds
-    ///    marked `#[deed(isolation = serializable)]`).
-    async fn connect(pool: Pool) -> Result<PgApp<Self>, Fault> {
-        PgApp::connect(pool).await
+    ///    marked `#[deed(isolation = serializable)]`),
+    /// 4. Refuses to start ([`Fault::Outside`]) where an outside store a kind is kept in has no
+    ///    adapter, or where an adapter's offer lacks a property its store's declaration promises.
+    ///
+    /// The adapters are given before the `.await`:
+    ///
+    /// ```ignore
+    /// let app = Shop::connect(pool).with(gateway).with(objects).await?;
+    /// ```
+    fn connect(pool: Pool) -> Connect<Self> {
+        Connect { pool, outside: Outsides::default(), _store: PhantomData }
     }
 
     /// Creates a test handle with an explicit [`Strategy`] (`Unprotected`, `Locking`, etc.).
@@ -55,6 +67,30 @@ pub trait PostgresStore: AppSpec {
 
 impl<S: AppSpec> PostgresStore for S {}
 
+/// An application being connected ([`PostgresStore::connect`]): give it the adapters of its outside
+/// stores with [`Connect::with`], then `.await` it.
+pub struct Connect<S: AppSpec> {
+    pool: Pool,
+    outside: Outsides,
+    _store: PhantomData<fn() -> S>,
+}
+
+impl<S: AppSpec> Connect<S> {
+    /// Adds `store` as the adapter of its arena (`OutsideStore::Arena`).
+    pub fn with<O: OutsideStore>(mut self, store: O) -> Self {
+        self.outside = self.outside.with(store);
+        self
+    }
+}
+
+impl<S: AppSpec> IntoFuture for Connect<S> {
+    type Output = Result<PgApp<S>, Fault>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(PgApp::start(self.pool, self.outside))
+    }
+}
+
 /// Connected PostgreSQL application handle (`Venue::connect` / `Venue::for_test`).
 pub struct PgApp<S: AppSpec> {
     pool: Pool,
@@ -66,10 +102,16 @@ pub struct PgApp<S: AppSpec> {
 
 impl<S: AppSpec> PgApp<S> {
     /// Connects `S` to `pool` with `Strategy::Planned`, SSI isolation validation, and startup
-    /// PostgreSQL schema verification.
+    /// PostgreSQL schema verification. An application that declares an outside store is connected
+    /// with its adapters instead: [`PostgresStore::connect`] and [`Connect::with`].
     pub async fn connect(pool: Pool) -> Result<Self, Fault> {
+        Self::start(pool, Outsides::default()).await
+    }
+
+    async fn start(pool: Pool, outside: Outsides) -> Result<Self, Fault> {
         let cat = S::catalog();
         cat.check_isolation().map_err(Fault::Isolation)?;
+        outside.check(&cat.kinds).map_err(Fault::Outside)?;
         let dep = S::deployment();
         // Register kinds globally so async execution across Tokio worker threads always resolves
         // `kind_info` (the schema check reads each kind's fields).
@@ -84,7 +126,9 @@ impl<S: AppSpec> PgApp<S> {
         record_column_casts_pool(&dep, &pool)
             .await
             .map_err(|e| Fault::Schema(e.to_string()))?;
-        let cx = Arc::new(cat.with_registry(|| crate::context(&cat, dep)));
+        let mut cx = cat.with_registry(|| crate::context(&cat, dep));
+        cx.outside = outside;
+        let cx = Arc::new(cx);
         Ok(Self {
             pool,
             cx,
@@ -179,5 +223,5 @@ impl<S: AppSpec> PgApp<S> {
 
 /// Convenience imports for Mithaq 0.2 PostgreSQL and in-memory applications.
 pub mod prelude {
-    pub use super::{Fault, InMemoryStore, MemoryApp, PgApp, Pool, PostgresStore, Seed, Stats, Strategy};
+    pub use super::{Connect, Fault, InMemoryStore, MemoryApp, PgApp, Pool, PostgresStore, Seed, Stats, Strategy};
 }

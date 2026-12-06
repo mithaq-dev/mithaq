@@ -1,8 +1,14 @@
-//! The two outside keepers as in-memory fakes that fail on purpose, by seed.
+//! Two outside stores as in-memory fakes that fail on purpose, by seed: test adapters
+//! ([`Fake`], an [`OutsideStore`]) for a store the application declares.
 //!
-//! - `Gateway` (the `Payments` arena): charges keyed by an idempotency key (our payment id).
-//! - `ObjectStore` (the `Media` arena): files written once. It can delay a delete (the file is
+//! - `Gateway` (a payment gateway): charges keyed by an idempotency key (our payment id).
+//! - `ObjectStore` (an object store): files written once. It can delay a delete (the file is
 //!   still served meanwhile), fail it, or lose the response of a delete that succeeded.
+//!
+//! ```ignore
+//! #[store(keeper = gateway, once_per_key, readable)] pub struct Payments;
+//! let gateway = Fake::<Payments, _>::new(Gateway::new(seed, GatewayFaults::default()));
+//! ```
 
 use crate::{rec, Memory};
 use mithaq::inspect::Value;
@@ -197,7 +203,7 @@ impl Gateway {
         }
     }
 
-    /// The charges, as the `Payments` arena's records (`Charge`).
+    /// The charges, as records of the kind `Charge`.
     pub fn records(&mut self, now: i64) -> Memory {
         self.ripen(now);
         let mut m = Memory::default();
@@ -300,10 +306,12 @@ impl ObjectStore {
         Ok(())
     }
 
-    /// The files, as the `Media` arena's records (`File`); a file being deleted is still served.
+    /// The files, as records of the kind `File`; a file being deleted is still served (each one
+    /// counted in `reads_while_deleting`).
     pub fn records(&mut self, now: i64) -> Memory {
         self.tick(now);
         self.n.reads += 1;
+        self.n.reads_while_deleting += self.deleting.keys().filter(|k| self.files.contains_key(*k)).count() as u32;
         let mut m = Memory::default();
         for (k, o) in &self.files {
             m.put("File", rec(&[("key", Value::Text(k.clone())), ("size", Value::Int(o.size)), ("head", Value::Text(o.head.clone())), ("written_at", Value::Int(o.written_at))]));
@@ -318,14 +326,14 @@ impl ObjectStore {
     pub fn profile(&self) -> crate::store::Profiled {
         let n = &self.n;
         let requests = [("put", n.puts), ("put refused (exists)", n.overwrites_refused), ("delete", n.deletes), ("delete failed", n.failed), ("read", n.reads)];
-        crate::store::Profiled { store: "Media (object store fake)".into(), can: crate::store::Profiling::Counts, statements: vec![], requests: requests.iter().map(|(k, v)| (k.to_string(), *v as u64)).collect(), notes: vec![] }
+        crate::store::Profiled { store: "object store fake".into(), can: crate::store::Profiling::Counts, statements: vec![], requests: requests.iter().map(|(k, v)| (k.to_string(), *v as u64)).collect(), notes: vec![] }
     }
 }
 
 impl Gateway {
     /// The gateway fake reports nothing.
     pub fn profile(&self) -> crate::store::Profiled {
-        crate::store::Profiled::none("Payments (gateway fake)")
+        crate::store::Profiled::none("gateway fake")
     }
 }
 
@@ -334,51 +342,112 @@ impl Gateway {
 use mithaq_planner::{Clause, Keeper, Need, Offer};
 
 /// An object store: one write per message; an object is written once (a put over an existing key
-/// is refused) and a delete may name the version it read (`If-Match`); a listing is readable.
+/// is refused) and a delete may name the version it read (`If-Match`); a listing is readable. Its
+/// offer is a store declared `written_once, readable`, and the version match besides.
 pub fn objects() -> Keeper {
-    Keeper {
-        name: "objects (in memory)",
-        offer: Offer {
-            width: 1,
-            clauses: vec![
-                Clause { test: "written once: a put over an existing key".into(), after: false, defers: false, code: "ObjectExists".into() },
-                Clause { test: "version match: the version a write names is the stored one".into(), after: false, defers: false, code: "VersionMismatch".into() },
-            ],
-            readable: true,
-            owed: None,
-            answers: None,
-            realizes: BTreeMap::from([(Need::ConditionalLanding, "version match (If-Match) on the one record"), (Need::Uniqueness, "written once, by key")]),
-            uniques: BTreeMap::new(),
-            nullable: BTreeMap::new(),
-            foreign_keys: vec![],
-            bounds: vec![],
-            mechanisms: Default::default(),
-        },
-        tables: BTreeMap::new(),
-        view: None,
-    }
+    let mut offer = mithaq_planner::promised(mithaq::Promises { written_once: true, readable: true, ..Default::default() });
+    offer.clauses.push(Clause { test: "version match: the version a write names is the stored one".into(), after: false, defers: false, code: "VersionMismatch".into() });
+    offer.realizes.insert(Need::ConditionalLanding, "version match (If-Match) on the one record");
+    Keeper { name: "objects (in memory)", offer, tables: BTreeMap::new(), view: None }
 }
 
 /// The payment gateway: one write per message, made idempotent by its key; no locks; a charge's
-/// status is readable.
+/// status is readable. Its offer is a store declared `once_per_key, readable`.
 pub fn gateway() -> Keeper {
-    Keeper {
-        name: "gateway (in memory)",
-        offer: Offer {
-            width: 1,
-            clauses: vec![Clause { test: "idempotency key: a second create with the key returns the first".into(), after: false, defers: false, code: "Duplicate".into() }],
-            readable: true,
-            owed: None,
-            answers: Some("Charge"),
-            realizes: BTreeMap::from([(Need::Uniqueness, "idempotency key")]),
-            uniques: BTreeMap::new(),
-            nullable: BTreeMap::new(),
-            foreign_keys: vec![],
-            bounds: vec![],
-            mechanisms: Default::default(),
-        },
-        tables: BTreeMap::new(),
-        view: None,
+    let offer: Offer = mithaq_planner::promised(mithaq::Promises { once_per_key: true, readable: true, ..Default::default() });
+    Keeper { name: "gateway (in memory)", offer, tables: BTreeMap::new(), view: None }
+}
+
+// ---------------------------------------------------------------- the fakes as adapters
+
+use crate::outside::{Answer, Landing, OutsideStore};
+use std::marker::PhantomData;
+use std::sync::{Arc, Mutex};
+
+/// A fake (`Gateway`, `ObjectStore`) as the adapter of the store `A`. Clones share the fake: a
+/// test keeps one to look at what the store holds and counted.
+pub struct Fake<A, F> {
+    /// The fake itself.
+    pub store: Arc<Mutex<F>>,
+    at: PhantomData<fn() -> A>,
+}
+
+impl<A, F> Fake<A, F> {
+    /// `fake` as the adapter of `A`.
+    pub fn new(fake: F) -> Self {
+        Fake { store: Arc::new(Mutex::new(fake)), at: PhantomData }
     }
 }
 
+impl<A, F> Clone for Fake<A, F> {
+    fn clone(&self) -> Self {
+        Fake { store: self.store.clone(), at: PhantomData }
+    }
+}
+
+/// A fake's `Err` word as an answer: a lost response is silence, anything else a refusal.
+fn answer(r: Result<(), &'static str>) -> Answer {
+    match r {
+        Ok(()) => Answer::Landed,
+        Err("lost" | "response lost") => Answer::Silence,
+        Err(e) => Answer::Rejected(e.into()),
+    }
+}
+
+/// The gateway: an insert is a charge under the key (its `amount`), a delete its refund.
+impl<A: mithaq::Arena> OutsideStore for Fake<A, Gateway> {
+    type Arena = A;
+    fn offer(&self) -> Offer {
+        gateway().offer
+    }
+    async fn land(&self, write: Landing, now: i64) -> Answer {
+        let Some(key) = write.key_text() else { return Answer::Rejected("a write with no key".into()) };
+        let mut g = self.store.lock().unwrap();
+        match &write {
+            Landing::Insert { .. } => {
+                let amount = match write.get("amount") {
+                    Some(Value::Int(n)) => *n,
+                    _ => 0,
+                };
+                match g.pay(&key, amount, now, false) {
+                    Ok("failed") => Answer::Rejected("declined".into()),
+                    Ok(_) => Answer::Landed,
+                    Err(e) => answer(Err(e)),
+                }
+            }
+            Landing::Delete { .. } => answer(g.refund(&key, now)),
+        }
+    }
+    fn records(&self, now: i64) -> Memory {
+        self.store.lock().unwrap().records(now)
+    }
+}
+
+/// The object store: an insert is a put under the key (its `size` and `head`), a delete a delete.
+impl<A: mithaq::Arena> OutsideStore for Fake<A, ObjectStore> {
+    type Arena = A;
+    fn offer(&self) -> Offer {
+        objects().offer
+    }
+    async fn land(&self, write: Landing, now: i64) -> Answer {
+        let Some(key) = write.key_text() else { return Answer::Rejected("a write with no key".into()) };
+        let mut o = self.store.lock().unwrap();
+        match &write {
+            Landing::Insert { .. } => {
+                let size = match write.get("size") {
+                    Some(Value::Int(n)) => *n,
+                    _ => 0,
+                };
+                let head = match write.get("head") {
+                    Some(Value::Text(t)) => t.clone(),
+                    _ => String::new(),
+                };
+                answer(o.put(&key, size, &head, now))
+            }
+            Landing::Delete { .. } => answer(o.delete(&key, now)),
+        }
+    }
+    fn records(&self, now: i64) -> Memory {
+        self.store.lock().unwrap().records(now)
+    }
+}

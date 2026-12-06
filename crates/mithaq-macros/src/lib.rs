@@ -36,8 +36,18 @@ mod util;
 ///
 /// # Arguments
 ///
-/// - `keeper = postgres` (default) or `keeper = memory`: backing store adapter.
-/// - `arena = "Name"` (optional; defaults to `"Records"`): logical arena name.
+/// - `keeper = postgres` (default), `memory` or `sqlite`: the database. Any other keeper
+///   (`keeper = gateway`) makes it an **outside store**, the store an effect writes to, whose
+///   adapter is given at startup (`Shop::connect(pool).with(adapter)`).
+/// - `arena = "Name"` (optional): the arena's name. It defaults to `"Records"` for the database
+///   and to the type's name for an outside store.
+/// - On an outside store, what it promises (the design relies on each; its adapter's offer must
+///   give each, or the application refuses to start):
+///   - `once_per_key`: a second request with the same key does nothing new;
+///   - `readable`: its records can be read back;
+///   - `written_once`: key-addressed, a write over an existing key is refused;
+///   - `honours_deadline`: no first commit after the deadline a request names;
+///   - `cancel_wins`: a cancel by the key refuses a later create.
 ///
 /// Pair `#[store]` with `#[kind(in = MyStore, ..)]`, `#[deed]`, and [`app!`].
 ///
@@ -48,6 +58,10 @@ mod util;
 ///
 /// #[store(keeper = postgres)]
 /// pub struct Venue;
+///
+/// // the arena `Payments`
+/// #[store(keeper = gateway, once_per_key, readable)]
+/// pub struct Payments;
 /// ```
 #[proc_macro_attribute]
 pub fn store(attr: TokenStream, item: TokenStream) -> TokenStream {

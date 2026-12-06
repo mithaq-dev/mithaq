@@ -130,6 +130,7 @@ pub fn message(attr: TokenStream, item: TokenStream) -> TokenStream {
                 outbox: false,
                 message: true,
                 optional: &[],
+                outside: <#arena as #krate::Arena>::OUTSIDE,
             };
             fn values(&self) -> Vec<(String, #krate::__private::Expr)> { vec![#(#values),*] }
         }

@@ -8,7 +8,7 @@ use mithaq_runtime::store::Store;
 use mithaq_runtime::{rec, Memory};
 use std::collections::HashMap;
 use std::sync::atomic::AtomicI64;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 type Cache = HashMap<(String, String), Option<Arc<mithaq_pg::template::Template>>>;
 
@@ -34,8 +34,7 @@ impl Diff {
             // the store's set re-checks: none here (the in-memory landings take no statements)
             sets: Default::default(),
             value_reads: Default::default(),
-            media: Arc::new(Mutex::new(mithaq_runtime::fakes::ObjectStore::new(1, Default::default()))),
-            gateway: Arc::new(Mutex::new(mithaq_runtime::fakes::Gateway::new(1, Default::default()))),
+            outside: Default::default(),
             clock: Arc::new(AtomicI64::new(1_800_000_000_000_000)),
             observer: None,
         };
