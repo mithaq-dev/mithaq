@@ -20,16 +20,38 @@ during the alpha, so those paths are not in the public repository.
     stand-ins are gone; the fakes of `mithaq_runtime::fakes` are test adapters.
   - **`give_up_after(d)` sends its deadline.** Each `Landing` names a `deadline` (`None`
     except for an effect planned `give_up_after(d)`, where the relay sets the row's
-    `opened_at + d`), and the relay sends no step from its deadline on: the row is left silent to
-    the effect's endings. Before, no request named a deadline, so a store declared
+    `opened_at + d`). Before, no request named a deadline, so a store declared
     `honours_deadline` could not honour it: a charge sent at 55 s whose answer was lost could be
     committed at 61 s, after the ending released the booking at 60 s. An adapter offering
     `honours_deadline` passes the deadline to its service (ONBOARDING §11). The gateway fake
     offers it and refuses a first commit from the deadline (`PastDeadline`); `mithaq-objects` does
     not offer it. Breaking: `Landing`'s variants gain the field `deadline`.
-  - **An undo before the `give_up_after` deadline is refused while tracing** (`M0008`):
-    `give_up_after(60 s)` with `undone_within(30 s)` would undo at 30 s while the store may still
-    make the step until 60 s.
+  - **Silence is never an answer: the relay asks before it ends** (fx/14). Under `keep_asking`,
+    `give_up_after` and `cancel_first`, an ending at a bound no longer runs on a row whose step is
+    unanswered; the relay asks the store and the ending runs on its answer (late where the store
+    stays silent; `stuck_after` still runs at its bound). An ending at a bound on an answered row
+    is given the answer (`EndedAs::Landed` / `Rejected`), not `AtBound`, which now means "no
+    answer, after `nothing_to_undo()`" only. Before: a charge sent at 55 s, made at 56 s, its
+    answer lost, was ended at 120 s on silence by `close_reservation`, which released the seat of
+    a paid booking.
+    - **`give_up_after(d)`:** from the deadline the relay sends the same landing once more (the
+      store answers `Landed` where it made it, `PastDeadline` where it never will), or, at a store
+      not `once_per_key`, reads the record by key (`OutsideStore::read`). Breaking:
+      `give_up_after` needs the store declared `once_per_key` or `readable` besides
+      `honours_deadline` (a compile error otherwise, `TellsAfterDeadline`; `Relay::check` refuses an
+      adapter offering neither), and the relay refuses a `done_within` bound under the deadline
+      plus its row hold.
+    - **`cancel_first()`:** on the step's silence the relay sends a cancel by the key, the new
+      `Landing::Cancel { kind, key }` (breaking for an adapter matching `Landing` exhaustively),
+      again after the cancel's own silence; the cancel standing ends the effect as a rejection
+      (`Rejected("Cancelled: ..")`), the cancel refused as landed. The relay refuses a
+      `done_within` bound under twice its row hold. The gateway fake offers `cancel_wins` and
+      refuses a create after a cancel by its key.
+    - **`.undone_within(..)` is removed** (breaking): the checker never accepted its deed
+      (`M0700`, `Sagas / endingKind`; it accepts an undo only on a rejection, and a plan holds
+      one undo), so no plan using it passed. With it went its tracing check (an undo bound before
+      the `give_up_after` deadline, `M0008`) and the `UndoesOnSilence` bound. Undo on a rejection
+      (`undone_on_rejection_by`) and tell the outcomes apart in one `done_within` completion.
   - **`OutsideStore::records` (the listing) is async**, like `land` and `read`; a failed listing
     is an error, no longer an empty store. Its future and `read`'s are no longer `Send` (a deed's
     run is not either).
@@ -54,7 +76,7 @@ during the alpha, so those paths are not in the public repository.
     (the in-flight record, or `NoMark`) and a `plan` whose first word is its answer to silence:
     `keep_asking(lease)` (needs `once_per_key`), `give_up_after(d)` (`honours_deadline`),
     `cancel_first()` (`cancel_wins`) or `nothing_to_undo()`; then `.done_by`, `.done_within`,
-    `.undone_on_rejection_by`, `.undone_within`, `.stuck_after`. Five invalid plans are compile
+    `.undone_on_rejection_by`, `.stuck_after`. Five invalid plans are compile
     errors with a plain message (`crates/mithaq/tests/ui/effect_*`). A bound is whole seconds.
     `hooks::OutboxEntry` and `world.outbox` are deprecated; `pay_for_booking` exports byte for byte
     the same design either way (`tests/features/golden/pay_for_booking.miq`).

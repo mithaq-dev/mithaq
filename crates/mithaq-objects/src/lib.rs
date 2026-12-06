@@ -398,6 +398,8 @@ impl<A: Arena> Objects<A> {
                 ignore_gone(self.store.delete(&Self::path(kind, &key)).await)?;
                 Ok(Answer::Landed)
             }
+            // never sent here: the adapter offers no `cancel_wins`; silence is never an answer
+            Landing::Cancel { .. } => Ok(Answer::Silence),
         }
     }
 }

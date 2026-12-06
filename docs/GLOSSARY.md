@@ -186,7 +186,8 @@ sees "charged", and runs `confirm_payment`. *Nearest term:* an outbox poller.
 **answer to silence**: what an effect does when its store gives no answer (a timeout, a lost
 response): `keep_asking`, `give_up_after`, `cancel_first` or `nothing_to_undo`, the first word of
 its plan. *Example:* a charge under an idempotency key keeps asking. *Nearest term:* a retry
-policy; it also says whether the effect may be undone.
+policy; it also says how the relay learns the answer before an ending (a resend, an ask at the
+deadline, a cancel): silence itself is never taken as an answer.
 
 **kept at landing**: a value a deed sends in a step that the receiving store checks again where
 the step lands, so it is not asked to be kept to the deed's commit. *Example:* `trim` reads `File/k`

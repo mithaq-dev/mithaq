@@ -88,6 +88,10 @@ pub struct GatewayCounts {
     pub callbacks_sent: u32,
     /// charges refused because their request's deadline had come (`PastDeadline`)
     pub past_deadline: u32,
+    /// cancels that stood (`cancel_wins`)
+    pub cancels: u32,
+    /// charges refused because a cancel by their key came first (`Cancelled`)
+    pub refused_cancelled: u32,
 }
 
 /// (store conformance) Cloned to restore a test world's provider as it stood.
@@ -104,11 +108,13 @@ pub struct Gateway {
     /// The requests received and not yet committed: payment, amount, when the gateway commits
     /// it, and the request's deadline.
     pub held: Vec<(String, i64, i64, Option<i64>)>,
+    /// The keys a cancel stands on: a charge with one is never made (`cancel_wins`).
+    pub cancelled: std::collections::BTreeSet<String>,
 }
 
 impl Gateway {
     pub fn new(seed: u64, faults: GatewayFaults) -> Gateway {
-        Gateway { rng: Rng::new(seed ^ 0x6a7e), faults, charges: BTreeMap::new(), queue: vec![], n: GatewayCounts::default(), hold_us: None, held: vec![] }
+        Gateway { rng: Rng::new(seed ^ 0x6a7e), faults, charges: BTreeMap::new(), queue: vec![], n: GatewayCounts::default(), hold_us: None, held: vec![], cancelled: Default::default() }
     }
 
     /// A charge request under `deadline`: no first commit from that instant on (`PastDeadline`); a
@@ -116,6 +122,10 @@ impl Gateway {
     pub fn charge(&mut self, payment: &str, amount: i64, now: i64, deadline: Option<i64>) -> Result<&'static str, &'static str> {
         self.ripen(now);
         if !self.charges.contains_key(payment) {
+            if self.cancelled.contains(payment) {
+                self.n.refused_cancelled += 1;
+                return Err("Cancelled");
+            }
             if deadline.is_some_and(|d| now >= d) {
                 self.n.past_deadline += 1;
                 return Err("PastDeadline");
@@ -185,6 +195,8 @@ impl Gateway {
         for (payment, amount, at, deadline) in due {
             if deadline.is_some_and(|d| at >= d) {
                 self.n.past_deadline += 1;
+            } else if self.cancelled.contains(&payment) {
+                self.n.refused_cancelled += 1;
             } else if !self.charges.contains_key(&payment) {
                 let _ = self.pay(&payment, amount, at, false);
             }
@@ -196,6 +208,19 @@ impl Gateway {
             let amount = c.amount;
             self.send(now, &k, "paid", amount, false);
         }
+    }
+
+    /// A cancel by the key (`cancel_wins`): it stands where no charge is made yet, and refuses
+    /// every later charge with the key, a held one included; `Err` where the charge came first.
+    pub fn cancel(&mut self, payment: &str, now: i64) -> Result<(), &'static str> {
+        self.ripen(now);
+        if self.charges.contains_key(payment) {
+            return Err("AlreadyMade");
+        }
+        if self.cancelled.insert(payment.into()) {
+            self.n.cancels += 1;
+        }
+        Ok(())
     }
 
     pub fn due(&mut self, now: i64) -> Vec<Callback> {
@@ -410,10 +435,11 @@ pub fn objects() -> Keeper {
 }
 
 /// The payment gateway: one write per message, made idempotent by its key; no locks; a charge's
-/// status is readable; a request naming a deadline is not made for the first time from it on.
-/// Its offer is a store declared `once_per_key, readable, honours_deadline`.
+/// status is readable; a request naming a deadline is not made for the first time from it on; a
+/// cancel by the key refuses a later charge. Its offer is a store declared
+/// `once_per_key, readable, honours_deadline, cancel_wins`.
 pub fn gateway() -> Keeper {
-    let offer: Offer = mithaq_planner::promised(mithaq::Promises { once_per_key: true, readable: true, honours_deadline: true, ..Default::default() });
+    let offer: Offer = mithaq_planner::promised(mithaq::Promises { once_per_key: true, readable: true, honours_deadline: true, cancel_wins: true, ..Default::default() });
     Keeper { name: "gateway (in memory)", offer, tables: BTreeMap::new(), view: None }
 }
 
@@ -458,8 +484,9 @@ fn past(deadline: Option<i64>, now: i64) -> Answer {
     Answer::Rejected(format!("PastDeadline: the request's deadline {} µs came by {now} µs", deadline.unwrap_or(now)))
 }
 
-/// The gateway: an insert is a charge under the key (its `amount`), a delete its refund. A
-/// landing's deadline is honoured: no first charge or refund from it on (`PastDeadline`).
+/// The gateway: an insert is a charge under the key (its `amount`), a delete its refund, a cancel
+/// a cancel by the key. A landing's deadline is honoured: no first charge or refund from it on
+/// (`PastDeadline`); a cancel that stood refuses a later charge (`Cancelled`).
 impl<A: mithaq::Arena> OutsideStore for Fake<A, Gateway> {
     type Arena = A;
     fn offer(&self) -> Offer {
@@ -478,6 +505,7 @@ impl<A: mithaq::Arena> OutsideStore for Fake<A, Gateway> {
                     Ok("failed") => Answer::Rejected("declined".into()),
                     Ok(_) => Answer::Landed,
                     Err("PastDeadline") => past(write.deadline(), now),
+                    Err("Cancelled") => Answer::Rejected("Cancelled: a cancel by the key came first".into()),
                     Err(e) => answer(Err(e)),
                 }
             }
@@ -487,6 +515,10 @@ impl<A: mithaq::Arena> OutsideStore for Fake<A, Gateway> {
             }
             Landing::Delete { .. } => answer(g.refund(&key, now)),
             Landing::Replace { .. } => Answer::Rejected("a charge is not replaced".into()),
+            Landing::Cancel { .. } => match g.cancel(&key, now) {
+                Ok(()) => Answer::Landed,
+                Err(e) => Answer::Rejected(e.into()),
+            },
         }
     }
     async fn records(&self, now: i64) -> Result<Memory, String> {
@@ -528,6 +560,8 @@ impl<A: mithaq::Arena> OutsideStore for Fake<A, ObjectStore> {
                 answer(o.replace(&key, version.as_deref(), size, &head, now))
             }
             Landing::Delete { .. } => answer(o.delete(&key, now)),
+            // never sent: an object store offers no `cancel_wins`; silence is never an answer
+            Landing::Cancel { .. } => Answer::Silence,
         }
     }
     async fn records(&self, now: i64) -> Result<Memory, String> {

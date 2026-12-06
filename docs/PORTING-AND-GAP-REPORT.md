@@ -718,18 +718,49 @@ It refuses a missing record instead of faulting.
 
 #### Pure helpers (`#[opaque]`), accepted stale copies (`world.snapshot`), and SSI (`#[deed(isolation = serializable)]`)
 
-**`#[opaque]`: pure Rust the tracer can't look inside** (hashing, case-folding, pricing).
+**`#[opaque]`: pure Rust the tracer does not look inside** (pricing rules, hashing, case-folding,
+parsing). Port a helper of the original application this way instead of rewriting it as deed code.
 
 ```rust
 #[opaque] pub fn cents(price: i64) -> i64 { price * 100 }
 ```
 
-- **Call it directly** on traced values: `cents(venue.price)`. The checker treats every input as
-  read.
+- **What the tracer records:** the call by name with its arguments, `cents(venue.price)`. It never
+  enters the body, so changing the body does not change the design.
+- **At run time,** the runtime calls the function on the values the request actually has.
+- **Every argument counts as read.** The checker protects `venue.price` exactly as if the deed
+  used it directly: whatever the function computes, its inputs are protected.
 - **A tuple-returning helper** such as `#[opaque] pub fn split(total: i64) -> (i64, i64)` gives
   `(Val<i64>, Val<i64>)`, and in concrete runs it is evaluated once.
 - **With `#[unique(by = fold_code(code))]`,** selections pinned by
   `fold_code(c.code) == fold_code(req.code)` are locked by the folded value.
+- **What it costs:** the checker cannot reason about the result. A credit that rests on the
+  arithmetic itself (a bound such as `used <= share`, a running total) needs the plain expression
+  in the deed. Through an opaque call that credit is lost, which usually means a stronger lock,
+  not a refusal.
+
+**It must be pure:** the same arguments give the same result, at any time, in any process. No
+clock, randomness, environment or configuration, global or static state, file, database or network
+access. The reason is concrete: the store cannot run Rust, so a commit-time re-check of a
+condition with an opaque call compares the call's **inputs**, not its result, and trusts that equal
+inputs give an equal result.
+
+1. `fee(amount)` reads a fee rate from a configuration file. A deed decides `amount + fee(amount)
+   <= balance` with the rate at 2 %.
+2. An operator changes the file to 5 %.
+3. At commit, the re-check finds `amount` and `balance` unchanged and lets the decision stand,
+   although `fee(amount)` would now give a different answer. The decision rests on a value the
+   function no longer gives, and nothing reports it.
+
+The fix is to make the varying value an argument the trace sees: `fee(amount, req.rate)`, or a
+rate read from a record (`world.require(Rate::key(..))`), which the checker then protects. The
+same goes for time: pass `req.at`, never read the clock inside.
+
+**Changing the body later:** free while the result is only used to decide or is computed fresh.
+When a result is **stored** (written into a field, or behind `#[unique(by = f(..))]`), records
+written by the old body keep the old result. Recompute them in a migration when you deploy the new
+body: otherwise, for example, a new `fold_code` that also strips spaces makes `"AB 1"` and a stored
+`"ab 1"` fold differently, and a duplicate slips past the unique index.
 
 **`world.snapshot(query, "reason")`: an accepted stale read.** Use it when the product deliberately
 accepts one of two things:
@@ -806,7 +837,7 @@ provider's client), and say so on their first line.
 |---|---|---|
 | a charge under an idempotency key | [1](#recipe-1-charge-a-payment-for-a-booking) | `keep_asking(lease)`, `done_by`, `undone_on_rejection_by` |
 | a payment link or hold that expires | [2](#recipe-2-a-payment-that-must-not-land-after-a-deadline) | `give_up_after(d)` |
-| a create that a cancel by the same key can beat | [3](#recipe-3-a-cancel-that-wins-over-a-late-create) | `cancel_first()` (partly supported) |
+| a create that a cancel by the same key can beat | [3](#recipe-3-a-cancel-that-wins-over-a-late-create) | `cancel_first()` |
 | a user's avatar: upload, replace, remove | [4](#recipe-4-a-users-avatar-upload-replace-remove) | staging, `world.snapshot`, `File::put`, `retouch` |
 | a decision here that also replaces a file there | [5](#recipe-5-an-invoice-approval-and-its-stamped-pdf) | `world.snapshot` + a replace at the version read |
 | deleting files after their records go | [6](#recipe-6-deleting-files-when-their-records-go) | `nothing_to_undo()`, `done_within` |
@@ -959,8 +990,13 @@ can be released safely.
 Source: `tests/features/tests/effect_recipes.rs` (`PayByLink`, `reserve_seat`,
 `close_reservation`, `LinkGateway`).
 
-1. **Declare the store `honours_deadline`.** It promises that the service itself makes no first
-   commit from the deadline a request names.
+1. **Declare the store `honours_deadline`, and how it can still tell what it did:
+   `once_per_key` or `readable`.** `honours_deadline` promises that the service itself makes no
+   first commit from the deadline a request names. From the deadline the relay asks once more
+   whether the step was made: a resend under the same key (`once_per_key`), or a read of the record
+   by key (`readable`). A store with `honours_deadline` alone is a compile error ("`Links` can
+   neither be asked again nor read", `crates/mithaq/tests/ui/effect_give_up_after_honours_deadline_alone.rs`),
+   and the relay refuses to start where the adapter's offer gives neither.
 
    ```rust
    #[store(keeper = gateway, once_per_key, honours_deadline)]
@@ -984,10 +1020,15 @@ Source: `tests/features/tests/effect_recipes.rs` (`PayByLink`, `reserve_seat`,
    }
    ```
 
-   - The relay sends the step once. On silence it does not ask again: it waits for a bound.
-   - **One completion ends it both ways.** On "charged", the relay runs `close_reservation` at
-     once with the outcome `Landed`; at 120 s, with the step still unanswered, it runs it with
-     `AtBound`. The request carries which:
+   - The relay sends the step until the deadline. On silence it records it and waits for the
+     deadline; from the deadline it asks once more under the same key. The service answers
+     `Landed` where it made the step (before the deadline), and `PastDeadline` where it never
+     will. **No ending runs on silence**: a row still unanswered at a bound is asked again, and
+     ends on the answer.
+   - **One completion ends it both ways.** On "charged" (at once, or found at the deadline), the
+     relay runs `close_reservation` with the outcome `Landed`. On `PastDeadline` it runs the undo,
+     `release_seat`; with no undo, `close_reservation` at 120 s with the outcome `Rejected`. The
+     request carries which:
 
      ```rust
      impl FromEnded for Close {
@@ -998,13 +1039,13 @@ Source: `tests/features/tests/effect_recipes.rs` (`PayByLink`, `reserve_seat`,
      ```
 
      `close_reservation` sets `paid_at` where `req.paid`, else releases the seat.
-   - **Put that completion's bound after the deadline** (120 s here, after 60 s). Mithaq refuses an
-     *undo* bound shorter than `give_up_after` (`M0008`, "`.undone_within(30s)` is shorter than
-     `.give_up_after(60s)`", `crates/mithaq-cli/tests/effect_forms.rs`), but does not know that
-     this completion releases the seat.
-   - **Why not `.undone_within(60 s, release_seat)`?** It compiles, but the checker refuses its undo
-     deed (`M0700`, `Sagas / endingKind`): it accepts an undo only for an effect undone on a
-     rejection. `effect_recipes.rs` keeps that refused shape (`hold_seat`, `release_held`).
+   - **Put that completion's bound at least the deadline plus the relay's row hold** (120 s here,
+     against 60 s + 30 s): the store is asked from the deadline, and its answer must fit before
+     the bound. The relay refuses to start otherwise ("bounds done_within `close_reservation` at
+     80 s, under the deadline of `give_up_after` at 60 s plus the relay's row hold of 30 s").
+   - **There is no undo at a bound.** An undo runs only on the store's rejection
+     (`undone_on_rejection_by`); `.undone_within(..)` was removed in fx/14, since the checker
+     never accepted its deed (`M0700`, `Sagas / endingKind`).
 
 3. **Pass the deadline to the service** in the adapter. Every landing of a `give_up_after` effect
    names it (`Landing::deadline()`: the row's commit time plus `d`, in µs of the runtime's clock):
@@ -1028,24 +1069,35 @@ Source: `tests/features/tests/effect_recipes.rs` (`PayByLink`, `reserve_seat`,
 **`miq check`** of that catalog prints `ok` for `reserve_seat`, `close_reservation` and
 `release_seat`.
 
-**The failure it survives:** an answer lost just before the deadline.
+**The failures it survives:** an answer lost just before the deadline, either way.
 
 1. **T1 (0 s):** `reserve_seat` holds the seat and commits the owed charge.
 2. **T2 (55 s):** the relay sends the charge with deadline 60 s. The service receives it; the
-   response is lost.
-3. **T3 (60 s):** the relay sends nothing more: the deadline came.
-4. **T4 (61 s):** the service, slow, tries to commit the charge. The request named its deadline,
-   so the service refuses it.
-5. **T5 (120 s):** the relay runs `close_reservation` with `paid = false`: the seat is released. No
-   card was charged.
+   response is lost. The relay records silence.
+3. **T3a (56 s):** the service charges the card. **T3b (61 s, a slower service):** the service
+   tries to commit the charge; the request named its deadline, so it refuses.
+4. **T4 (60 s):** the deadline. The relay asks once more, under the same key:
+   - after T3a, the service answers `Landed`: `close_reservation` runs with `paid = true`, the
+     seat kept, charged once;
+   - before T3b, the service answers `PastDeadline` (a first commit from the deadline):
+     `release_seat` runs, the seat released, charged 0 times.
 
-Tested: `a_charge_after_its_deadline_is_never_made` (`crates/mithaq-runtime/src/relay.rs`), with
-the gateway fake; `the_link_adapter_passes_the_deadline_to_the_service` (`effect_recipes.rs`).
+Before fx/14 the relay sent nothing after the deadline and ran `close_reservation` at 120 s on
+silence: after T3a, the card was charged and the seat released.
+
+Tested (`crates/mithaq-runtime/src/relay.rs`, with the gateway fake):
+`a_charge_made_before_the_deadline_is_found_and_kept`,
+`a_charge_not_made_by_the_deadline_is_never_made_and_the_seat_released`,
+`no_ending_runs_on_silence_after_a_deadline`; and
+`the_link_adapter_passes_the_deadline_to_the_service` (`effect_recipes.rs`).
 
 **Limits:**
 
-- **An adapter that only checks the deadline itself is not enough.** At T4 the service, not the
-  adapter, decides. If the service cannot take an expiry, do not offer `honours_deadline`; use
+- **An adapter that only checks the deadline itself is not enough.** At T3b the service, not the
+  adapter, decides.
+- **A service silent after the deadline delays the ending.** The relay asks again each row hold
+  (30 s) until it answers; the ending comes late, never on silence. A `stuck_after` still runs at
+  its bound. If the service cannot take an expiry, do not offer `honours_deadline`; use
   recipe 1.
 - `mithaq-objects` does not offer `honours_deadline`.
 
@@ -1071,20 +1123,32 @@ impl Effect for PlaceOrder {
 }
 ```
 
-- **What works today:** the plan compiles only for a store declared `cancel_wins`, and the design
-  passes the checker (`place_order`, `order_placed`, `order_refused` print `ok`).
-- **What is missing:** **the relay sends no cancel.** It sends the create once; on silence it waits
-  for the bound. Nor can an ending deed send the cancel as a second effect: a deed that ends one
-  effect and sends another is refused (`M0700`, `Sagas / opensAndEnds`; `void_order` in
-  `effect_recipes.rs`).
-- **So, for now:** use recipe 2 where the provider takes an expiry, or recipe 1 where it takes an
-  idempotency key. Both give the same safety without a cancel.
+- The plan compiles only for a store declared `cancel_wins`, and the design passes the checker
+  (`place_order`, `order_placed`, `order_refused` print `ok`).
+- **The relay sends the create once; on silence it sends a cancel by the key** (on its next pass,
+  again a row hold later after the cancel's own silence). The endings run on the cancel's answer,
+  never on silence: the cancel stood, so the order is not placed and never will be
+  (`order_refused`, outcome `Rejected("Cancelled: ..")`); the cancel was refused, so the create
+  landed first (`order_placed`, outcome `Landed`).
+- **The adapter receives the cancel as `Landing::Cancel { kind, key }`.** It answers `Landed` where
+  the cancel stands (again to a repeated cancel), `Rejected` only where the create was made first,
+  `Silence` otherwise.
+- **Put the completion's bound at least twice the relay's row hold** (the create's send, then the
+  cancel's); the relay refuses to start otherwise.
+- An ending deed cannot send the cancel as a second effect: a deed that ends one effect and sends
+  another is refused (`M0700`, `Sagas / opensAndEnds`; `void_order` in `effect_recipes.rs`). The
+  relay's cancel needs none.
 
-The failure `cancel_first` is meant to survive, once the cancel is sent:
+**The failure it survives:**
 
-1. **T1:** `place_order` commits; the relay sends the create; the answer is lost.
-2. **T2:** the bound comes; a cancel by the order's key is sent and lands first.
-3. **T3:** the late create reaches the provider, which refuses it: the cancel won.
+1. **T1 (10 s):** `place_order` commits; the relay sends the create; the answer is lost (the
+   provider holds the create).
+2. **T2 (11 s):** the next pass sends a cancel by the order's key. It lands first: `order_refused`
+   runs.
+3. **T3 (40 s):** the late create reaches the provider, which refuses it: the cancel won.
+
+Tested (`crates/mithaq-runtime/src/relay.rs`, with the gateway fake, which offers `cancel_wins`):
+`cancel_first_sends_the_cancel_and_ends_on_its_answer`, `a_cancel_refused_means_the_create_landed`.
 
 ##### Recipe 4: a user's avatar: upload, replace, remove
 
@@ -1425,8 +1489,8 @@ its row has been answered or taken as silence:
 | adapter bound | `OutsideStore::answers_within`; for `mithaq-objects`, `Objects::answering_within(d)` | none; 10 s for `mithaq-objects` | shorter than the send timeout | the relay, at start |
 | send timeout | the relay: the hold minus 5 s (`Relay::send_timeout()`) | 25 s | a send not answered by then is silence | the relay cuts every send at it |
 | row hold | `Relay::holding(d)` | 30 s | more than 5 s | the relay, at start |
-| effect bound (`done_within`, `undone_within`, `give_up_after`, `stuck_after`) | the plan | | `>= hold + lease` under `keep_asking(lease)`, else `> hold`; and `> lease` | `miq check` (`M0008`) for `> lease`; the relay, at start, for the rest |
-| undo bound after `give_up_after(d)` | the plan | | `>= d` | `miq check` (`M0008`) |
+| effect bound (`done_within`, `give_up_after`, `stuck_after`) | the plan | | `>= hold + lease` under `keep_asking(lease)`, else `> hold`; and `> lease` | `miq check` (`M0008`) for `> lease`; the relay, at start, for the rest |
+| `done_within` after `give_up_after(d)` / `cancel_first()` | the plan | | `>= d + hold` / `>= 2 hold` (the store is asked from the deadline / after the step's own send) | the relay, at start |
 
 **Configure them** where you build the adapter and start the relay. From
 `crates/mithaq-objects/tests/adapter.rs` and `tests/features/tests/pay_for_booking_relay.rs`:
@@ -1448,7 +1512,7 @@ assert_eq!(r.send_timeout(), Duration::from_secs(1));
 | "the adapter `..` of `Media` may answer after 25s, which is not shorter than the relay's send timeout of 25s" | the adapter may answer after the relay gave up on it | a shorter `answering_within`, or a longer `holding` |
 | "the effect `PayForBooking` bounds stuck_after `flag_stuck` at 86400 s, under the relay's row hold of 86400 s plus its lease of 30 s" | a bound comes before a send and its retry are answered | a longer bound, or a shorter hold |
 | `M0008`: "`.done_within(20s)` is not longer than the lease of `.keep_asking(30s)`" | no retry fits before the bound | a longer bound |
-| `M0008`: "`.undone_within(30s)` is shorter than `.give_up_after(60s)`" | the undo would run while the store may still act | an undo bound at least the deadline |
+| "the effect `PayByLink` bounds done_within `close_reservation` at 80 s, under the deadline of `give_up_after` at 60 s plus the relay's row hold of 30 s" | the answer to the ask at the deadline could come after the bound | a longer bound, or a shorter hold |
 | `M0008`: "`.done_within(..)` takes whole seconds (the design stores seconds), not 1.5s" | a bound below a second | whole seconds |
 
 `miq check` reports an `M0008` deed as left out ("no path that commits"); `miq show <deed>` prints
@@ -1460,10 +1524,10 @@ first: `spawn().join()` returns them as `Err`. Sources: `crates/mithaq-cli/tests
 **The failure the nesting prevents:** a bound that races a send.
 
 1. **T1 (55 s):** the relay claims the row until 85 s and sends the step.
-2. **T2 (60 s):** `undone_within(60 s)` comes. Another relay cannot claim the row: its claim runs to
+2. **T2 (60 s):** `done_within(60 s)` comes. Another relay cannot claim the row: its claim runs to
    85 s.
 3. **T3 (62 s):** the store answers "done"; the relay records it and releases the row.
-4. **T4 (next pass):** the row is landed, so the undo is skipped and the completion runs.
+4. **T4 (next pass):** the row is landed, so the completion runs with the outcome `Landed`.
 
 ##### Recipe 11: writing an adapter for your own service
 
@@ -1494,6 +1558,7 @@ An adapter is a type that implements `OutsideStore` for one declared store. Comp
 | `Insert` | `K::insert(..)` | `kind`, `key`, `values`, `deadline` |
 | `Delete` | `K::delete_if_present(k)` | `kind`, `key`, `deadline` |
 | `Replace` | `K::put(..)` sent as a step; a deed deciding in the store that updates what it read | `kind`, `key`, `values`, `version`, `deadline` |
+| `Cancel` | a `cancel_first()` step after its silence (only to a store offering `cancel_wins`) | `kind`, `key` |
 
 - `write.get("amount")`, `write.key_text()` and `write.deadline()` read it.
 - `version: Some(v)`: replace only while the stored record is at `v`; else whatever is there.
@@ -1505,7 +1570,7 @@ An adapter is a type that implements `OutsideStore` for one declared store. Comp
 |---|---|---|
 | `Landed` | the write is made, now or earlier under the same key | runs the completion |
 | `Rejected(why)` | the service definitely did not act | runs the undo, if the plan has one |
-| `Silence` | anything else: a timeout, a 5xx, an unclassified error | asks again (`keep_asking`) or waits for a bound |
+| `Silence` | anything else: a timeout, a 5xx, an unclassified error | asks again (`keep_asking`), from the deadline (`give_up_after`), or sends a cancel (`cancel_first`); never ends on it. Only after `nothing_to_undo()` it waits for a bound |
 
 **When unsure, answer `Silence`.** A wrong `Rejected` undoes a booking whose card was charged; a
 wrong `Silence` costs one more send, which `once_per_key` absorbs.
@@ -1514,11 +1579,11 @@ wrong `Silence` costs one more send, which `once_per_key` absorbs.
 
 | Promise | The adapter must | Example |
 |---|---|---|
-| `once_per_key` | send the landing's key as the service's idempotency key, and answer `Landed` to a resend of a write already made | a charge keyed by the payment id |
-| `readable` | implement `read` (and `records` if deeds select over the store) | an object store's `HEAD` |
+| `once_per_key` | send the landing's key as the service's idempotency key, and answer `Landed` to a resend of a write already made (after its deadline too) | a charge keyed by the payment id |
+| `readable` | implement `read` (and `records` if deeds select over the store); after a `give_up_after` deadline at a store not `once_per_key`, the relay reads the record by key instead of asking again | an object store's `HEAD` |
 | `written_once` | answer `Rejected` to an insert over another record at the key | `ObjectExists` |
 | `honours_deadline` | pass `write.deadline()` to the service, which refuses a first commit from it; answer `Rejected("PastDeadline: ..")` then | recipe 2's `LinkGateway` |
-| `cancel_wins` | have the service refuse a create after a cancel by the key | recipe 3 |
+| `cancel_wins` | make `Landing::Cancel` a cancel by the key: answer `Landed` where it stands (the service then refuses a later create with the key), `Rejected` only where the create was made first | recipe 3; the gateway fake |
 | `version_match` | make a `Replace` with `version: Some(v)` conditional on `v`, and answer `Rejected("VersionMismatch: ..")` on a conflict | `PutMode::Update` in `mithaq-objects` |
 
 **How startup checks it:** `Shop::connect(pool).with(adapter)` refuses to start where a kind's store
@@ -1540,8 +1605,8 @@ on purpose, as `pay_for_booking_relay.rs` does by wrapping the gateway fake.
 | **`MemoryApp` and SQLite call no outside adapter** | in-memory unit tests of a deed that sends a step do not reach your adapter | test the deed's decision in memory; test the effect with the relay on Postgres (`pay_for_booking_relay.rs`) |
 | **`PgApp::run` takes only deeds deciding in the app's own store** | `app.run(retouch, ..)` does not compile for a `World<Media>` deed | `mithaq_pg::pg::execute::<retouch>(..)` (`replace_pg.rs`) |
 | **A check reading other records on an outside kind** | `M0010`, the deeds writing the kind left out | check it in the deed with `world.ensure` (recipe 9) |
-| **An undo at a bound alone** | `M0700`, `Sagas / endingKind` at the undo deed | one completion ending both ways, plus `undone_on_rejection_by` (recipe 2) |
-| **The relay sends no cancel for `cancel_first`** | a silent create is never cancelled | recipe 1 or 2 |
+| **No undo at a bound** | `.undone_within(..)` does not exist (removed in fx/14: the checker refused its deed, `Sagas / endingKind`) | one completion ending both ways, plus `undone_on_rejection_by` (recipe 2) |
+| **A store silent after a deadline or a cancel delays the ending** | the relay asks again each row hold; the ending runs late, on the answer | `stuck_after(..)` hands it to a person |
 | **Chains of effects** | `M0700`, `Sagas / opensAndEnds` at an ending that sends | one effect per deed; chain them in your workflow (recipe 8) |
 | **`M0700`'s help text names the general fix** | for `endingKind` and `opensAndEnds` it suggests declaring the effect, which is already declared | read the `rule:` line; this table names the fix |
 | **Several records replaced atomically in an object store** | a deed deciding in the store that writes two records is refused | one record per deed; or keep the pair in the database |
@@ -1894,7 +1959,7 @@ refusal's place (`-->`). Try, in order:
 | `WellFormedness / unguardedRead` (`M0101`) | a nullable field, or the `min`/`max` of a possibly empty selection, is used without a guard | **nullable:** `if let Some(id) = booking.coupon_id { .. }`, and read or lock the target inside. **`min`/`max`:** check `if !sel.is_empty()` first, or use `sel.first(K::f)` / `sel.last(K::f)`, which return `Option` |
 | `WellFormedness / idsUndeclared`, `counterNotKept` | an inserted kind lacks `ids = ..`, or a `counter(K::f)` isn't raised | add `ids = fresh \| natural \| store \| counter(K::f)` on `#[kind]`; for `counter(K::f)`, raise `K::f` in the same deed as the insert |
 | `InvariantPreservation / …` (`M0200`) | a write can break a declared bound | guard with `world.ensure(wallet.balance >= amount, Refuse::Insufficient)?`, declare `#[check(expr, refuses = E::V)]`, or use `hooks::Pool` for a hot capped counter |
-| `Sagas / …` (`M0700`) | an effect in another store has no mark, ending or undo | declare it with `impl Effect` and send it with `world.send` ([ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store)). Two lacks need another fix: `endingKind` at an undo planned `undone_within` alone (add `undone_on_rejection_by`, [recipe 2](#recipe-2-a-payment-that-must-not-land-after-a-deadline)), and `opensAndEnds` at an ending deed that sends another effect ([recipe 8](#recipe-8-sagas-of-several-steps)) |
+| `Sagas / …` (`M0700`) | an effect in another store has no mark, ending or undo | declare it with `impl Effect` and send it with `world.send` ([ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store)). One lack needs another fix: `opensAndEnds` at an ending deed that sends another effect ([recipe 8](#recipe-8-sagas-of-several-steps)) |
 | `Idempotence / …` | a retried call could decide differently | key the deed by a request id, and don't read fields excluded from the idempotence comparison |
 
 #### Last resorts (record the reason in your attempt log)

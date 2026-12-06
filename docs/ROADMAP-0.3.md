@@ -369,7 +369,10 @@ in the checker. Each made a design pass on a protection that did not exist:
 - `give_up_after` never sent its deadline, so no store could honour it;
 - an undo could run before that deadline, while the store could still make the step;
 - equal timeouts let a second relay take a row whose send was still in flight;
-- a replace of a record read without a version could land blind.
+- a replace of a record read without a version could land blind;
+- an ending at a bound ran on silence after `give_up_after` and `keep_asking`: a charge made, its
+  answer lost, and the seat released (fx/14: the relay asks the store before it ends);
+- `cancel_first` was credited while the relay never sent a cancel (fx/14: it sends one).
 
 Proving links 1 and 3 would need a formal model of the deed subset, the `World` API, Postgres and
 every outside service. Pillar 6 checks them instead, the way Amazon keeps Cedar's production Rust

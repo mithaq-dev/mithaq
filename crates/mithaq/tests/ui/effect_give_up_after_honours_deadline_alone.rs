@@ -1,4 +1,4 @@
-// Keeping asking never undoes on silence: `undone_within` would.
+// `give_up_after` asks the store once more from the deadline: `honours_deadline` alone cannot answer.
 use mithaq::hooks::{Effect, Planned, Unplanned};
 use mithaq::prelude::*;
 use std::time::Duration;
@@ -6,8 +6,8 @@ use std::time::Duration;
 #[store(keeper = postgres)]
 pub struct Records;
 
-#[store(keeper = gateway, once_per_key)]
-pub struct Payments;
+#[store(keeper = gateway, honours_deadline)]
+pub struct Mail;
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
 pub struct PaymentId(pub String);
@@ -19,7 +19,7 @@ pub struct Payment {
     pub settled_at: Option<Instant>,
 }
 
-#[kind(in = Payments, ids = natural)]
+#[kind(in = Mail, ids = natural)]
 pub struct Charge {
     #[key]
     pub id: PaymentId,
@@ -48,7 +48,7 @@ impl Effect for PayForBooking {
     type Step = Charge;
     type Mark = Payment;
     fn plan(e: Unplanned<Self>) -> impl Planned<Self> {
-        e.keep_asking(Duration::from_secs(30)).done_by(confirm_payment).undone_within(Duration::from_secs(3600), confirm_payment)
+        e.give_up_after(Duration::from_secs(60)).done_within(Duration::from_secs(120), confirm_payment)
     }
 }
 

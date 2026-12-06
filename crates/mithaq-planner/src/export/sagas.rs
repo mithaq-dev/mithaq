@@ -34,6 +34,9 @@ pub struct SagaDecl {
     /// `give_up_after(d)`: the deadline (µs from the opener's commit) after which the store makes
     /// no first commit.
     pub deadline_us: Option<i64>,
+    /// `cancel_first()`: on silence the relay sends a cancel by the key, which refuses a later
+    /// create.
+    pub cancel: bool,
     pub endings: Vec<mithaq::inspect::Ending>,
     pub open: &'static [&'static str],
     pub undetermined: Option<(&'static str, i64)>,
@@ -76,6 +79,7 @@ pub fn declarations(traces: &[DeedTrace]) -> Vec<SagaDecl> {
                         Some(mithaq::inspect::Absent::Deadline(us)) => Some(us),
                         _ => None,
                     },
+                    cancel: party.absent == Some(mithaq::inspect::Absent::Tombstone),
                     endings: endings.clone(),
                     open: party.open,
                     undetermined: party.undetermined,

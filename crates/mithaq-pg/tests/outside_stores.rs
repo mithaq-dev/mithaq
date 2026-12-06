@@ -26,7 +26,7 @@ pub struct Shop;
 
 /// A payment gateway: a second charge with the same key does nothing new, and none is made from
 /// its deadline on.
-#[store(keeper = gateway, once_per_key, readable, honours_deadline)]
+#[store(keeper = gateway, once_per_key, readable, honours_deadline, cancel_wins)]
 pub struct Payments;
 
 /// An object store: an object is written once, by its key, and a write may name the version it
@@ -152,7 +152,7 @@ fn two_outside_stores_are_declared_without_stand_ins() {
     let promised = |a: &str| mithaq::inspect::kind_info(if a == "Media" { "File" } else { "Charge" });
     Shop::catalog().with_registry(|| {
         let (p, m) = (promised("Payments").unwrap().outside.unwrap(), promised("Media").unwrap().outside.unwrap());
-        assert_eq!(p.promises.names(), ["once_per_key", "readable", "honours_deadline"]);
+        assert_eq!(p.promises.names(), ["once_per_key", "readable", "honours_deadline", "cancel_wins"]);
         assert_eq!(m.promises.names(), ["readable", "written_once", "version_match"]);
         assert!(mithaq_planner::lacks(p.promises, &gw).is_empty());
         assert!(mithaq_planner::lacks(m.promises, &mithaq_runtime::fakes::objects().offer).is_empty());

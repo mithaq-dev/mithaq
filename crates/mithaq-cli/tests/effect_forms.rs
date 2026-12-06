@@ -134,46 +134,6 @@ mod bound_within_lease {
     }
 }
 
-/// Given up after 60 s, undone at 30 s: the store may still make the step after the undo.
-mod undo_before_deadline {
-    use super::*;
-
-    #[store(keeper = postgres)]
-    pub struct Records;
-
-    /// A store that makes no first commit after a request's deadline.
-    #[store(keeper = gateway, honours_deadline)]
-    pub struct Holds;
-
-    #[kind(in = Holds, ids = natural)]
-    pub struct Hold {
-        #[key]
-        pub key: FileKey,
-    }
-
-    pub struct PlaceHold;
-    impl Effect for PlaceHold {
-        type Step = Hold;
-        type Mark = NoMark;
-        fn plan(e: Unplanned<Self>) -> impl Planned<Self> {
-            e.give_up_after(Duration::from_secs(60)).done_within(Duration::from_secs(3600), super::sweep_files).undone_within(Duration::from_secs(30), super::sweep_files)
-        }
-    }
-
-    #[deed]
-    pub fn hold(world: &World<super::Records>, req: Detach) -> Result<(), Refuse> {
-        world.send(PlaceHold, Hold::insert(Hold::new().key(req.key)), NoMark);
-        Ok(())
-    }
-
-    app! {
-        pub Records {
-            kinds: [Attachment, File, Hold],
-            deeds: [hold],
-        }
-    }
-}
-
 fn export(catalog: &mithaq::inspect::Catalog) -> mithaq_cli::Exported {
     mithaq_cli::export(catalog, &mithaq_pg::deployment(&[("Attachment", "attachments")], &[])).unwrap_or_else(|e| panic!("exports: {e:?}"))
 }
@@ -214,19 +174,4 @@ fn a_bound_within_the_lease_is_refused() {
         _ => None,
     }).collect();
     assert!(broken.iter().any(|m| m.contains("`.done_within(20s)` is not longer than the lease of `.keep_asking(30s)`")), "{broken:?}");
-}
-
-/// An undo at 30 s after `give_up_after(60 s)`: left out (`M0008`), its path broken with the
-/// plan's message naming both values.
-#[test]
-fn an_undo_before_the_deadline_is_refused() {
-    let cat = undo_before_deadline::Records::catalog();
-    let e = export(&cat);
-    assert!(e.deeds.is_empty() && e.left_out.iter().any(|x| x.code == "M0008"), "{:?}", e.left_out);
-    let t = (cat.deeds[0].trace_paths)(100);
-    let broken: Vec<String> = t.paths.iter().filter_map(|p| match &p.outcome {
-        mithaq::inspect::Outcome::Broken { message } => Some(message.clone()),
-        _ => None,
-    }).collect();
-    assert!(broken.iter().any(|m| m.contains("`.undone_within(30s)` is shorter than `.give_up_after(60s)`")), "{broken:?}");
 }

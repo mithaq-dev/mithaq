@@ -87,7 +87,9 @@ pub fn store(attr: TokenStream, item: TokenStream) -> TokenStream {
         .map(|(_, t)| {
             let t = format_ident!("{}", t);
             quote!(impl ::mithaq::hooks::#t for #name {})
-        });
+        })
+        // a store that can still tell after a deadline whether a step was made (`give_up_after`)
+        .chain((promised.contains(&"once_per_key") || promised.contains(&"readable")).then(|| quote!(impl ::mithaq::hooks::TellsAfterDeadline for #name {})));
     quote! {
         #s
         impl ::mithaq::Arena for #name {

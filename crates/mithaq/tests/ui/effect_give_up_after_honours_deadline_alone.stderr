@@ -1,0 +1,20 @@
+error[E0277]: `Mail` can neither be asked again nor read, so after the deadline nobody can tell whether the step was made
+  --> tests/ui/effect_give_up_after_honours_deadline_alone.rs:51:11
+   |
+51 |         e.give_up_after(Duration::from_secs(60)).done_within(Duration::from_secs(120), confirm_payment)
+   |           ^^^^^^^^^^^^^ `.give_up_after(..)` asks the store once more from the deadline, and ends on its answer
+   |
+help: the trait `TellsAfterDeadline` is not implemented for `Mail`
+  --> tests/ui/effect_give_up_after_honours_deadline_alone.rs:10:1
+   |
+10 | pub struct Mail;
+   | ^^^^^^^^^^^^^^^
+   = note: declare how the store tells: `#[store(.., once_per_key)]` (asked again, it answers) or `#[store(.., readable)]` (its record is read by key); otherwise choose `.cancel_first()`
+note: required by a bound in `Unplanned::<E>::give_up_after`
+  --> src/effect.rs
+   |
+   |     pub fn give_up_after(self, deadline: Duration) -> Plan<E, GiveUp, NoEnding>
+   |            ------------- required by a bound in this associated function
+   |     where
+   |         <E::Step as Kind>::Arena: HonoursDeadline + TellsAfterDeadline,
+   |                                                     ^^^^^^^^^^^^^^^^^^ required by this bound in `Unplanned::<E>::give_up_after`

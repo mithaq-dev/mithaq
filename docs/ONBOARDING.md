@@ -1293,8 +1293,8 @@ and there is no default.
 | First word of the plan | What it means | The store must declare | Example |
 |---|---|---|---|
 | `keep_asking(lease)` | send again, `lease` after each silence, until the store answers; never undo on silence | `once_per_key` | a charge under an idempotency key |
-| `give_up_after(d)` | the store makes no first commit after `d`; after it, the step is known not done and may be undone | `honours_deadline` | a payment link that expires |
-| `cancel_first()` | a cancel by the same key races the step at the store, and the first to land refuses the other | `cancel_wins` | "void" by the key before "create" |
+| `give_up_after(d)` | the store makes no first commit from `d` on; from `d` the relay asks it once more (a resend under the same key, or a read by key) and ends on that answer | `honours_deadline`, and `once_per_key` or `readable` | a payment link that expires |
+| `cancel_first()` | on silence the relay sends a cancel by the same key; the first to land refuses the other, and the endings run on the cancel's answer | `cancel_wins` | "void" by the key before "create" |
 | `nothing_to_undo()` | nothing here is undone, whatever the store answers | nothing | deleting an object; an email |
 
 **Why the choice matters.** Undoing on silence at a store that keeps its own pace:
@@ -1304,8 +1304,13 @@ and there is no default.
 3. **T3:** a timer sees no answer and undoes: the booking is cancelled.
 4. **T4:** the gateway's webhook arrives. The card was charged for a booking that no longer exists.
 
-`keep_asking` rules out T3 by type: an undo on silence after it does not compile. Asking again at a
-store not declared `once_per_key` does not compile either
+**Silence is never an answer.** Under `keep_asking`, `give_up_after` and `cancel_first`, no
+ending runs on a row whose step is unanswered: at a bound the relay asks the store first (the next
+resend; the ask at the deadline; the cancel) and the ending runs on what it says, late if the store
+stays silent (`stuck_after` still runs at its bound, for a person). Only `nothing_to_undo()` ends on
+silence, where nothing depends on the answer. An undo runs only on a definite rejection
+(`undone_on_rejection_by`): there is no undo at a bound. Asking again at a store not declared
+`once_per_key` does not compile
 (`crates/mithaq/tests/ui/effect_keep_asking_not_once_per_key.stderr`):
 
 ```text
@@ -1359,7 +1364,7 @@ runs on Postgres with the relay (`tests/features/tests/pay_for_booking_relay.rs`
    | `.done_by(confirm_payment)` | the deed that completes it once the store said yes |
    | `.undone_on_rejection_by(cancel_unpaid_booking)` | the deed that undoes this side when the store definitely said no |
    | `.stuck_after(1 day, flag_stuck)` | the deed that flags it for a person if it is still open after a day |
-   | `.done_within(d, deed)`, `.undone_within(d, deed)` | an ending that runs at a bound instead of on an answer (an undo named by `undone_within` is refused by the checker today; see Limits) |
+   | `.done_within(d, deed)` | a completion due by a bound: at once on the store's answer; at the bound, on the answer the relay asks for first (only after `nothing_to_undo()` on silence, outcome `AtBound`) |
 
 3. **Send it from a deed** with `world.send(effect, step, mark)`. The step and the mark commit with
    the booking, or not at all.
@@ -1468,18 +1473,18 @@ row is already recorded. Each level sits inside the one above:
 |---|---|---|---|
 | send timeout `s` | the relay: the hold minus 5 s (25 s by default) | an adapter may only declare a shorter bound of its own (`answers_within`) | the relay cuts every send at `s` as silence; it refuses to start where an adapter declares `>= s` |
 | row hold `H` | `.holding(d)` (30 s) | `s < H` | the relay refuses to start where `H` is 5 s or less |
-| effect bound `B` (`done_within`, `undone_within`, `give_up_after`, `stuck_after`) | the effect's plan | `B >= H + lease` under `keep_asking(lease)`, else `B > H` | `miq check` refuses `B <= lease` (both in the plan); the relay refuses the rest as it starts, naming both values |
+| effect bound `B` (`done_within`, `give_up_after`, `stuck_after`) | the effect's plan | `B >= H + lease` under `keep_asking(lease)`, else `B > H`; a `done_within` after `give_up_after(d)` `B >= d + H`, after `cancel_first()` `B >= 2H` | `miq check` refuses `B <= lease` (both in the plan); the relay refuses the rest as it starts, naming both values |
 
 The 5 s margin is a fixed time, not a fraction of the hold: it covers recording the answer and the
 drift between two relays' clocks, and neither grows with the hold. The sends of one pass share
 their rows' claim, so a send is not started when less time is left than the adapter's own bound.
 
-A bound's ending never races a send of its row. With `.undone_within(60 s, release_seat)`:
+A bound's ending never races a send of its row. With `.nothing_to_undo().done_within(60 s, sweep)`:
 
 1. **T1 (55 s):** the relay claims the row until 85 s and sends the step.
 2. **T2 (60 s):** the bound comes. Another relay cannot claim the row: its claim runs to 85 s.
 3. **T3 (62 s):** the store answers "done"; the relay records it and releases the row.
-4. **T4 (next pass):** the row is landed, so the bounded undo is skipped and the completion runs.
+4. **T4 (next pass):** the row is landed, so `sweep` runs with the outcome `Landed`, not `AtBound`.
 
 The ending can run up to `s` after its bound (here at 62 s, not 60 s), never while the send is in
 flight. That holds because the claim is the only way to the row, and a send always ends inside it.
@@ -1490,6 +1495,10 @@ flight. That holds because the claim is the only way to the row, and a send alwa
   back sends nothing.
 - **Asked again under the same key.** Under `keep_asking`, silence three times then "charged" is
   four sends and one charge.
+- **No ending on silence.** Under `give_up_after`, a charge whose answer was lost at 55 s is asked
+  about at the 60 s deadline: made at 56 s, it answers `Landed` and the booking is kept; not made,
+  `PastDeadline`, and the seat is released. Under `cancel_first`, the silence sends a cancel by the
+  key, and the ending waits for its answer (`crates/mithaq-runtime/src/relay.rs`, its tests).
 - **One relay at a time per row.** Rows are claimed with `FOR UPDATE SKIP LOCKED` and a lease. Two
   relays over 40 rows make 40 charges. A relay that dies mid-send leaves its row to another once
   the lease passes.
@@ -1543,12 +1552,14 @@ An adapter is a type that implements `OutsideStore` for one declared store.
 
    **`honours_deadline` is kept by the service, not the adapter.** For an effect planned
    `give_up_after(d)`, the relay names the deadline on every landing it sends
-   (`Landing::deadline()`: the row's `opened_at + d`, in µs of the runtime's clock), and never
-   sends a step whose deadline came. An adapter offering `honours_deadline` must pass it to the
+   (`Landing::deadline()`: the row's `opened_at + d`, in µs of the runtime's clock); from the
+   deadline on it sends the same landing once more (or reads the record by key, at a store not
+   `once_per_key`) to learn whether the step was made, and the service must make nothing new. An adapter offering `honours_deadline` must pass it to the
    service, so that the service itself refuses to act after it: a payment gateway's request
    expiry, say, set no later than the deadline (allow for drift between the two clocks). Checking
    the deadline only in the adapter is not enough: a request received at 55 s whose answer is lost
-   may still be committed by the service at 61 s, after the ending released the booking at 60 s.
+   may still be committed by the service at 61 s, after the relay's ask at 60 s was answered
+   `PastDeadline` and the booking released.
    An adapter that cannot pass a deadline to its service must not offer `honours_deadline`.
    Answer a refusal for the deadline `Rejected("PastDeadline: ..")`, and a resend of a write made
    before the deadline `Landed`.
@@ -1580,7 +1591,11 @@ An adapter is a type that implements `OutsideStore` for one declared store.
    |---|---|---|
    | `Landed` | the write is made, now or earlier under the same key | runs the completion |
    | `Rejected(why)` | the store definitely did not act | runs the undo, if the plan has one |
-   | `Silence` | anything else: a timeout, a lost response, an unclassified error | asks again (`keep_asking`) or waits for a bound |
+   | `Silence` | anything else: a timeout, a lost response, an unclassified error | asks again (`keep_asking`), from the deadline (`give_up_after`), or sends a cancel (`cancel_first`); never ends on it. Only after `nothing_to_undo()` it waits for a bound |
+
+   A store offering `cancel_wins` also receives `Landing::Cancel { kind, key }`: answer `Landed`
+   where the cancel stands (and refuse a later create with the key), `Rejected` only where the
+   create was made first.
 
    **When unsure, answer `Silence`.** A wrong `Rejected` undoes a booking whose card was charged
    (the timeline above). A wrong `Silence` costs one more send, which `once_per_key` absorbs.
@@ -1785,7 +1800,8 @@ That is the safe side: the step is sent again, and the conditional create lands 
 | **Bounds are whole seconds** | `.done_within(Duration::from_millis(1500), ..)` | `miq check` leaves the deed out as `M0008` ("no path that commits"); only `miq show <deed>` prints why: "`.done_within(..)` takes whole seconds (the design stores seconds), not 1.5s" |
 | **`version_match` protects two shapes** | a deed deciding in the database that reads a `File` with a plain `world.require` and sends a replace naming its version: refused (`readNotLocked`) | decide in the object store and replace the one record read (`retouch`); or read it with `world.snapshot` and send the replace at the version read (form 3, `trim`) |
 | **A selection lists the whole store** | `world.get(File::filter(..))` over an object store | read by key |
-| **An undo runs only on a rejection** | `.give_up_after(60 s).done_within(3600 s, ..).undone_within(60 s, release_seat)`: `release_seat` refused (`M0700`, `Sagas / endingKind`) | one completion that tells the outcomes apart, plus `undone_on_rejection_by` ([recipe 2](PORTING-AND-GAP-REPORT.md#recipe-2-a-payment-that-must-not-land-after-a-deadline)) |
+| **An undo runs only on a rejection** | there is no `.undone_within(..)` (removed in fx/14: the checker never accepted its deed, `Sagas / endingKind`) | one completion that tells the outcomes apart, plus `undone_on_rejection_by` ([recipe 2](PORTING-AND-GAP-REPORT.md#recipe-2-a-payment-that-must-not-land-after-a-deadline)) |
+| **A silent store delays the ending** | a gateway down from the deadline on: the relay asks again each row hold, and `close_reservation` runs late, on the answer | `stuck_after(..)` hands it to a person |
 | **One effect per deed, no chains** | an ending deed that sends a refund: `M0700`, `Sagas / opensAndEnds` | chain the effects in your workflow ([recipe 8](PORTING-AND-GAP-REPORT.md#recipe-8-sagas-of-several-steps)); the other gaps are [listed there](PORTING-AND-GAP-REPORT.md#gaps-what-does-not-fit-yet) |
 
 ---

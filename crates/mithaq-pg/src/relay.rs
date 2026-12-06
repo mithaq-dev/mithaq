@@ -31,7 +31,9 @@
 //!   `key`, as recorded: an insert, a delete, or a replace (`set`, `upsert`), the last naming a
 //!   version only where the step's field `version` holds one. For an effect planned
 //!   `give_up_after(d)` each landing names its deadline (`opened_at + d`), which a store declared
-//!   `honours_deadline` keeps, and a step is not sent from its deadline on.
+//!   `honours_deadline` keeps: from the deadline on, a landing sent is a resend the store makes
+//!   nothing new of (or the record is read by key instead, at a store not `once_per_key`). Under
+//!   `cancel_first()`, a cancel by the key (`Landing::Cancel`) is sent after the step's silence.
 //! - `sagaStepLands`: an owed row is claimed again until it is answered: after silence under forward
 //!   recovery at `next_at` (the declared lease later), and after a relay died holding it once its
 //!   claim's lease (`claimed_until`, [`Relay::holding`]) passed. Two relays never hold one row at
@@ -44,6 +46,10 @@
 //!   the moment the pass claimed its rows) and taken as silence; a send is not started when less
 //!   of that time is left than the adapter's own bound (`OutsideStore::answers_within`); and
 //!   [`Relay::check`] refuses to start where an adapter declares a bound not under the send timeout.
+//!   Silence is recorded and never taken as an answer: under `keep_asking`, `give_up_after` and
+//!   `cancel_first` an ending at a bound does not run on an unanswered row
+//!   (`mithaq_runtime::relay::asks_before_ending`); the row is asked again (the resend, the ask
+//!   from the deadline, the cancel) and ends on the store's answer, late where it stays silent.
 //! - `sagaEndingRequested` and `sagaHelpersTimely`: on each answer the relay requests the ending
 //!   the plan names (a completion on landing, a compensation on rejection), and on each pass the
 //!   ending whose bound came (`flag_stuck` after its 86 400 s). Bounds are measured from the
@@ -73,7 +79,7 @@ use mithaq::hooks::FromEnded;
 use mithaq::inspect::{kind_info, Isolation, Value};
 use mithaq::{AppSpec, Deed, EachDeed, Rejection as _};
 use mithaq_runtime::outside::Answer;
-use mithaq_runtime::relay::{act, after, bounds_fit, landing, left, next_bound, send_timeout_us, Act, Row, SagaDecl, State, SEND_MARGIN_US};
+use mithaq_runtime::relay::{act, after, answered, bounds_fit, landing, left, next_bound, read_answer, reads_instead, send_timeout_us, Act, Row, SagaDecl, State, SEND_MARGIN_US};
 
 use crate::app::PgApp;
 use crate::conn::Pool;
@@ -220,7 +226,8 @@ impl Relay {
 
     /// Whether this relay may start, as [`Relay::run`] and [`Relay::step`] check: a send timeout
     /// above zero (a hold above 5 s), no adapter declaring it may answer only after the send
-    /// timeout, and every effect's bound leaving room for the hold
+    /// timeout, every `give_up_after` effect's adapter offering `once_per_key` or `readable` (it is
+    /// asked from the deadline), and every effect's bound leaving room for the hold
     /// (`mithaq_runtime::relay::bounds_fit`: `B >= hold + lease` under `keep_asking(lease)`, else
     /// `B > hold`). `Err`: why, naming the values.
     pub fn check(&self) -> Result<(), String> {
@@ -228,6 +235,14 @@ impl Relay {
             return Err(format!("the relay holds rows for {:?}, not more than its 5 s margin: no time is left for a send (`Relay::holding`)", std::time::Duration::from_micros(self.hold_us.max(0) as u64)));
         }
         self.cx.outside.check_send_timeout(self.send_timeout())?;
+        for p in self.plans.values().filter(|p| p.deadline_us.is_some()) {
+            let arena = kind_info(&p.step_kind).map(|k| k.arena).ok_or_else(|| format!("no kind `{}`", p.step_kind))?;
+            let offer = self.cx.outside.get(arena)?.offer();
+            let gives = |one: mithaq::Promises| mithaq_planner::lacks(one, &offer).is_empty();
+            if !gives(mithaq::Promises { once_per_key: true, ..Default::default() }) && !gives(mithaq::Promises { readable: true, ..Default::default() }) {
+                return Err(format!("the effect `{}` gives up after a deadline at `{arena}`, whose adapter offers neither `once_per_key` nor `readable`: after the deadline the relay could not ask whether the step was made", p.name));
+            }
+        }
         self.plans.values().try_for_each(|p| bounds_fit(p, self.hold_us))
     }
 
@@ -356,9 +371,11 @@ impl Relay {
     }
 
     /// The row's step, as its adapter's landing (`mithaq_runtime::relay::landing`, naming the
-    /// plan's deadline where it has one), sent and waited for until `claimed` plus the
-    /// send timeout: no answer by then is silence. `None`: not sent, too little of that time is
-    /// left (less than the adapter's own bound, or none).
+    /// plan's deadline where it has one; a silent `cancel_first` row's cancel), sent and waited for
+    /// until `claimed` plus the send timeout: no answer by then is silence. From a `give_up_after`
+    /// deadline on, at a store not `once_per_key`, the record is read by key instead
+    /// (`reads_instead`). The answer is the step's (`answered`: a cancel's translated). `None`:
+    /// not sent, too little of that time is left (less than the adapter's own bound, or none).
     async fn send(&self, plan: &SagaDecl, row: &Row, now: i64, claimed: std::time::Instant) -> Result<Option<Answer>, String> {
         let arena = kind_info(&row.kind).map(|k| k.arena).ok_or_else(|| format!("no kind `{}`", row.kind))?;
         let adapter = self.cx.outside.get(arena)?;
@@ -372,6 +389,11 @@ impl Relay {
         if left.is_zero() || adapter.answers_within().is_some_and(|b| left < b) {
             return Ok(None);
         }
-        Ok(Some(tokio::time::timeout(left, adapter.land(landing, now)).await.unwrap_or(Answer::Silence)))
+        if reads_instead(plan, row, now) {
+            let read = tokio::time::timeout(left, adapter.read(&row.kind, &row.key, now)).await.unwrap_or_else(|_| Err("no answer".into()));
+            return Ok(Some(read_answer(&landing, read)));
+        }
+        let answer = tokio::time::timeout(left, adapter.land(landing.clone(), now)).await.unwrap_or(Answer::Silence);
+        Ok(Some(answered(&landing, answer)))
     }
 }

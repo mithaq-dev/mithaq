@@ -6,17 +6,16 @@
 //!    `honours_deadline`; its adapter (`LinkGateway`) passes the deadline to the service as the
 //!    request's expiry, so the service itself refuses a first charge from it on. One completion,
 //!    `close_reservation`, ends it either way: run on the charge landing (paid), or at 120 s,
-//!    after the deadline, with no charge made (the seat released). A decline runs `release_seat`.
+//!    after the deadline, on the store's answer to the relay's ask from the deadline (no charge
+//!    made: the seat released). A decline runs `release_seat`.
 //! 2. **A cancel that wins** (`cancel_first`): `place_order` owes an order at a provider declared
-//!    `cancel_wins`. The plan passes; the relay sends no cancel (see the porting guide's gaps).
+//!    `cancel_wins`. On silence the relay sends a cancel by the key, and ends on its answer.
 //! 3. **An approval and its stamped PDF** (`world.snapshot`, a replace at the version read):
 //!    `approve_invoice` decides in the database and replaces the invoice's PDF with the stamped
 //!    copy only at the version it read; a changed PDF runs `stamp_refused`, which undoes the
 //!    approval. The checker keeps the version where the step lands (`keptAtLanding`).
-//! 4. **Refused shapes** the recipes name:
-//!    - `hold_seat`: an undo at a bound alone (`undone_within`, no `undone_on_rejection_by`):
-//!      `Sagas / endingKind` at its undo `release_held`;
-//!    - `void_order`: an ending deed that sends the next effect (a chain): `Sagas / opensAndEnds`.
+//! 4. **A refused shape** the recipes name: `void_order`, an ending deed that sends the next effect
+//!    (a chain): `Sagas / opensAndEnds`.
 //!
 //! The adapter is run alone; the design goes through the checker where `mithaq-check` is built.
 //! With `RECIPES_DIR=<dir>` the tests also write each export there, for `miq check <dir>/recipes`.
@@ -143,8 +142,8 @@ pub struct Close {
     pub at: Instant,
 }
 
-/// The relay runs the completion on landing (paid) and at its bound (120 s, after the deadline:
-/// the service made no charge).
+/// The relay runs the completion on landing (paid), including where its ask at the deadline finds
+/// the charge made, and at its bound (120 s) once the service answered that it made none.
 impl FromEnded for Close {
     fn from_ended(e: &Ended) -> Option<Self> {
         Some(Close { order: e.key::<OrderId>()?, paid: e.outcome == EndedAs::Landed, at: e.at() })
@@ -343,7 +342,7 @@ app! {
 
 // ---------------------------------------------------------------- 4. refused shapes
 
-/// Shapes the recipes say are refused, in a catalog of their own (an effect's mark kind is the
+/// A shape the recipes say is refused, in a catalog of their own (an effect's mark kind is the
 /// mark of one effect per catalog).
 mod refused {
     use super::*;
@@ -351,34 +350,6 @@ mod refused {
     #[store(keeper = postgres)]
     pub struct Records;
 
-
-    /// An undo at a bound alone: the checker asks a compensation of an effect compensated on rejection.
-    pub struct HoldBriefly;
-    impl Effect for HoldBriefly {
-        type Step = LinkCharge;
-        type Mark = Reservation;
-        fn plan(e: Unplanned<Self>) -> impl Planned<Self> {
-            e.give_up_after(Duration::from_secs(60))
-                .open_while_absent(Reservation::paid_at)
-                .open_while_absent(Reservation::released_at)
-                .done_within(Duration::from_secs(3600), close_reservation)
-                .undone_within(Duration::from_secs(60), release_held)
-        }
-    }
-
-    #[deed]
-    pub fn hold_seat(world: &World<super::Records>, req: ReserveSeat) -> Result<(), Refuse> {
-        world.send(HoldBriefly, LinkCharge::insert(LinkCharge::new().id(req.order).amount(req.price)), Reservation::insert(Reservation::new().id(req.order).seat(req.seat)));
-        Ok(())
-    }
-
-    #[deed]
-    pub fn release_held(world: &World<super::Records>, req: Ending) -> Result<(), Refuse> {
-        let r = world.require(Reservation::key(req.order), Refuse::NotOpen)?;
-        world.ensure(r.paid_at.is_none() && r.released_at.is_none(), Refuse::NotOpen)?;
-        world.update(r, |r| r.released_at.set(req.at));
-        Ok(())
-    }
 
     /// A cancel sent as an effect of its own.
     pub struct VoidOrder;
@@ -424,7 +395,7 @@ mod refused {
     app! {
         pub Records {
             kinds: [Seat, Reservation, LinkCharge, Order, ProviderOrder],
-            deeds: [hold_seat, release_held, close_reservation, place_then_void, void_order, order_placed],
+            deeds: [place_then_void, void_order, order_placed],
         }
     }
 }
@@ -545,16 +516,16 @@ fn the_recipes_pass_the_checker() {
     assert_eq!((kept["deed"].as_u64(), kept["outbox"].as_u64(), kept["read"].as_u64()), (Some(6), Some(0), Some(1)), "approve_invoice's version, kept at landing: {answer}");
 }
 
-/// An undo at a bound alone, and an ending that sends the next effect, are refused.
+/// An ending that sends the next effect is refused.
 #[test]
-fn an_undo_at_a_bound_alone_and_a_chain_are_refused() {
+fn a_chain_is_refused() {
     let x = export(&refused::Records::catalog());
-    assert_eq!(x.deeds.len(), 6, "none left out: {:?}", x.left_out);
+    assert_eq!(x.deeds.len(), 3, "none left out: {:?}", x.left_out);
     dump(&x, "refused");
     let Some(refused) = refused_deeds(&x) else {
         eprintln!("skipped: mithaq-check is not built");
         return;
     };
     let one = |d: &str, l: &str| (d.to_string(), vec![l.to_string()]);
-    assert_eq!(refused, [one("release_held", "Sagas / endingKind"), one("void_order", "Sagas / opensAndEnds")]);
+    assert_eq!(refused, [one("void_order", "Sagas / opensAndEnds")]);
 }

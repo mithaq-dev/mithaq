@@ -51,6 +51,11 @@ pub enum Landing {
     /// Replace the record of `kind` at `key` with `values`. With a `version`, only while the
     /// stored record is at that version (the version the deed read); else whatever is there.
     Replace { kind: String, key: Vec<(String, Value)>, values: Vec<(String, Value)>, version: Option<String>, deadline: Option<i64> },
+    /// Cancel the step of `kind` at `key`, for an effect planned `cancel_first()`: sent after the
+    /// step's silence, and again after the cancel's own. A store offering `cancel_wins` answers
+    /// `Landed` where the cancel stands (the step is not made, and a later create with this key is
+    /// refused), again to a repeated cancel; `Rejected` only where the step was made first.
+    Cancel { kind: String, key: Vec<(String, Value)> },
 }
 
 impl Landing {
@@ -58,20 +63,22 @@ impl Landing {
     pub fn get(&self, field: &str) -> Option<&Value> {
         let (key, values) = match self {
             Landing::Insert { key, values, .. } | Landing::Replace { key, values, .. } => (key, &values[..]),
-            Landing::Delete { key, .. } => (key, &[][..]),
+            Landing::Delete { key, .. } | Landing::Cancel { key, .. } => (key, &[][..]),
         };
         values.iter().chain(key).find(|(f, _)| f == field).map(|(_, v)| v)
     }
 
     /// The instant from which the store must not make this write for the first time, if any.
     pub fn deadline(&self) -> Option<i64> {
-        let (Landing::Insert { deadline, .. } | Landing::Delete { deadline, .. } | Landing::Replace { deadline, .. }) = self;
-        *deadline
+        match self {
+            Landing::Insert { deadline, .. } | Landing::Delete { deadline, .. } | Landing::Replace { deadline, .. } => *deadline,
+            Landing::Cancel { .. } => None,
+        }
     }
 
     /// The key as one text (its first field): what an outside store keys by.
     pub fn key_text(&self) -> Option<String> {
-        let (Landing::Insert { key, .. } | Landing::Delete { key, .. } | Landing::Replace { key, .. }) = self;
+        let (Landing::Insert { key, .. } | Landing::Delete { key, .. } | Landing::Replace { key, .. } | Landing::Cancel { key, .. }) = self;
         match key.first().map(|(_, v)| v) {
             Some(Value::Text(t)) => Some(t.clone()),
             Some(Value::Int(n)) => Some(n.to_string()),
@@ -98,7 +105,8 @@ pub trait OutsideStore: Send + Sync + 'static {
     /// What it really does. It must give every property its store's declaration promises.
     fn offer(&self) -> Offer;
     /// Make one write under its key; called again with the same key after silence. `now` is the
-    /// runtime's clock, in microseconds.
+    /// runtime's clock, in microseconds. A [`Landing::Cancel`] comes only to a store offering
+    /// `cancel_wins`.
     fn land(&self, write: Landing, now: i64) -> impl Future<Output = Answer> + Send;
     /// Every record it holds now, for a deed's reads of its arena. None where it is not readable.
     /// `Err`: no answer (the request fails, and may be run again).

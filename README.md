@@ -108,6 +108,13 @@ your deed ──1. trace──▶ what it reads, tests, writes ──2. plan─�
 4. **Run.** On Postgres, each request is two round trips: one that reads and decides, and one
    commit statement that takes the locks, re-checks and writes. On SQLite, each request runs in one
    `BEGIN IMMEDIATE` transaction.
+5. **Decide in one store, send to the others.** Each deed decides in one store, its *deciding
+   store* (an *arena*, in Mithaq's terms), named in its signature: `world: &World<Records>`.
+   Everything it writes there commits together, all or nothing. A write to any other store, such
+   as a charge at a payment gateway or a file in an object store, cannot join that commit: it is
+   recorded in the commit as a step, and a relay sends it afterwards and runs the deeds you named
+   to complete or undo it, on the store's answer, never on a guess. A request that rolls back sends
+   nothing. This runs on Postgres.
 
 [Under the hood](#under-the-hood) has the details.
 
@@ -207,12 +214,24 @@ A refusal is drawn on your Rust source ([how to read one](docs/ONBOARDING.md#rea
   Reads that decide something must go through Mithaq, so it can see them.
 - **Declare each table once,** as a `#[kind]` struct. At startup the store adapter checks that the
   real tables, unique indexes and foreign keys match.
+- **Declare each other store you write to** with what it promises (for example, a gateway that
+  acts once per idempotency key: `#[store(keeper = gateway, once_per_key)]`), and give its adapter
+  at startup. The application refuses to start without one, or with one that offers less than the
+  declaration.
 - **Learn a few idioms.** Some shapes have a better form: a loop of deletes becomes one
   `world.delete(selection)`; an upsert becomes `insert_or_skip` plus `update`.
   [ONBOARDING §7](docs/ONBOARDING.md#7-write-this-not-that) lists them.
+- **Port your helpers as they are.** A pure function marked `#[opaque]` (pricing, hashing,
+  parsing) is called on the request's real values, and the tracer records only the call and its
+  arguments, so you can change its body without changing the design. Its arguments count as read
+  and are protected; its result is not reasoned about. It must be pure, because a re-check at
+  commit runs in the database, which cannot call Rust: it compares the arguments and trusts that
+  equal arguments give an equal result. Anything that varies (a rate, the time) is therefore passed
+  in as an argument, where the check sees it.
 - **Keep your business tests.** Mithaq proves your commands behave under concurrency the way their
   code says; it doesn't know whether the code says what your business wants.
-- **Accept an alpha:** known gaps, two stores so far, a Linux-only checker.
+- **Accept an alpha:** known gaps, two keepers so far (Postgres and SQLite), writes to other
+  stores sent from Postgres only, a Linux-only checker.
 
 > **About the proofs:** the checker is proved sound in Lean 4, and its proofs are re-checked by
 > Lean's independent kernel checker on every release. During the alpha, the Lean source (kernel,
@@ -240,6 +259,10 @@ It does, at run time, and at a cost:
   failed none ([Measured](#measured)).
 - **You learn about a conflict only when it happens in production.** Mithaq tells you at build time
   which command can conflict, and why.
+- **It covers one database.** A charge made inside the transaction is not undone when the
+  transaction aborts, and a timeout on that charge is left to the handler. Mithaq records the
+  charge with the decision and sends it after the commit, asking again under the same key when no
+  answer comes ([docs/ONBOARDING.md §11](docs/ONBOARDING.md#11-effects-in-another-store)).
 
 ### "My team knows how to write `SELECT … FOR UPDATE`."
 
@@ -292,7 +315,10 @@ During the alpha, partly yes. What you can do:
 
 Said plainly:
 
-- **The tracer, the exporter and the store adapters are tested, not proved.**
+- **The tracer, the exporter, the store adapters, the relay and the adapters of other stores are
+  tested, not proved.** What an adapter of another store must promise, such as reporting a
+  timeout as no answer rather than as a refusal, is listed in
+  [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md#outside-stores-and-the-relay).
 - **Every assumption about the store is named** in [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md).
 - **Each adapter backs its assumptions with forced-order tests** that drive two connections into the
   breaking order ([tests/races](tests/races/src/lib.rs)).
@@ -472,8 +498,41 @@ your deeds (Rust)  ──trace──▶  design (text, mithaq-ir 1.0)  ──▶
     declares what it offers, and the plan is drawn only from that offer.
   - **Two keepers ship:** `mithaq-pg` (Postgres, row and advisory locks, built for concurrency) and
     `mithaq-sqlite` (SQLite, embedded, one writer at a time), beside the in-memory runner for tests.
+  - **Writes to other stores** go through `mithaq_outbox`, written in the deciding commit, and the
+    relay of `mithaq-pg`, which claims each row, sends it through the store's adapter
+    (`mithaq-objects` for object stores, your own for a gateway) and runs the ending deeds. The
+    checker sees each write and its endings in the design.
 
 More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Design: a small trusted checker, an untrusted planner
+
+Mithaq splits the work in two:
+
+- **The planner is untrusted.** It searches for the cheapest protection a deed needs: no lock, a
+  re-check at commit, or a lock as narrow and short as possible. It is free to be clever, and a bug
+  in it can cost performance but not safety.
+- **The checker is trusted.** `mithaq-check` is a single function, proved sound in Lean, that
+  accepts or refuses the planner's design. Whatever the planner proposes, an unsafe design is
+  refused, never passed.
+
+The same split is common wherever a fast component must be trusted:
+
+| System | Untrusted, fast part | Small trusted part |
+|---|---|---|
+| Java virtual machine | the compiler that produced the bytecode | the bytecode verifier, run on every class loaded |
+| CompCert (verified C compiler) | its heuristic register allocator | a verified validator that checks each allocation |
+| SAT solvers (SAT Competition) | the solver | a proof checker (e.g. `cake_lpr`, itself verified) that checks each "unsatisfiable" answer |
+| Amazon Cedar (authorization) | the production Rust implementation | a Lean model with proofs; the Rust code is checked against it by differential testing |
+| Lean, Coq, AI theorem provers | tactics, automation, AI-written proofs | a small kernel that re-checks every proof |
+| Mithaq | the planner | `mithaq-check` |
+
+What this buys: the proof is done once, for the checker, never per project. Checking takes
+milliseconds, and a refusal names the read or write it could not protect.
+
+What it does not cover: the checker judges the design Mithaq exports from your code. The tracer
+and exporter that produce that design, and the runtime that carries it out, are tested, not
+proved. [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md) lists what they must uphold.
 
 ## Repository map
 
@@ -481,7 +540,7 @@ More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 |---|---|
 | [`spec/`](spec) | the grammar of the text IR |
 | the checker `mithaq-check` | a prebuilt binary ([docs/CHECKER.md](docs/CHECKER.md)); its Lean source (the proof library `Mithaq`, the checker, its gate) is private during the alpha |
-| [`crates/`](crates) | `mithaq` (authoring), `mithaq-macros`, `mithaq-ir`, `mithaq-planner`, `mithaq-runtime`, `mithaq-pg` and `mithaq-sqlite` (the keepers), `mithaq-cli` (the command line `miq`, with the conformance runner `miq test`) |
+| [`crates/`](crates) | `mithaq` (authoring), `mithaq-macros`, `mithaq-ir`, `mithaq-planner`, `mithaq-runtime`, `mithaq-pg` and `mithaq-sqlite` (the keepers), `mithaq-objects` (the adapter of an object store), `mithaq-cli` (the command line `miq`, with the conformance runner `miq test`) |
 | [`tests/`](tests) | `bench`: SmallBank, courseware and TPC-C as deeds; `features`: one case per checker feature; `races`: forced-order race tests |
 | [`bench/`](bench) | the venue desk and a hot promotion as hand-written SQL, their Mithaq deeds, and the load generator |
 | [`docs/`](docs) | the documents below |
@@ -492,9 +551,11 @@ crate.
 ## Documentation
 
 - [docs/ONBOARDING.md](docs/ONBOARDING.md): start here. The mental model, the lock ladder, the
-  lock-free playbook, the idioms and pitfalls, the command line, and how to propose a store adapter.
+  lock-free playbook, the idioms and pitfalls, the command line, how to propose a store adapter,
+  and writes to other stores.
 - [docs/PORTING-AND-GAP-REPORT.md](docs/PORTING-AND-GAP-REPORT.md): port an application, clear a
-  refusal, report a gap. Written for coding agents and people alike.
+  refusal, report a gap, with recipes for writes to other stores (a charge, a deadline, an upload,
+  an adapter of your own). Written for coding agents and people alike.
 - [docs/ROADMAP-0.3.md](docs/ROADMAP-0.3.md): why 0.2 refuses some correct shapes, every current
   limit with its workaround, and the plan for 0.3.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the parts, what is proved and what is only tested.

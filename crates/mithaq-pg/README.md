@@ -34,8 +34,10 @@ thread.join().unwrap()?;      // Err: the relay may not start (`Relay::check`)
 
 - **Claims** due rows with `FOR UPDATE SKIP LOCKED` and a lease (`holding`, 30 s by default), so two
   relays never send one row at once, and a dead relay's rows are taken over.
-- **Asks again** under the same key after silence, where the plan says `keep_asking`.
-- **Runs the ending deeds** the plan names, on each answer and at each bound.
+- **Asks again** under the same key after silence, where the plan says `keep_asking`; from the
+  deadline under `give_up_after`; sends a cancel by the key under `cancel_first`.
+- **Runs the ending deeds** the plan names, on each answer and at each bound; never on silence,
+  except after `nothing_to_undo()`.
 - **The module comment** of `src/relay.rs` maps each relay assumption of
   [ASSUMPTIONS.md](../../docs/ASSUMPTIONS.md#outside-stores-and-the-relay) to the code that meets
   it. The full guide is [ONBOARDING.md §11](../../docs/ONBOARDING.md#running-the-relay).

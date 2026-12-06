@@ -55,7 +55,8 @@ mod util;
 ///     record a deed read as a snapshot, at the version read (kept where the step lands).
 ///
 ///   Three of them allow an effect's answer to silence (`mithaq::hooks::Effect`): `once_per_key`
-///   allows `e.keep_asking(..)`, `honours_deadline` allows `e.give_up_after(..)`, and `cancel_wins`
+///   allows `e.keep_asking(..)`, `honours_deadline` with `once_per_key` or `readable` (the store
+///   can still tell after the deadline what it did) allows `e.give_up_after(..)`, and `cancel_wins`
 ///   allows `e.cancel_first()`; elsewhere each is a compile error.
 ///
 /// Pair `#[store]` with `#[kind(in = MyStore, ..)]`, `#[deed]`, and [`app!`].

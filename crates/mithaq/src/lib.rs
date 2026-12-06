@@ -185,7 +185,7 @@ pub mod hooks {
     pub use crate::model::Absent;
     pub use crate::effect::{
         CancelFirst, CancelWins, Effect, Ends, GiveUp, HonoursDeadline, KeepAsking, MarkedIn, MayUndo,
-        NoEnding, NothingToUndo, OncePerKey, Plan, Planned, UndoesOnSilence, Unplanned, WaitsUnbounded,
+        NoEnding, NothingToUndo, OncePerKey, Plan, Planned, TellsAfterDeadline, Unplanned, WaitsUnbounded,
     };
     #[allow(deprecated)]
     pub use crate::outbox::{

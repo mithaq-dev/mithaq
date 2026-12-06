@@ -8,21 +8,26 @@
 //! `confirm_payment` on landing, undone by `cancel_unpaid_booking` on a decline, flagged by
 //! `flag_stuck` a day after it opened.
 //!
-//! | Answer | forward recovery (`keep_asking`) | any other form |
-//! |---|---|---|
-//! | `Landed` | run the first completion | the same; no completion: the instance ends as the step lands |
-//! | `Rejected` | run the compensation | the same; none: recorded, left to the endings' bounds |
-//! | `Silence` | send again after the lease, under the same key | no resend: left to the endings' bounds (an undo at its bound) |
+//! | Answer | `keep_asking` | `give_up_after(d)` | `cancel_first` | `nothing_to_undo` |
+//! |---|---|---|---|---|
+//! | `Landed` | run the first completion | the same | the same | the same; none: the instance ends as the step lands |
+//! | `Rejected` | run the compensation | the same | the same | the same; none: recorded, left to the endings' bounds |
+//! | `Silence` | send again after the lease, under the same key | wait for the deadline; from it, ask once more under the same key (or read the record by key), again after each silence | send a cancel by the key (next pass), again after each silence | left to the endings' bounds |
+//!
+//! Silence is never an answer: under the first three forms an ending at a bound does not run on a
+//! row still unanswered ([`asks_before_ending`]); the row is asked again and ends on the answer.
+//! A cancel's answer is the step's: the cancel stood, the step is refused; the cancel was refused,
+//! the step landed first ([`answered`]).
 //!
 //! Before sending, a bound that came first wins ([`due`]): the undetermined ending at its bound
 //! while the instance is open, a bounded completion at its bound, a bounded compensation at its
-//! bound unless the step landed.
+//! bound unless the step landed; the last two not on an unanswered row of a form that asks.
 
 use mithaq::inspect::Value;
 use mithaq::hooks::EndedAs;
 pub use mithaq_planner::export::sagas::SagaDecl;
 
-use crate::outside::{Answer, Landing};
+use crate::outside::{Answer, Fields, Landing};
 
 /// What the relay keeps between its send timeout and its row hold (`Relay::holding`): the send
 /// timeout is the hold minus this. It covers what a send's answer still needs before the row is
@@ -47,6 +52,15 @@ pub fn bounds_fit(plan: &SagaDecl, hold_us: i64) -> Result<(), String> {
     named.extend(plan.undetermined.map(|(d, s)| (format!("stuck_after `{d}`"), s * 1_000_000)));
     named.extend(plan.deadline_us.map(|d| ("give_up_after".to_string(), d)));
     let s = |us: i64| format!("{} s", us as f64 / 1e6);
+    // an ending at a bound waits for an answer the relay asks for only from the deadline
+    // (`give_up_after`), or after the step's silence (`cancel_first`, the cancel): its bound leaves
+    // room for that ask
+    let asked_from = plan.deadline_us.map(|d| (d, "the deadline of `give_up_after`")).or(plan.cancel.then_some((hold_us, "the step's own send (`cancel_first`)")));
+    if let Some((from, after_what)) = asked_from {
+        if let Some((what, b)) = named.iter().find(|(w, b)| w.contains("done_within") && *b < from + hold_us) {
+            return Err(format!("the effect `{}` bounds {what} at {}, under {after_what} at {} plus the relay's row hold of {}: the store is asked from then, and its answer could come after the bound; lengthen the bound or hold rows for less (`Relay::holding`)", plan.name, s(*b), s(from), s(hold_us)));
+        }
+    }
     for (what, b) in named {
         let lease = plan.lease_us.filter(|_| plan.forward);
         let fits = match lease {
@@ -137,15 +151,31 @@ fn bounds(plan: &SagaDecl, opened: i64) -> Vec<(i64, &str, EndedAs, bool)> {
     out
 }
 
-/// The ending whose bound came by `now`, the earliest first; a compensation's bound is skipped
-/// once the step landed.
+/// Does `plan` ask the store before an ending at a bound? Every answer to silence but
+/// `nothing_to_undo` does: `keep_asking` sends again, `give_up_after` asks once more from its
+/// deadline, `cancel_first` sends the cancel. A row of such a plan still unanswered (`Owed`,
+/// `Silent`) runs no ending at a bound but the stuck one: it ends on the store's answer.
+pub fn asks_before_ending(plan: &SagaDecl) -> bool {
+    plan.forward || plan.deadline_us.is_some() || plan.cancel
+}
+
+/// Does a row in `state` take the ending of outcome `o` at its bound? A compensation's bound is
+/// skipped once the step landed; an ending at a bound, on a row still unanswered where the plan
+/// asks first ([`asks_before_ending`]).
+fn takes(plan: &SagaDecl, state: State, o: &EndedAs, after_landing: bool) -> bool {
+    (after_landing || state != State::Landed) && !(*o == EndedAs::AtBound && matches!(state, State::Owed | State::Silent) && asks_before_ending(plan))
+}
+
+/// The ending whose bound came by `now`, the earliest first, that the row takes: a compensation's
+/// bound is skipped once the step landed, and an ending at a bound on a row still unanswered where
+/// the plan asks first ([`asks_before_ending`]).
 pub fn due(plan: &SagaDecl, row: &Row, now: i64) -> Option<(String, EndedAs)> {
-    bounds(plan, row.opened_at).into_iter().find(|(at, _, _, after_landing)| *at <= now && (*after_landing || row.state != State::Landed)).map(|(_, d, o, _)| (d.to_string(), o))
+    bounds(plan, row.opened_at).into_iter().find(|(at, _, o, after_landing)| *at <= now && takes(plan, row.state, o, *after_landing)).map(|(_, d, o, _)| (d.to_string(), o))
 }
 
 /// The earliest bound after `now` that could still run (for a row waiting in `state`).
 pub fn next_bound(plan: &SagaDecl, opened: i64, state: State, now: i64) -> Option<i64> {
-    bounds(plan, opened).into_iter().find(|(at, _, _, after_landing)| *at > now && (*after_landing || state != State::Landed)).map(|b| b.0)
+    bounds(plan, opened).into_iter().find(|(at, _, o, after_landing)| *at > now && takes(plan, state, o, *after_landing)).map(|b| b.0)
 }
 
 /// The first completion (`true`) or compensation (`false`) of `plan`.
@@ -159,18 +189,32 @@ pub fn deadline(plan: &SagaDecl, row: &Row) -> Option<i64> {
     plan.deadline_us.map(|d| row.opened_at + d)
 }
 
-/// What a claimed row's relay does at `now`: a due bound; else send a row still owed, unless its
-/// deadline came (it is left silent, to the endings' bounds: the store would refuse it); else run
-/// the ending its state calls for (a completion once landed, a compensation once refused, with the
-/// reason recorded in `why`); else wait for the next bound.
+/// What a claimed row's relay does at `now`: a due bound (with the store's answer where the row
+/// has one); else send a row still owed (from a
+/// `give_up_after` deadline on, the same landing again: the store answers what it made and makes
+/// nothing new); ask a silent row again where its plan says (`cancel_first`: the cancel;
+/// `give_up_after`: from the deadline); else run the ending its state calls for (a completion once
+/// landed, a compensation once refused, with the reason recorded in `why`); else wait for the next
+/// bound, or the deadline.
 pub fn act(plan: &SagaDecl, row: &Row, why: &str, now: i64) -> Act {
     if let Some((d, o)) = due(plan, row, now) {
+        // a bound on a row the store answered: the deed is given the answer, not the bound
+        let o = match (o, row.state) {
+            (EndedAs::AtBound, State::Landed) => EndedAs::Landed,
+            (EndedAs::AtBound, State::Rejected) => EndedAs::Rejected(why.to_string()),
+            (o, _) => o,
+        };
         return Act::End(d, o);
     }
     let wait = |s: State| Act::Wait(s, next_bound(plan, row.opened_at, s, now));
     match row.state {
-        State::Owed if deadline(plan, row).is_some_and(|d| now >= d) => wait(State::Silent),
         State::Owed => Act::Send,
+        State::Silent if plan.cancel || deadline(plan, row).is_some_and(|d| now >= d) => Act::Send,
+        // before the deadline: wait for it (or an earlier bound that runs on silence, `stuck_after`)
+        State::Silent => match deadline(plan, row) {
+            Some(d) => Act::Wait(State::Silent, Some(next_bound(plan, row.opened_at, State::Silent, now).map_or(d, |b| b.min(d)))),
+            None => wait(State::Silent),
+        },
         State::Landed => ending(plan, true).map_or(wait(State::Landed), |d| Act::End(d, EndedAs::Landed)),
         State::Rejected => ending(plan, false).map_or(wait(State::Rejected), |d| Act::End(d, EndedAs::Rejected(why.to_string()))),
         s => wait(s),
@@ -179,9 +223,13 @@ pub fn act(plan: &SagaDecl, row: &Row, why: &str, now: i64) -> Act {
 
 /// The row's step as its store's [`Landing`]: its own `op` of its `kind` at its `key`, naming the
 /// plan's deadline ([`deadline`]). A replace (`set`, `upsert`) names a version only where the
-/// step's field `version` holds one. `Err`: an op no outside store makes.
+/// step's field `version` holds one. A silent row of a `cancel_first` plan: the cancel by its key.
+/// `Err`: an op no outside store makes.
 pub fn landing(plan: &SagaDecl, row: &Row) -> Result<Landing, String> {
     let (kind, key, deadline) = (row.kind.clone(), row.key.clone(), deadline(plan, row));
+    if plan.cancel && row.state == State::Silent {
+        return Ok(Landing::Cancel { kind, key });
+    }
     Ok(match row.op.as_str() {
         "insert" | "insert_or_nothing" | "insert_or_same" => Landing::Insert { kind, key, values: row.fields.clone(), deadline },
         "delete" | "delete_if_present" => Landing::Delete { kind, key, deadline },
@@ -202,16 +250,61 @@ pub fn landing(plan: &SagaDecl, row: &Row) -> Result<Landing, String> {
     })
 }
 
-/// The state a row is in after the other store's `answer` at `now`, and when it is looked at again
-/// where that is not now; `lease_us` is the wait before asking again where the plan declares no
-/// lease. A landing with no completion to run ends the instance.
+/// The state a row is in after the other store's `answer` at `now` (the step's answer: a cancel's
+/// is translated by [`answered`]), and when it is looked at again where that is not now;
+/// `lease_us` is the wait before asking again where the plan declares no lease. A landing with no
+/// completion to run ends the instance. Silence is recorded and asked about again: under
+/// `cancel_first` the cancel goes on the next pass (again a lease later after its own silence);
+/// under `give_up_after` the row is asked at the deadline (again a lease later from it on).
 pub fn after(plan: &SagaDecl, row: &Row, answer: &Answer, now: i64, lease_us: i64) -> (State, Option<i64>) {
+    let bound = next_bound(plan, row.opened_at, State::Silent, now);
     match answer {
         Answer::Landed if ending(plan, true).is_none() => (State::Ended, None),
         Answer::Landed => (State::Landed, None),
         Answer::Rejected(_) => (State::Rejected, None),
         Answer::Silence if plan.forward => (State::Owed, Some(now + plan.lease_us.unwrap_or(lease_us))),
-        Answer::Silence => (State::Silent, next_bound(plan, row.opened_at, State::Silent, now)),
+        Answer::Silence if plan.cancel => (State::Silent, Some(if row.state == State::Owed { now } else { now + lease_us })),
+        Answer::Silence => match deadline(plan, row) {
+            Some(d) if now < d => (State::Silent, Some(bound.map_or(d, |b| b.min(d)))),
+            Some(_) => (State::Silent, Some(now + lease_us)),
+            None => (State::Silent, bound),
+        },
+    }
+}
+
+/// The step's answer, from the store's answer to `landing`: a cancel that stood refuses the step
+/// (`Rejected("Cancelled: ..")`); a cancel refused means the step landed first; any other landing's
+/// answer is the step's own.
+pub fn answered(landing: &Landing, answer: Answer) -> Answer {
+    match (landing, answer) {
+        (Landing::Cancel { .. }, Answer::Landed) => Answer::Rejected("Cancelled: a cancel by the key stood, the step is not made".into()),
+        (Landing::Cancel { .. }, Answer::Rejected(_)) => Answer::Landed,
+        (_, a) => a,
+    }
+}
+
+/// Does the relay read the step's record instead of sending it? From a `give_up_after` deadline
+/// on, at a store not declared `once_per_key` (then declared `readable`: `TellsAfterDeadline`): a
+/// resend there could act twice, a read cannot.
+pub fn reads_instead(plan: &SagaDecl, row: &Row, now: i64) -> bool {
+    deadline(plan, row).is_some_and(|d| now >= d) && !mithaq::inspect::kind_info(&row.kind).and_then(|k| k.outside).is_some_and(|o| o.promises.once_per_key)
+}
+
+/// The step's answer from a read by key of its record after its deadline ([`reads_instead`]): the
+/// store made no first commit from the deadline on, so what the read shows is final. An insert
+/// landed where the record is there, a delete where it is gone, a replace where the record holds
+/// its values; else `PastDeadline`. A read with no answer is silence.
+pub fn read_answer(landing: &Landing, read: Result<Option<Fields>, String>) -> Answer {
+    let made = match (landing, read) {
+        (_, Err(_)) | (Landing::Cancel { .. }, _) => return Answer::Silence,
+        (Landing::Insert { .. }, Ok(found)) => found.is_some(),
+        (Landing::Delete { .. }, Ok(found)) => found.is_none(),
+        (Landing::Replace { values, .. }, Ok(found)) => found.is_some_and(|f| values.iter().all(|v| f.contains(v))),
+    };
+    if made {
+        Answer::Landed
+    } else {
+        Answer::Rejected("PastDeadline: not made by its deadline (read by key)".into())
     }
 }
 
@@ -239,6 +332,7 @@ mod tests {
             lease_us: Some(30_000_000),
             forward: true,
             deadline_us: None,
+            cancel: false,
             endings: vec![Ending { completion: true, deed: "confirm_payment".into(), within_us: 0, observed: true }, Ending { completion: false, deed: "cancel_unpaid_booking".into(), within_us: 0, observed: true }],
             open: &[],
             undetermined: Some(("flag_stuck", 86_400)),
@@ -308,9 +402,13 @@ mod tests {
 
     const SEC: i64 = 1_000_000;
 
-    /// A charge `give_up_after(60 s)`, undone by `release_booking` within `undo` seconds.
-    fn give_up(undo: i64) -> SagaDecl {
-        let endings = vec![Ending { completion: false, deed: "release_booking".into(), within_us: undo * SEC, observed: false }];
+    /// A charge `give_up_after(60 s)`, closed by `close_booking` within `done` seconds (paid on
+    /// `Landed`, else the seat released), undone by `release_booking` on a rejection.
+    fn give_up(done: i64) -> SagaDecl {
+        let endings = vec![
+            Ending { completion: true, deed: "close_booking".into(), within_us: done * SEC, observed: false },
+            Ending { completion: false, deed: "release_booking".into(), within_us: 0, observed: true },
+        ];
         SagaDecl { forward: false, lease_us: None, deadline_us: Some(60 * SEC), undetermined: None, endings, ..pay_for_booking() }
     }
 
@@ -322,54 +420,165 @@ mod tests {
         tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(f)
     }
 
-    /// The decision commits at 0 s, owing a charge `give_up_after(60 s)`; the relay sends it at
-    /// 55 s, the gateway receives it and the answer is lost; at 60 s the ending releases the
-    /// booking; at 61 s the gateway would commit the charge, but the request named its deadline:
-    /// it refuses. Charged 0 times.
-    #[test]
-    fn a_charge_after_its_deadline_is_never_made() {
-        use crate::fakes::{Fake, Gateway, GatewayFaults};
-        use crate::outside::OutsideStore;
-        let faults = GatewayFaults { lose_response: 0.0, dup_callback: 0.0, late_callback: 0.0, pending: 0.0, decline: 0.0, lose_refund_response: 0.0 };
-        let gw: Fake<Payments, Gateway> = Fake::new(Gateway::new(7, faults));
-        gw.store.lock().unwrap().hold_us = Some(6 * SEC);
-        let (plan, mut r) = (give_up(60), charge(0));
-        // 55 s: sent, naming its deadline; silence, and the gateway holds the request
-        assert_eq!(act(&plan, &r, "", 55 * SEC), Act::Send);
-        let l = landing(&plan, &r).unwrap();
-        assert_eq!(l.deadline(), Some(60 * SEC));
-        assert_eq!(block_on(gw.land(l, 55 * SEC)), Answer::Silence);
-        assert_eq!(gw.store.lock().unwrap().held.len(), 1);
-        let (s, next) = after(&plan, &r, &Answer::Silence, 55 * SEC, 5);
-        assert_eq!((s, next), (State::Silent, Some(60 * SEC)));
-        r.state = s;
-        // 60 s: the deadline: the ending releases the booking
-        assert_eq!(act(&plan, &r, "", 60 * SEC), Act::End("release_booking".into(), EndedAs::AtBound));
-        // 61 s: the gateway refuses to commit it
-        let mut g = gw.store.lock().unwrap();
-        g.ripen(61 * SEC);
-        assert_eq!((g.n.charges, g.n.past_deadline, g.held.len()), (0, 1, 0));
-        assert!(g.charges.is_empty(), "charged 0 times");
+    const NO_FAULTS: crate::fakes::GatewayFaults = crate::fakes::GatewayFaults { lose_response: 0.0, dup_callback: 0.0, late_callback: 0.0, pending: 0.0, decline: 0.0, lose_refund_response: 0.0 };
+
+    /// A gateway fake that receives a charge, loses its answer, and commits it `hold` seconds
+    /// later (refusing it then if its deadline came).
+    fn slow_gateway(hold: i64) -> crate::fakes::Fake<Payments, crate::fakes::Gateway> {
+        let gw = crate::fakes::Fake::new(crate::fakes::Gateway::new(7, NO_FAULTS));
+        gw.store.lock().unwrap().hold_us = Some(hold * SEC);
+        gw
     }
 
+    /// One relay pass on `r` at `now`, as `mithaq_pg::relay` makes it: what it acts, and, where it
+    /// sends, the answer recorded and what it acts next.
+    fn pass(gw: &crate::fakes::Fake<Payments, crate::fakes::Gateway>, plan: &SagaDecl, r: &mut Row, now: i64) -> Act {
+        use crate::outside::OutsideStore;
+        let todo = act(plan, r, "", now);
+        if todo != Act::Send {
+            return todo;
+        }
+        let l = landing(plan, r).unwrap();
+        let a = answered(&l, block_on(gw.land(l.clone(), now)));
+        let why = match &a {
+            Answer::Rejected(w) => w.clone(),
+            _ => String::new(),
+        };
+        let (s, next) = after(plan, r, &a, now, 30 * SEC);
+        r.state = s;
+        match s {
+            State::Owed | State::Silent | State::Ended => Act::Wait(s, next),
+            _ => act(plan, r, &why, now),
+        }
+    }
+
+    /// 0 s: the decision commits, owing a charge `give_up_after(60 s)`; 55 s: the relay sends it,
+    /// the gateway receives it and the answer is lost; 56 s: the gateway charges; 60 s: the
+    /// deadline: the relay asks once more under the same key, the gateway answers `Landed`, and
+    /// the completion runs as paid. The seat is kept. (Before fx/14 the relay sent nothing more and
+    /// ran `close_booking` at 120 s on silence: charged, and the seat released.)
     #[test]
-    fn a_step_past_its_deadline_is_not_sent() {
-        // owed at 61 s, its deadline at 60 s, its undo at 120 s: not sent, left silent to the undo
-        let (plan, r) = (give_up(120), charge(0));
-        assert_eq!(act(&plan, &r, "", 59 * SEC), Act::Send);
-        assert_eq!(act(&plan, &r, "", 60 * SEC), Act::Wait(State::Silent, Some(120 * SEC)));
-        assert_eq!(act(&plan, &r, "", 120 * SEC), Act::End("release_booking".into(), EndedAs::AtBound));
+    fn a_charge_made_before_the_deadline_is_found_and_kept() {
+        let (gw, plan, mut r) = (slow_gateway(1), give_up(120), charge(0));
+        assert_eq!(pass(&gw, &plan, &mut r, 55 * SEC), Act::Wait(State::Silent, Some(60 * SEC)), "silence: looked at again at the deadline");
+        assert_eq!(pass(&gw, &plan, &mut r, 59 * SEC), Act::Wait(State::Silent, Some(60 * SEC)), "nothing sent before the deadline");
+        assert_eq!(pass(&gw, &plan, &mut r, 60 * SEC), Act::End("close_booking".into(), EndedAs::Landed), "the ending runs on `Landed`");
+        assert_eq!(gw.store.lock().unwrap().n.charges, 1, "charged once");
+    }
+
+    /// The same, the gateway slower: it would commit at 61 s. At 60 s the ask once more is a first
+    /// commit from the deadline: `PastDeadline`, and the seat is released on that answer; at 61 s
+    /// the gateway refuses the held request. Charged 0 times.
+    #[test]
+    fn a_charge_not_made_by_the_deadline_is_never_made_and_the_seat_released() {
+        let (gw, plan, mut r) = (slow_gateway(6), give_up(120), charge(0));
+        assert_eq!(pass(&gw, &plan, &mut r, 55 * SEC), Act::Wait(State::Silent, Some(60 * SEC)));
+        let Act::End(deed, EndedAs::Rejected(why)) = pass(&gw, &plan, &mut r, 60 * SEC) else { panic!("an ending on the store's refusal") };
+        assert!(deed == "release_booking" && why.starts_with("PastDeadline: "), "{deed}: {why}");
+        let mut g = gw.store.lock().unwrap();
+        g.ripen(61 * SEC);
+        assert_eq!((g.n.charges, g.n.past_deadline, g.held.len()), (0, 2, 0));
+    }
+
+    /// Silence again at the deadline: no ending at the bound (120 s) on a row still unanswered;
+    /// asked again a lease later, until the store answers. A step owed past its deadline, never
+    /// sent, is asked too (the store refuses it as new).
+    #[test]
+    fn no_ending_runs_on_silence_after_a_deadline() {
+        let plan = give_up(120);
+        let mut r = charge(0);
+        assert_eq!(after(&plan, &r, &Answer::Silence, 55 * SEC, 30 * SEC), (State::Silent, Some(60 * SEC)));
+        r.state = State::Silent;
+        assert_eq!(act(&plan, &r, "", 60 * SEC), Act::Send, "asked once more from the deadline");
+        assert_eq!(after(&plan, &r, &Answer::Silence, 60 * SEC, 30 * SEC), (State::Silent, Some(90 * SEC)), "again a lease later");
+        assert_eq!(act(&plan, &r, "", 120 * SEC), Act::Send, "at the bound: asked, not ended");
+        assert_eq!(act(&plan, &charge(0), "", 61 * SEC), Act::Send, "owed, never answered");
+        assert_eq!(landing(&plan, &r).unwrap().deadline(), Some(60 * SEC), "the same landing, its deadline named");
+        // refused, with no undo to run: the completion at its bound, given the refusal
+        assert_eq!(act(&SagaDecl { endings: plan.endings[..1].to_vec(), ..plan.clone() }, &row(State::Rejected), "PastDeadline", 1_000 + 120 * SEC), Act::End("close_booking".into(), EndedAs::Rejected("PastDeadline".into())));
         // other forms name no deadline
         assert_eq!(landing(&pay_for_booking(), &r).unwrap().deadline(), None);
     }
 
+    /// `keep_asking`: a completion at a bound runs on the store's answer, not on silence; the
+    /// stuck ending still runs at its bound.
+    #[test]
+    fn keep_asking_ends_at_a_bound_only_on_an_answer() {
+        let p = SagaDecl { undetermined: Some(("flag_stuck", 86_400)), endings: vec![Ending { completion: true, deed: "confirm_payment".into(), within_us: 3600 * SEC, observed: false }], ..pay_for_booking() };
+        let hour = 1_000 + 3600 * SEC;
+        assert_eq!(act(&p, &row(State::Owed), "", hour), Act::Send, "asked again, not ended on silence");
+        assert_eq!(act(&p, &row(State::Landed), "", hour), Act::End("confirm_payment".into(), EndedAs::Landed));
+        assert_eq!(act(&p, &row(State::Owed), "", 1_000 + 86_400 * SEC), Act::End("flag_stuck".into(), EndedAs::Stuck));
+    }
+
+    /// The reads of a store not `once_per_key` after a deadline: what the record shows is final.
+    #[test]
+    fn a_read_after_the_deadline_is_the_steps_answer() {
+        let l = landing(&give_up(120), &charge(0)).unwrap();
+        let rec = vec![("payment".to_string(), Value::Text("p1".into())), ("amount".to_string(), Value::Int(80))];
+        assert_eq!(read_answer(&l, Ok(Some(rec.clone()))), Answer::Landed);
+        assert!(matches!(read_answer(&l, Ok(None)), Answer::Rejected(w) if w.starts_with("PastDeadline")));
+        assert_eq!(read_answer(&l, Err("timeout".into())), Answer::Silence);
+        let del = Landing::Delete { kind: "Charge".into(), key: vec![], deadline: Some(1) };
+        assert_eq!(read_answer(&del, Ok(None)), Answer::Landed);
+        assert!(matches!(read_answer(&del, Ok(Some(rec))), Answer::Rejected(_)));
+    }
+
+    /// An order `cancel_first`, completed by `order_placed` within an hour, undone by
+    /// `order_refused` on a rejection.
+    fn cancel_first() -> SagaDecl {
+        let endings = vec![
+            Ending { completion: true, deed: "order_placed".into(), within_us: 3600 * SEC, observed: false },
+            Ending { completion: false, deed: "order_refused".into(), within_us: 0, observed: true },
+        ];
+        SagaDecl { forward: false, lease_us: None, cancel: true, undetermined: None, endings, ..pay_for_booking() }
+    }
+
+    /// 10 s: the relay sends the create; the answer is lost (the provider holds it for 30 s).
+    /// 11 s: the next pass sends the cancel by the key; it stands; `order_refused` runs on that
+    /// answer. 40 s: the late create reaches the provider, which refuses it. Never made.
+    #[test]
+    fn cancel_first_sends_the_cancel_and_ends_on_its_answer() {
+        use crate::outside::OutsideStore;
+        let (gw, plan, mut r) = (slow_gateway(30), cancel_first(), charge(0));
+        assert_eq!(pass(&gw, &plan, &mut r, 10 * SEC), Act::Wait(State::Silent, Some(10 * SEC)), "the cancel on the next pass");
+        assert!(matches!(landing(&plan, &r).unwrap(), Landing::Cancel { .. }));
+        assert_eq!(act(&plan, &r, "", 3600 * SEC), Act::Send, "no ending at the bound before the cancel is answered");
+        let Act::End(deed, EndedAs::Rejected(why)) = pass(&gw, &plan, &mut r, 11 * SEC) else { panic!("an ending on the cancel's answer") };
+        assert!(deed == "order_refused" && why.starts_with("Cancelled"), "{deed}: {why}");
+        let late = landing(&plan, &charge(0)).unwrap();
+        assert!(matches!(block_on(gw.land(late, 50 * SEC)), Answer::Rejected(w) if w.starts_with("Cancelled")), "a late create is refused");
+        let g = gw.store.lock().unwrap();
+        assert_eq!((g.n.charges, g.n.cancels, g.n.refused_cancelled), (0, 1, 2), "the held create and the late one refused");
+    }
+
+    /// The create made first (the provider commits it at 11 s): the cancel at 12 s is refused, so
+    /// the step landed, and `order_placed` runs as landed. A cancel's silence: asked again.
+    #[test]
+    fn a_cancel_refused_means_the_create_landed() {
+        let (gw, plan, mut r) = (slow_gateway(1), cancel_first(), charge(0));
+        assert_eq!(pass(&gw, &plan, &mut r, 10 * SEC), Act::Wait(State::Silent, Some(10 * SEC)));
+        assert_eq!(pass(&gw, &plan, &mut r, 12 * SEC), Act::End("order_placed".into(), EndedAs::Landed));
+        assert_eq!(gw.store.lock().unwrap().n.charges, 1);
+        assert_eq!(after(&plan, &row(State::Silent), &Answer::Silence, 12 * SEC, 30 * SEC), (State::Silent, Some(42 * SEC)));
+    }
+
+    #[test]
+    fn an_answer_to_silence_leaves_room_for_its_ask() {
+        let hold = 30 * SEC;
+        assert_eq!(bounds_fit(&give_up(90), hold), Ok(()));
+        let e = bounds_fit(&give_up(80), hold).unwrap_err();
+        assert!(e.contains("bounds done_within `close_booking` at 80 s, under the deadline of `give_up_after` at 60 s plus the relay's row hold of 30 s"), "{e}");
+        assert_eq!(bounds_fit(&SagaDecl { endings: vec![Ending { completion: true, deed: "order_placed".into(), within_us: 60 * SEC, observed: false }], ..cancel_first() }, hold), Ok(()));
+        assert!(bounds_fit(&SagaDecl { endings: vec![Ending { completion: true, deed: "order_placed".into(), within_us: 59 * SEC, observed: false }], ..cancel_first() }, hold).is_err());
+    }
+
     #[test]
     fn the_gateway_refuses_a_first_commit_from_the_deadline_and_answers_a_resend() {
-        use crate::fakes::{Fake, Gateway, GatewayFaults};
+        use crate::fakes::{Fake, Gateway};
         use crate::outside::OutsideStore;
-        let faults = GatewayFaults { lose_response: 0.0, dup_callback: 0.0, late_callback: 0.0, pending: 0.0, decline: 0.0, lose_refund_response: 0.0 };
-        let gw: Fake<Payments, Gateway> = Fake::new(Gateway::new(7, faults));
-        let plan = give_up(60);
+        let gw: Fake<Payments, Gateway> = Fake::new(Gateway::new(7, NO_FAULTS));
+        let plan = give_up(120);
         let first = landing(&plan, &charge(0)).unwrap();
         let Answer::Rejected(why) = block_on(gw.land(first.clone(), 60 * SEC)) else { panic!("a first commit at the deadline") };
         assert!(why.starts_with("PastDeadline: "), "{why}");

@@ -310,7 +310,9 @@ pub enum EndedAs {
     Landed,
     /// The other store definitely refused the step, and why.
     Rejected(String),
-    /// A bounded ending's bound came (`Within`, `Compensated`).
+    /// A bounded ending's bound came (`Within`, `Compensated`) with the step unanswered: only
+    /// after `nothing_to_undo()`. After another answer to silence the relay asks the store first,
+    /// and an ending at a bound on an answered step is given that answer (`Landed`, `Rejected`).
     AtBound,
     /// The undetermined ending's bound came with the instance still open (`UndeterminedBy`).
     Stuck,
