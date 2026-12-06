@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/logo.svg" width="112" alt="Mithaq: the Arabic letter mim"></p>
 
-# Mithaq
+# Mithaq | ميثاق
 
 **Write the handler. Mithaq derives the cheapest protection that is enough, and proves it is.**
 

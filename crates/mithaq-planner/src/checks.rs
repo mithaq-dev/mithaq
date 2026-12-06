@@ -155,10 +155,10 @@ fn protections(ix: &Index, dep: &Deployment, t: &DeedTrace, all: &[&DeedTrace], 
     (lines, findings)
 }
 
-/// The deed's accepted gaps, under their own heading: each premise let go, the rule, the reason,
+/// The deed's accepted gaps, under their own heading: each premise let go, the reason,
 /// and what the checker would have guarded it against. A gap naming a premise the deed never asks
 /// is a finding.
-pub fn accepted(ix: &Index, dep: &Deployment, t: &DeedTrace) -> (Vec<String>, Vec<Finding>) {
+pub fn accepted(ix: &Index, t: &DeedTrace) -> (Vec<String>, Vec<Finding>) {
     let mut lines = Vec::new();
     let mut findings = Vec::new();
     for g in t.anomalies {
@@ -194,7 +194,6 @@ pub fn accepted(ix: &Index, dep: &Deployment, t: &DeedTrace) -> (Vec<String>, Ve
                 what: "accepted gap names no premise",
                 at: t.file.into(),
                 text: match g.written() {
-                    _ if g.answer().is_some() => format!("an accepted answer gap: no path that lands answers {} with a value read from a record", g.answer().unwrap_or_default()),
                     Some(f) => format!("an accepted written-value gap: the deed writes no value of {f} read from a record on any path"),
                     None => format!("an accepted gap of `{}`: the deed asks no premise of that name on any path", g.precondition),
                 },
@@ -203,26 +202,10 @@ pub fn accepted(ix: &Index, dep: &Deployment, t: &DeedTrace) -> (Vec<String>, Ve
         }
         // kernel: a declared field is inserted or set absolutely; references and a message's fields
         // (its payload) cannot be declared
-        let mut kept = None;
         if let Some((kind, field)) = g.written().and_then(|w| w.split_once('.')) {
             let info = kind_info(kind);
             let key_copy = info.is_some_and(|i| i.refs.iter().any(|(f, _)| *f == field) || (i.ty(field) == Ty::Key && !i.key.contains(&field)));
-            let why = if let Some(r) = g.reference {
-                let arena = info.map(|i| i.arena).unwrap_or("?");
-                match r.keep {
-                    StoredBy::MayBeGone => {
-                        kept = Some(format!("target {}: may be gone (nothing is promised of it at the landing)", r.to));
-                        None
-                    }
-                    StoredBy::Store => match dep.keeper(arena).and_then(|k| k.offer.foreign_keys.iter().find(|fk| fk.0 == kind && fk.1 == [field] && fk.2 == r.to).map(|fk| (k.name, fk))) {
-                        Some((k, fk)) => {
-                            kept = Some(format!("target {}: kept by the store, {k}'s rule {}({}) -> {}({})", r.to, fk.0, fk.1.join(", "), fk.2, fk.3.join(", ")));
-                            None
-                        }
-                        None => Some(format!("declared kept by the store, but the keeper of {arena} has no rule refusing a {kind} whose {field} names no {} (a kept reference kept by nothing is refused)", r.to)),
-                    },
-                }
-            } else if key_copy {
+            let why = if key_copy {
                 Some(format!("{field} holds a key, a reference: declare it on {kind}.{field} with `#[reference(to = ..)]`, adding `enforced` where the store enforces the foreign key or `may_be_gone` where a dangling key is accepted"))
             } else if info.is_some_and(|i| i.message) {
                 Some("a message's field is its payload, which cannot be declared".to_string())
@@ -252,9 +235,8 @@ pub fn accepted(ix: &Index, dep: &Deployment, t: &DeedTrace) -> (Vec<String>, Ve
             d.join(",")
         };
         let mut line = format!(
-            "{}{}: {}",
+            "{}: {}",
             crate::diagram::shown_line(g.precondition),
-            g.rule.map(|r| format!(" [rule {r}]")).unwrap_or_default(),
             if g.kinds.is_empty() { "not guarded".to_string() } else { format!("not guarded against writes of {}", g.kinds.join(", ")) }
         );
         line += &if let_go.is_empty() { " — nothing in this catalog writes what it reads".to_string() } else { format!(" — lets go writes by {}", deeds(&let_go)) };
@@ -264,9 +246,6 @@ pub fn accepted(ix: &Index, dep: &Deployment, t: &DeedTrace) -> (Vec<String>, Ve
         }
         if !still.is_empty() {
             line += &format!("; still guarded against {} (its questions are asked outside the gap too)", deeds(&still));
-        }
-        if let Some(k) = kept {
-            line += &format!("; {k}");
         }
         line += &format!("; because: {}", g.because);
         lines.push(line);
@@ -905,17 +884,6 @@ pub fn guarantees(ix: &Index, dep: &Deployment, cat: &Catalog, traces: &[&DeedTr
         let (depth, alts) = trace_constraint(g);
         let (facts, kinds) = fn_breakers(ix, g.on.name, &alts);
         let facts: Vec<&WriteFact> = facts.into_iter().filter(|f| !cannot_break(ix, g.on.name, depth, &alts, f)).collect();
-        // a guarantee that holds only through an accepted gap is not claimed: tolerated
-        if let Some((deed, gap)) = tolerated(g, traces) {
-            out.lines.push(format!(
-                "guarantee {} on {} ({}) [rule {}]: TOLERATED, not kept: it holds only through the accepted gap `{}` of {}, because: {}",
-                g.name, g.on.name, g.at, g.rule.unwrap_or("?"), gap.precondition, deed, gap.because
-            ));
-            for f in facts {
-                out.lines.push(format!("  {} {} of {} ({}): may break it; not checked at the landing (tolerated)", f.deed, op_of(f), f.kind, f.at));
-            }
-            continue;
-        }
         out.lines.push(format!("guarantee {} on {} ({}), refuses {}: reads {}", g.name, g.on.name, g.at, g.refuses, kinds.iter().cloned().collect::<Vec<_>>().join(", ")));
         for f in facts {
             // a pool's take keeps its pool's bound by its own clause
@@ -1047,12 +1015,6 @@ pub fn record_local(alts: &[Vec<Lit>], depth: u32) -> bool {
     })
 }
 
-/// The deed and accepted gap a guarantee is tolerated through: a gap of the same world rule (`rule
-/// = ""` on both) declared by a deed of the catalog.
-pub fn tolerated<'t>(g: &Constraint, traces: &[&'t DeedTrace]) -> Option<(&'t str, &'t ToleratedAnomaly)> {
-    let rule = g.rule?;
-    traces.iter().find_map(|t| t.anomalies.iter().find(|x| x.rule == Some(rule)).map(|x| (t.name, x)))
-}
 
 /// A value that never holds nothing: a known value, a request value not declared `Option` (its
 /// stand-in is not named `name?`), a field not declared `Option`, a count, or an arithmetic of

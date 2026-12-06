@@ -122,9 +122,7 @@ pub struct QuestionRecord {
     pub verdict: Verdict,
     pub across_gap: bool,
     pub partial_gap: bool,
-    /// An accepted gap covers this question and lets go every kind its atom reads (an
-    /// An accepted answer gap declares the answer position stale; the export states it as a
-    /// `PayloadDecl`, see `export::proposal`)
+    /// An accepted gap covers this question and lets go every kind its atom reads.
     pub covers_gap: bool,
     pub is_value: bool,
     pub is_answer: bool,

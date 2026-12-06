@@ -4,7 +4,7 @@
 //! - Plain caller API (`Venue::in_memory().with(seed)`, `venue.run(...)`, `venue.run_with_stats(...)`,
 //!   `Venue::connect(pool)`, `Venue::for_test(pool, strategy)`).
 //! - `.miq` parity against 0.1 `venue_desk::catalog()` + `venue_desk::deployment()`.
-//! - F7 auto-emitted deployment FK + IR `ReferenceDecl` (`keeperRule`) without per-deed `#[tolerate]`.
+//! - F7 auto-emitted deployment FK + IR `ReferenceDecl` (`keeperRule`) without a per-deed declaration.
 //! - SSI isolation mix guard (valid all-serializable vs refused mixed `serializable` + `planned`).
 //! - Live PostgreSQL startup constraint verification (`verify_schema` / `Venue::connect`).
 
@@ -591,7 +591,7 @@ mod f7_refs {
         pub quote: QuoteId,
     }
 
-    // Notice: NO per-deed `#[tolerate(reference = Order::plan_id, stored_by = store, ..)]`!
+    // Notice: no per-deed declaration of the reference `Order::plan_id`.
     #[deed]
     pub fn place_order(world: &World<Shop>, req: PlaceOrder) -> Result<(), Refuse> {
         let q = world.require(Quote::key(req.quote), Refuse::NoQuote)?;

@@ -53,7 +53,7 @@ fn gap_kinds(precondition: String, kinds: Vec<&'static str>, because: &'static s
     GAPS.with(|g| {
         let mut g = g.borrow_mut();
         if !g.iter().any(|x| x.precondition == precondition) {
-            g.push(ToleratedAnomaly { precondition: leak(precondition), kinds: leak_kinds(kinds), rule: None, because, reference: None });
+            g.push(ToleratedAnomaly { precondition: leak(precondition), kinds: leak_kinds(kinds), because });
         }
     });
 }
@@ -391,17 +391,15 @@ impl<D: Deed> World<D> {
     }
 }
 
-/// The snapshot tolerances of a deed's trace, after its declared ones: one slice per deed and
-/// content, so a trace made again gives the same `&'static` slice.
-pub(crate) fn with_declared(name: &'static str, declared: &'static [ToleratedAnomaly], found: Vec<ToleratedAnomaly>) -> &'static [ToleratedAnomaly] {
+/// The snapshot tolerances of a deed's trace: one slice per deed and content, so a trace made
+/// again gives the same `&'static` slice.
+pub(crate) fn interned(name: &'static str, v: Vec<ToleratedAnomaly>) -> &'static [ToleratedAnomaly] {
     use std::collections::HashMap;
     use std::sync::Mutex;
-    if found.is_empty() {
-        return declared;
+    if v.is_empty() {
+        return &[];
     }
     static ALL: Mutex<Option<HashMap<String, &'static [ToleratedAnomaly]>>> = Mutex::new(None);
-    let mut v: Vec<ToleratedAnomaly> = declared.to_vec();
-    v.extend(found);
     let key = format!("{name}{v:?}");
     let mut m = ALL.lock().unwrap();
     m.get_or_insert_with(HashMap::new).entry(key).or_insert_with(|| Box::leak(v.into_boxed_slice()))

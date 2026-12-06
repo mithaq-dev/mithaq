@@ -85,7 +85,7 @@ pub fn print(cat: &Catalog, dep: &Deployment, before: &dyn Fn(&str) -> Option<St
         }
         fs.extend(pf);
         // the accepted gaps, never as a guard
-        let (al, af) = accepted(&ix, dep, every_path);
+        let (al, af) = accepted(&ix, every_path);
         if !al.is_empty() {
             println!("accepted gaps (the reference tolerates them; not guarded):");
             for l in al {

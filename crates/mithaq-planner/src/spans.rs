@@ -668,15 +668,11 @@ pub fn export_errors(traces: &[DeedTrace], ix: &Index, src: &mut Sources) -> Vec
 /// The deeds that write a kind of an outside store whose `#[check]` reads other records than the
 /// one written (`M0010`): the store's keeper tests a check only on the record about to land
 /// (`mithaq_runtime::cx::outside_check`), so that check is not kept. One error per deed, at its
-/// first such write. A tolerated check (`rule = ".."` under an accepted gap) is not claimed.
+/// first such write.
 pub fn unkept_checks(constraints: &[mithaq::inspect::Constraint], traces: &[DeedTrace], ix: &Index, src: &mut Sources) -> Vec<ExportError> {
-    let all: Vec<&DeedTrace> = traces.iter().collect();
     let mut out: Vec<ExportError> = Vec::new();
     for g in constraints {
         let Some(keeper) = crate::checks::outside_keeper(g.on.name) else { continue };
-        if crate::checks::tolerated(g, &all).is_some() {
-            continue;
-        }
         let (depth, alts) = mithaq::inspect::trace_constraint(g);
         if crate::checks::record_local(&alts, depth) {
             continue;

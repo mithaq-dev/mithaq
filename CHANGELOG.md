@@ -8,6 +8,11 @@ during the alpha, so those paths are not in the public repository.
 
 ## Unreleased
 
+- **The never-built `#[tolerate]` paths are gone.** `world.snapshot` is the one way to accept
+  staleness: `Deed::ANOMALIES`, `Preconditions::anomalies()`, `RefAnomaly`, `reference_to` /
+  `RefTo`, `Constraint::rule` and the answer, reference and world-rule gaps they fed are removed;
+  no export or verdict changes.
+
 ## 0.2.0-alpha.3
 
 - **Effects in another store, end to end.** A deed can charge a payment gateway or put and delete

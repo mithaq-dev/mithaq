@@ -119,7 +119,7 @@ fn trace_as<D: Deed>(tracing: Tracing, budget: usize) -> DeedTrace {
         file: D::FILE,
         line: D::LINE,
         millis: start.elapsed().as_millis(),
-        anomalies: crate::snapshot::with_declared(D::NAME, D::all_anomalies(), crate::snapshot::take()),
+        anomalies: crate::snapshot::interned(D::NAME, crate::snapshot::take()),
         defects: crate::trace::defects(),
         binding: crate::trace::binding(),
         inputs: <D::Req as Request>::input_tys(),

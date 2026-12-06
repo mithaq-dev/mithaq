@@ -421,7 +421,7 @@ pub fn land<D: Deed>(ctx: &Ctx, mem: &mut Memory, req: &D::Req, mut d: Decided<R
         };
         let again = decide::<D>(mem, req);
         // a question under an accepted gap may have changed: it is not validated
-        let changed = r.asked.iter().filter(|a| (!a.real || a.label.is_some()) && !anomaly_for(D::all_anomalies(), a).is_some_and(|(_, k)| k.is_empty())).any(|a| !again.run.asked.iter().any(|b| b.atom == a.atom && b.answer == a.answer));
+        let changed = r.asked.iter().filter(|a| !a.real || a.label.is_some()).any(|a| !again.run.asked.iter().any(|b| b.atom == a.atom && b.answer == a.answer));
         let same_writes = format!("{:?}", again.run.writes.iter().map(|w| &w.write).collect::<Vec<_>>()) == format!("{:?}", r.writes.iter().map(|w| &w.write).collect::<Vec<_>>());
         if changed || !same_writes {
             d = again;

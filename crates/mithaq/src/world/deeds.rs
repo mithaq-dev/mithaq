@@ -103,10 +103,6 @@ pub trait DeedRequest: Sized + 'static {
 pub trait Preconditions: Copy + 'static {
     /// Returns the snake-case name of this precondition.
     fn name(self) -> &'static str;
-    /// Its preconditions' accepted gaps, in the declaration's order.
-    fn anomalies() -> Vec<ToleratedAnomaly> {
-        vec![]
-    }
     /// Its preconditions' mark policies.
     fn policies() -> Vec<MarkPolicy> {
         vec![]
@@ -160,8 +156,6 @@ pub trait Deed: Named + DeedRequest {
     const FILE: &'static str;
     /// 1-based source line where this deed is declared (`0` if unknown).
     const LINE: u32 = 0;
-    /// The preconditions this deed lets go stale inside their window (from `world.snapshot`).
-    const ANOMALIES: &'static [ToleratedAnomaly] = &[];
     /// Its preconditions' mark policies.
     fn policies() -> Vec<MarkPolicy> {
         vec![]
@@ -170,20 +164,6 @@ pub trait Deed: Named + DeedRequest {
     fn sites() -> Vec<&'static Site>;
     /// Executes the deed's decision logic against `world`.
     fn decide(&self, world: &World<Self>) -> Result<Self::Answer, Self::Rejection>;
-    /// Every accepted gap: its preconditions' (`Self::Precondition`), then the deed's own (written
-    /// values, references), made once per deed.
-    fn all_anomalies() -> &'static [ToleratedAnomaly] {
-        use std::any::TypeId;
-        use std::collections::HashMap;
-        use std::sync::Mutex;
-        static ALL: Mutex<Option<HashMap<TypeId, &'static [ToleratedAnomaly]>>> = Mutex::new(None);
-        let mut m = ALL.lock().unwrap();
-        *m.get_or_insert_with(HashMap::new).entry(TypeId::of::<Self>()).or_insert_with(|| {
-            let mut v = Self::Precondition::anomalies();
-            v.extend(Self::ANOMALIES.iter().cloned());
-            Box::leak(v.into_boxed_slice())
-        })
-    }
     /// Every mark policy: its preconditions', then the deed's own.
     fn all_policies() -> Vec<MarkPolicy> {
         let mut v = Self::Precondition::policies();
@@ -217,32 +197,19 @@ macro_rules! named_deed {
     )*};
 }
 
-/// An accepted gap: what `world.snapshot(query, reason)` records for the precondition it reads
-/// under. With `kinds`, only what writes of those kinds do to the precondition is let go.
+/// An accepted gap: what `world.snapshot(query, reason)` records for a precondition it reads
+/// under (`snapshot of Kind at site`), or for a field a write fills from the snapshot's record
+/// (`value of Kind.f`). With `kinds`, only what writes of those kinds do to it is let go.
 #[derive(Debug, Clone)]
 #[allow(missing_docs)]
 pub struct ToleratedAnomaly {
     pub precondition: &'static str,
     /// Empty: the whole precondition. Otherwise only these kinds' writes are let go.
     pub kinds: &'static [&'static str],
-    /// The world rule the gap belongs to (a guarantee with this rule is then tolerated, not kept).
-    pub rule: Option<&'static str>,
     pub because: &'static str,
-    /// `None` for a precondition or a written value.
-    pub reference: Option<RefAnomaly>,
 }
 
-/// The kernel's `ReferenceGap`, for a field holding a key: its target is declared on the kind
-/// (`#[reference(to = K, enforced)]` or `#[reference(to = K, may_be_gone)]`), with no default.
-#[derive(Debug, Clone, Copy)]
-#[allow(missing_docs)]
-pub struct RefAnomaly {
-    /// The kind the field names (from the field's type, `Key<K>` or `Option<Key<K>>`).
-    pub to: &'static str,
-    pub keep: StoredBy,
-}
-
-/// What a deed promises of the record a tolerated reference names.
+/// What a reference declared on a kind's field promises of the record it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoredBy {
     /// `MayBeGone`: nothing is promised of it at the commit.
@@ -266,26 +233,6 @@ pub struct RefPolicy {
     pub keep: StoredBy,
 }
 
-#[diagnostic::on_unimplemented(
-    message = "`{Self}` holds no key, so its field is no reference",
-    label = "not a field holding a key",
-    note = "`#[reference(to = K)]` goes on a field of type `Key<K>` or `Option<Key<K>>`"
-)]
-pub trait RefTo {
-    const TO: &'static str;
-}
-impl<K: Kind, P> RefTo for Key<K, P> {
-    const TO: &'static str = K::INFO.name;
-}
-impl<T: RefTo> RefTo for Option<T> {
-    const TO: &'static str = T::TO;
-}
-/// The name of the kind a reference field points to (`reference = Order::room_id` names `Room`).
-/// A field that holds no key does not compile.
-pub const fn reference_to<K, T: RefTo>(_: Field<K, T>) -> &'static str {
-    T::TO
-}
-
 #[allow(missing_docs)]
 impl ToleratedAnomaly {
     /// A written value's gap (`WrittenGap`): its precondition is named `value of Kind.f`, and it
@@ -303,14 +250,7 @@ impl ToleratedAnomaly {
     }
     /// Does this gap cover a question of this precondition (or written value) label?
     pub fn covers(&self, label: &str) -> bool {
-        label == self.precondition
-            || (self.written().is_some() && label.strip_prefix(self.precondition).is_some_and(|r| r.starts_with(" (")))
-            // an answer field's gap covers its reads, and a nested answer's fields
-            || (self.answer().is_some() && label.strip_prefix(self.precondition).is_some_and(|r| r.starts_with(" (") || r.starts_with('.')))
-    }
-    /// An answer field's gap (`PayloadGap`): its precondition is named `answer Answer.field`.
-    pub fn answer(&self) -> Option<&'static str> {
-        self.precondition.strip_prefix(crate::answer::ANSWER)
+        label == self.precondition || (self.written().is_some() && label.strip_prefix(self.precondition).is_some_and(|r| r.starts_with(" (")))
     }
 }
 
@@ -347,9 +287,6 @@ pub struct Constraint {
     pub name: &'static str,
     pub on: &'static KindInfo,
     pub refuses: &'static str,
-    /// The world rule it states (`rule = ""`): a deed's accepted gap of that rule makes it
-    /// tolerated, not kept.
-    pub rule: Option<&'static str>,
     pub at: String,
     pub test: fn(RecRef, &World) -> bool,
 }
@@ -378,7 +315,6 @@ pub trait ConstraintDef {
             name: Self::NAME,
             on: <Self::On as Kind>::INFO,
             refuses: Self::REFUSES,
-            rule: None,
             at: format!("{rel}:{}", loc.line()),
             test: |r, w| Self::holds(&<<Self::On as Kind>::Rec as crate::__private::FromRef>::from_ref(r), w),
         }

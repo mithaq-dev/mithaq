@@ -373,14 +373,11 @@ pub fn checker(cat: &Catalog, dep: &Deployment) -> (Index, Vec<(Guarantee, Vec<V
         p.compiled = Some(ix.compiled(t));
         plans.insert(t.name, p);
     }
-    let all: Vec<&DeedTrace> = every.iter().collect();
     let guarantees = cat
         .constraints
         .iter()
-        // a tolerated guarantee is not tested at the landing
-        .filter(|g| mithaq_planner::checks::tolerated(g, &all).is_none())
         .map(|g| {
-            let g2 = Guarantee { name: g.name, on: g.on, refuses: g.refuses, rule: g.rule, at: g.at.clone(), test: g.test };
+            let g2 = Guarantee { name: g.name, on: g.on, refuses: g.refuses, at: g.at.clone(), test: g.test };
             let (depth, alts) = trace_constraint(&g2);
             (g2, alts, depth)
         })

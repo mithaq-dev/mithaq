@@ -280,10 +280,10 @@ pub mod __private {
         __marked, __same_field, any_arena, by_key, declare_dependent, declare_ids, declare_marked,
         declare_relays, delete, delete_all, delete_each, delete_where, dependent_through,
         few_valued, insert, insert_all, insert_or_nothing, key_of_rec, marked, outside_domain, put,
-        reference_to, register, replace_all, select, send, set_on, set_or_insert,
+        register, replace_all, select, send, set_on, set_or_insert,
         set_or_insert_all, token_queue, whole, Children, CommitsIn, Constraint, DeedRequest, Free,
         FromRef, HasGranule, Ids, KindInfo, LockedThrough, MarkPolicy, Of, OnMark, RecRef,
-        RefAnomaly, Select, SetSpec, Site, SiteWrite, Source, StoredBy, Through, ToleratedAnomaly,
+        Select, SetSpec, Site, SiteWrite, Source, StoredBy, Through, ToleratedAnomaly,
         UNIQUE_KEY, UNSET,
     };
 }
@@ -326,7 +326,7 @@ pub mod inspect {
         CatalogBuilder, Children, CommitsIn, Compensation, Completion, Constraint, ConstraintDef,
         DeedEntry, DeedTrace, Dependent, Enforces, Fig, FromRef, Guarantee, Ids, Isolation,
         IsolationError, IsolationViolation, KindInfo, LockedThrough, Mark, MarkPolicy, Named,
-        NoPrecondition, Of, OnMark, Preconditions, RealRun, RecRef, RefAnomaly, RefPolicy,
+        NoPrecondition, Of, OnMark, Preconditions, RealRun, RecRef, RefPolicy,
         Request as RawRequest, Site, SiteWrite, StoredBy, ToleratedAnomaly, ANSWERS_KIND,
         ANSWERS_LIFETIME_SECONDS, IDEMPOTENCY_KEY_FIELD, UNIQUE_KEY, UNSET,
     };
