@@ -44,4 +44,4 @@ The rule is enforced by tests in `mithaq-planner`:
   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`. For a change to a deed, the planner
   or the exporter, also run `miq test` (`cargo run -q -p mithaq-cli -- test`).
 - **A new store needs only a new adapter crate,** not a change here.
-  [ONBOARDING.md §10](../docs/ONBOARDING.md#10-keepers-offers-and-a-new-store-adapter) is the recipe.
+  [KEEPERS-AND-ADAPTERS.md](../docs/KEEPERS-AND-ADAPTERS.md) is the recipe.

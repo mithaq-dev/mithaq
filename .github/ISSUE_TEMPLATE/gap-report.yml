@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Before filing, check [`docs/ONBOARDING.md`](https://github.com/mithaq-dev/mithaq/blob/main/docs/ONBOARDING.md) (§7 "Write this, not that") and
+        Before filing, check [`docs/ONBOARDING.md`](https://github.com/mithaq-dev/mithaq/blob/main/docs/ONBOARDING.md) (§4 "Write this, not that") and
         [`docs/PORTING-AND-GAP-REPORT.md`](https://github.com/mithaq-dev/mithaq/blob/main/docs/PORTING-AND-GAP-REPORT.md) ("Looks missing, is supported" and "Known gaps").
 
         **Zero private identifiers:** use only neutral nouns from `docs/neutral-vocabulary.txt` (`Shop`, `Order`, `Coupon`, `Room`, `Booking`, `RunItem`, ...) and verify your draft passes `miq scrub` with a local `.mithaq-private-words` file.
@@ -107,5 +107,5 @@ body:
           required: true
         - label: Draft passed `miq scrub <gap-dir>` (with `.mithaq-private-words` if porting a private codebase) — no private tokens, URLs, emails, or local absolute paths.
           required: true
-        - label: Checked `docs/ONBOARDING.md` (§7) and `docs/PORTING-AND-GAP-REPORT.md` ("Looks missing, is supported" and "Known gaps").
+        - label: Checked `docs/ONBOARDING.md` (§4) and `docs/PORTING-AND-GAP-REPORT.md` ("Looks missing, is supported" and "Known gaps").
           required: true

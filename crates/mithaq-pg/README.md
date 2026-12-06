@@ -40,7 +40,7 @@ thread.join().unwrap()?;      // Err: the relay may not start (`Relay::check`)
   except after `nothing_to_undo()`.
 - **The module comment** of `src/relay.rs` maps each relay assumption of
   [ASSUMPTIONS.md](../../docs/ASSUMPTIONS.md#outside-stores-and-the-relay) to the code that meets
-  it. The full guide is [ONBOARDING.md §11](../../docs/ONBOARDING.md#running-the-relay).
+  it. The full guide is [MULTI-STORE-AND-OUTBOX.md](../../docs/MULTI-STORE-AND-OUTBOX.md#running-the-relay).
 
 ## Layout
 

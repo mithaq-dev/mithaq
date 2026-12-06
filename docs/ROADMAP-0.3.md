@@ -13,7 +13,7 @@ The aim of 0.3 in one sentence: **a correct deed passes on the first try, in wha
 spelling it was written, at the narrowest lock that is proved and never a narrower one; and
 narrowing it further becomes an optimization, not a blocker.**
 
-New here? Read [ONBOARDING.md](ONBOARDING.md) first; this document assumes its sections 1 and 4.
+New here? Read [ONBOARDING.md](ONBOARDING.md) first; this document assumes its sections 1 and 3.
 
 ---
 
@@ -134,14 +134,14 @@ Each row was reproduced on this repository. "Pillar" refers to [section 3](#3-th
 | L7 | a fine plan with no proved rule, in general | a second hop inside `insert_each_joined`; a lock over a range | a hard refusal (`M0301`, `M0401` to `M0404`); the author coarsens by hand (1.2) | [the five-rung ladder](PORTING-AND-GAP-REPORT.md#while-a-gap-is-open-the-five-rung-ladder) | 1 |
 | L8 | a shared whole-kind lock beside writers | `world.lock_shared(K::all())` with a writer of `K` in the catalog | the design claims the whole kind exclusively for the holder and for each writer | use it for kinds written rarely | 1 |
 | L9 | a new keeper is more work than it should be | a store other than Postgres or SQLite | the keeper model is general (an offer alone decides the plan) and two keepers ship, but the tests that prove an adapter are written against Postgres, and a store that offers little gets refusals where a coarser plan would do | write the adapter and its tests by hand, with `mithaq-sqlite` as the model | 1, 5 |
-| L10 | effects across stores | a payment provider, an object store | **done (unreleased).** `impl Effect` declares an effect with a typed plan, `world.send` sends it, outside stores are declared by type and kept by adapters given at startup, and a relay on Postgres delivers each step ([ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store)) | `impl Effect` + `world.send`; `mithaq-objects` for an object store | 5 |
+| L10 | effects across stores | a payment provider, an object store | **done (unreleased).** `impl Effect` declares an effect with a typed plan, `world.send` sends it, outside stores are declared by type and kept by adapters given at startup, and a relay on Postgres delivers each step ([MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md)) | `impl Effect` + `world.send`; `mithaq-objects` for an object store | 5 |
 
 **L2 deserves its own warning,** because it is the one row where 0.2 is not merely strict.
 
 - The checker is sound about the design it is given; here the exporter gives it a design that is
   not the code.
 - Until 0.3, do not store a loop's running total: see
-  [the onboarding guide](ONBOARDING.md#running-totals-in-a-loop-an-open-limit).
+  [the onboarding guide](ONBOARDING.md#4-write-this-not-that).
 
 Limits that 0.3 does **not** remove, because they need new meaning in the IR or the model rather
 than a better seam, stay listed in
@@ -310,7 +310,7 @@ The keeper model is already general:
 - `#[store(keeper = ..)]` takes any keeper's name;
 - two database keepers with different offers ship: `mithaq-pg` for concurrent workloads and
   `mithaq-sqlite` for embedded, single-writer ones
-  ([the onboarding guide](ONBOARDING.md#the-keepers-that-ship) compares them).
+  ([KEEPERS-AND-ADAPTERS.md](KEEPERS-AND-ADAPTERS.md#the-keepers-that-ship) compares them).
 
 What remains for 0.3 is what makes the next keeper cheap to write and safe to trust:
 
@@ -478,7 +478,7 @@ narrower cases have no form yet, and wait for a port that needs them:
 
 Either would be an option of `world.snapshot`, never a separate attribute.
 
-[The onboarding guide](ONBOARDING.md#proposing-a-new-adapter) has the steps for proposing a keeper
+[KEEPERS-AND-ADAPTERS.md](KEEPERS-AND-ADAPTERS.md#proposing-a-new-adapter) has the steps for proposing a keeper
 today.
 
 ### Pillar 6: the running system matches the proof (the history harness)
@@ -607,7 +607,7 @@ exactly as a plan chosen without one.
 **What exists in 0.2.** One `Outcome` per request (`mithaq_runtime::observe`): the deed, its
 decision, each lock with its wait, round trips, statements, attempts and retries, the landing,
 the time, and the `#[logged]` request fields; an application attaches its observer with
-`Shop::connect(pool).observed_by(o)` ([ONBOARDING §12](ONBOARDING.md#12-observing-requests)).
+`Shop::connect(pool).observed_by(o)` ([ONBOARDING §5](ONBOARDING.md#observing-requests-in-production)).
 `miq contention` prints the predicted waits. The relay reports nothing yet, and nothing keeps a
 profile.
 

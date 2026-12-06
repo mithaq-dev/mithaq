@@ -79,7 +79,7 @@ app! {
   once with `impl hooks::Effect` (`type Step`, `type Mark`, and a `plan` such as
   `e.keep_asking(lease).done_by(confirm_payment)`), and a deed sends it with
   `world.send(PayForBooking, step, mark)`. An invalid plan is a compile error. See
-  [ONBOARDING.md §11](../../docs/ONBOARDING.md#11-effects-in-another-store).
+  [MULTI-STORE-AND-OUTBOX.md](../../docs/MULTI-STORE-AND-OUTBOX.md).
 - **`mithaq::hooks`**: Escape hatches for high-contention sharded pools (`hooks::Pool`) and typed
   state machines (`hooks::state_machine`). `hooks::OutboxEntry` is deprecated for `hooks::Effect`.
 

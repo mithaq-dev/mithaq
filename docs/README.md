@@ -2,29 +2,26 @@
 
 Where to start depends on what you're doing.
 
-| you want to | read |
+| You want to | Read |
 |---|---|
-| learn Mithaq from zero: the mental model, the idioms, the first deeds | [ONBOARDING.md](ONBOARDING.md) |
-| charge a payment gateway or keep files in an object store from a deed | [ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store) |
-| port such a call, case by case (a charge, a deadline, an avatar, a webhook, an adapter of your own) | [the effects recipes](PORTING-AND-GAP-REPORT.md#effects-in-another-store-recipes) |
-| port an existing application, step by step, and report what doesn't fit | [PORTING-AND-GAP-REPORT.md](PORTING-AND-GAP-REPORT.md) |
-| redesign a passing port, deed by deed, for lighter protection with the same behaviour | [DESIGNING-FOR-MITHAQ.md](DESIGNING-FOR-MITHAQ.md) |
-| understand how the Rust kit and the Lean checker fit, and what is proved | [ARCHITECTURE.md](ARCHITECTURE.md) |
-| know what the proof assumes about the store, and what each adapter must do | [ASSUMPTIONS.md](ASSUMPTIONS.md) |
-| read or write the `.miq` format | [MITHAQ-IR.md](MITHAQ-IR.md) |
-| know how each part is tested, and add a test | [TESTING.md](TESTING.md) |
-| look up a term (deed, keeper, arena, fold, …) | [GLOSSARY.md](GLOSSARY.md) |
-| install the checker, or find out why `miq` can't see it | [CHECKER.md](CHECKER.md) |
-| see one command by hand and as a deed, which tests go, and how other tools compare | [COMPARED.md](COMPARED.md) |
-| see why 0.2 refuses some correct shapes, and what 0.3 changes | [ROADMAP-0.3.md](ROADMAP-0.3.md) |
+| Learn Mithaq from zero: first deed, authoring surface, lock ladder, idioms | [ONBOARDING.md](ONBOARDING.md) |
+| Read direct answers to engineering objections & trade-offs | [FAQ.md](FAQ.md) |
+| Understand the Lean 4 core, 3-phase lock planner, 2-trip Postgres & TCB | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Charge a payment gateway, handle webhooks, or use `mithaq-objects` + relay | [MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md) |
+| Use SQLite or build a new store adapter (`Offer`, `StoreView`, tests) | [KEEPERS-AND-ADAPTERS.md](KEEPERS-AND-ADAPTERS.md) |
+| Port an existing application, fix refusals, or follow effects recipes | [PORTING-AND-GAP-REPORT.md](PORTING-AND-GAP-REPORT.md) |
+| Redesign a passing port deed by deed for lighter protection | [DESIGNING-FOR-MITHAQ.md](DESIGNING-FOR-MITHAQ.md) |
+| Audit every named store and relay assumption a pass can rest on | [ASSUMPTIONS.md](ASSUMPTIONS.md) |
+| Read or write `mithaq-ir 1.0` and run `mithaq-check` directly | [MITHAQ-IR.md](MITHAQ-IR.md) |
+| See which test guards what and how to run the gates | [TESTING.md](TESTING.md) |
+| Look up a term (`deed`, `keeper`, `arena`, `fold`, …) | [GLOSSARY.md](GLOSSARY.md) |
+| Install `mithaq-check`, configure `MITHAQ_CHECK`, or check platforms | [CHECKER.md](CHECKER.md) |
+| Compare hand-written SQL, TLA+, `SERIALIZABLE`, and Temporal | [COMPARED.md](COMPARED.md) |
+| Read 0.2 limits and the 0.3 plan (including verified concurrency PGO) | [ROADMAP-0.3.md](ROADMAP-0.3.md) |
 
-`neutral-vocabulary.txt` is the list of words a gap report's reproduction may use (checked by
-`miq scrub`), so no private name leaks into a public issue.
+`neutral-vocabulary.txt` is the list of words a gap report's reproduction may use (checked by `miq scrub`), so no private name leaks into a public issue.
 
 ## Notes
 
-- **Where a doc and the `mithaq` crate's rustdoc disagree, the rustdoc is right.** Report the
-  disagreement.
-- **Each folder of the repository has its own `README.md`** with the details of that folder:
-  [`crates/`](../crates/README.md), [`spec/`](../spec/README.md),
-  [`tests/`](../tests/README.md), [`bench/`](../bench/README.md).
+- **Where a doc and the `mithaq` crate's rustdoc disagree, the rustdoc is right.** Report the disagreement.
+- **Each folder of the repository has its own `README.md`** with the details of that folder: [`crates/`](../crates/README.md), [`spec/`](../spec/README.md), [`tests/`](../tests/README.md), [`bench/`](../bench/README.md).

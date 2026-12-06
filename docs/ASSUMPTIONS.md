@@ -167,7 +167,7 @@ The lock stops T2 and lets T3 through.
 ## Outside stores and the relay
 
 An effect's step is sent to an outside store (a `PaymentGateway`, an object store) after the deed
-commits ([ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store)). Two parties must keep
+commits ([MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md)). Two parties must keep
 promises the proof relies on: the outside store's adapter, and the relay.
 
 ### What an outside store's adapter promises

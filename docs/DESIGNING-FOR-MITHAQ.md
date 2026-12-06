@@ -70,7 +70,7 @@ Three commands give a deed's protection. `miq check` gives the verdicts and the 
 | `miq check my-app --all` | verdicts; `whole-kind exclusive locks:` names each deed holding a whole kind; `accepted anomalies:` lists each stale read | `whole-kind exclusive locks: add_note (Note)` |
 | `miq show my-app <deed>` | under `locks its commit takes`, each lock and the line that asks for it | `shared lock  Product  tests/features/tests/designing.rs:563` |
 | `miq inspect target/miq/my-app --deed <deed>` | the `protections:` line: `readSetValidation()` is a validation at commit; `deedProtections()` is none | `protections: deedProtections()` |
-| `miq contention my-app` | the planner's predicted contention: the pairs of deeds that can wait on each other, `HOT` keys (every request of a deed queues on them), `SAME` keys (requests naming one value queue on them); how to read it: [ONBOARDING §9](ONBOARDING.md#reading-miq-contention) | `HOT Note row: add_note (the kind (no value))` |
+| `miq contention my-app` | the planner's predicted contention: the pairs of deeds that can wait on each other, `HOT` keys (every request of a deed queues on them), `SAME` keys (requests naming one value queue on them); how to read it: [ONBOARDING §5](ONBOARDING.md#reading-miq-contention) | `HOT Note row: add_note (the kind (no value))` |
 
 The protections, from coarsest to lightest:
 
@@ -111,7 +111,7 @@ locks its commit takes (in the whole design; a derived lock comes from the read 
 
    It is a prediction from the design, not a measurement: how often a pair waits is still your
    knowledge of the traffic (or, in production, the `locks` of each `Outcome`:
-   [ONBOARDING §12](ONBOARDING.md#12-observing-requests)).
+   [ONBOARDING §5](ONBOARDING.md#observing-requests-in-production)).
 
 ### Step 7: the report
 
@@ -352,7 +352,7 @@ pub fn set_cap(world: &World<Desk>, req: SetCap) -> Result<(), Refuse> {
 - **Proved by** `set_cap_twin`; asserted by `e2_a_check_kept_by_the_store_drops_the_validation`.
 - **The trap: the refusal code must be the same.** `refuses = Refuse::BelowUsed` is what the client
   saw before; a different code is class C. A check that reads other records is not kept by the
-  store ([ONBOARDING §11](ONBOARDING.md#a-check-on-a-kind-kept-in-another-store), `M0010`).
+  store ([MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md#a-check-on-a-kind-kept-in-another-store), `M0010`).
 
 ### 4.3 "Check none exists, then insert" becomes `#[unique]` and `insert_or_skip`
 
@@ -464,7 +464,7 @@ pub fn add_price(world: &World<Shop>, req: AddPrice) -> Result<(), Refuse> {
   price change, nor a price change for an order.
 - **Why it is credited:** a record found by its key in a kind no deed updates or deletes stays at
   that key with the value read (the checker's found-lookup route,
-  [ONBOARDING §5](ONBOARDING.md#insert-only-lookups-per-item)).
+  [ONBOARDING §3](ONBOARDING.md#designing-for-no-lock-at-all-monotonicity)).
 - **Class B, and the request changes:** each line gains `version`. That is a change to what the
   client sends, so the team approves it with the migration; where clients cannot send it, leave the
   deed as ported.
@@ -674,7 +674,7 @@ pub fn use_coupon(world: &World<Desk>, req: UseCoupon) -> Result<(), Refuse> {
   use_coupon (id = request.coupon)` → `use_coupon <-> use_coupon: clause|part_below_used` and no
   `SAME` key: a rush on one coupon no longer queues on one row.
 - **Measured:** 650 takes per second on one record, 4,868 over 16 parts, 12,905 over 64, with no
-  overshoot ([ONBOARDING §6](ONBOARDING.md#6-the-three-ways-to-cap-a-counter)).
+  overshoot ([ONBOARDING §3](ONBOARDING.md#three-ways-to-cap-a-counter)).
 - **Class B:** a parts table, and **the existing count split over the parts:** a coupon with
   `cap = 100, used = 37` becomes parts whose shares add up to 100 and whose `used` values add up
   to 37, each `used <= share`.
@@ -727,10 +727,10 @@ pub fn add_note(world: &World<Notes>, req: AddNote) -> Result<(), Refuse> {
 - **When the records hang off a parent** (a holder's notes, an order's lines), `#[owner]` on the
   child holds the parent's key for all of them:
   [`tests/features/src/parent_lock_children.rs`](../tests/features/src/parent_lock_children.rs)
-  and [ONBOARDING §4](ONBOARDING.md#4-the-lock-hierarchy-and-the-conflict-model).
+  and [ONBOARDING §3](ONBOARDING.md#the-lock-ladder).
 - **The trap: the pin must be `==`.** A selection filtered by a range pins no group (a lock over a
   range is a [known gap](PORTING-AND-GAP-REPORT.md#known-gaps-02-alpha)); try the order of
-  [ONBOARDING's whole-kind list](ONBOARDING.md#reach-for-the-whole-kind-last) instead.
+  [ONBOARDING §4](ONBOARDING.md#4-write-this-not-that) instead.
 
 ### 4.9 Get, branch, insert becomes `insert_or_skip` and `update`
 
@@ -763,7 +763,7 @@ pub fn count(world: &World<Stats>, req: Count) -> Result<(), Refuse> {
 
 - **Protection:** validation → none. **Paths:** 2 → 1 (`miq show` prints `path 1 of 1`). N such
   blocks in a row are 2^N paths before and 1 after
-  ([ONBOARDING §7](ONBOARDING.md#keep-the-paths-few)).
+  ([ONBOARDING §4](ONBOARDING.md#4-write-this-not-that)).
 - **Contention:** `count <-> count: Total row, Total#row` → `count <-> count: Total row`. Counts of
   one day still meet on the row they add to.
 - **Class A.**
@@ -885,7 +885,7 @@ pub fn redeem(world: &World<Desk>, req: Redeem) -> Result<(), Refuse> {
 - **Asserted by** `e12_a_soft_cap_holds_nothing`.
 - **Never** on money, caps or stock without the owner's written decision; gate CI with
   `--deny-anomalies` on the kinds that must stay exact
-  ([ONBOARDING, keep a snapshot narrow](ONBOARDING.md#keep-a-snapshot-narrow)). Where the cap is hot
+  ([ONBOARDING §4](ONBOARDING.md#4-write-this-not-that)). Where the cap is hot
   and must stay exact, [4.7](#47-one-hot-counter-becomes-a-pool-of-parts) is the class B answer.
 
 ### 4.13 A call inside the handler becomes an effect: class C
@@ -926,8 +926,8 @@ pub fn book_paid_room(world: &World<Records>, req: BookPaidRoom) -> Result<(), R
     rejection ending (`cancel_unpaid_booking`), which cancels it.
 - **The product decides** what the client is told between the commit and the gateway's answer, and
   what to do on silence (the effect's first word,
-  [ONBOARDING §11](ONBOARDING.md#the-four-answers-to-silence)).
-- The model and every case are in [ONBOARDING §11](ONBOARDING.md#11-effects-in-another-store) and
+  [MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md#the-four-answers-to-silence)).
+- The model and every case are in [MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md) and
   [the porting guide's recipes](PORTING-AND-GAP-REPORT.md#effects-in-another-store-recipes).
 
 ### What the checker credits
@@ -937,7 +937,7 @@ Recognise a lock-free shape from this table; do not guess.
 
 | Pattern | Why the checker accepts it | Ends at | Source |
 |---|---|---|---|
-| a delta, `+=` / `-=`, decided on nothing | two deltas commute, and nothing was decided on the old value | none | [4.1](#41-read-then-set-becomes-a-delta), [ONBOARDING §5](ONBOARDING.md#5-designing-for-no-lock-at-all) |
+| a delta, `+=` / `-=`, decided on nothing | two deltas commute, and nothing was decided on the old value | none | [4.1](#41-read-then-set-becomes-a-delta), [ONBOARDING §3](ONBOARDING.md#designing-for-no-lock-at-all-monotonicity) |
 | a bound declared as `#[check]` | the store tests it at every commit, so a writer need not read it | no validation for the writer; a lock remains if another deed decides on the field | [4.2](#42-a-bound-read-before-every-write-becomes-a-check) |
 | `insert_or_skip` on a `#[unique]` or key | the store's unique index decides, atomically | none | [4.3](#43-check-none-exists-then-insert-becomes-unique-and-insert_or_skip), [4.9](#49-get-branch-insert-becomes-insert_or_skip-and-update) |
 | a record found by key, per item of a request list, in a kind no deed updates or deletes | a found record stays at its key with the value read (found-lookup) | none | [4.4](#44-edited-reference-data-becomes-insert-only-versions) |
@@ -945,7 +945,7 @@ Recognise a lock-free shape from this table; do not guess.
 | "none found" where the other deeds only delete | a delete cannot make "none found" false | a lock that stops inserts and lets deletes through | [GLOSSARY, delete-sparing lock](GLOSSARY.md#protection) |
 | a take from `hooks::Pool` | each part is an atomic bounded increment, its bound a `#[check]` | none on the counter | [4.7](#47-one-hot-counter-becomes-a-pool-of-parts) |
 | a selection pinned by `==` to request values on `#[group]` fields | only that group's writers can change it | group | [4.8](#48-a-whole-kind-lock-becomes-a-group-or-owner-lock) |
-| children of an `#[owner]` | the parent's key stands for every child | owner | [ONBOARDING §4](ONBOARDING.md#4-the-lock-hierarchy-and-the-conflict-model) |
+| children of an `#[owner]` | the parent's key stands for every child | owner | [ONBOARDING §3](ONBOARDING.md#the-lock-ladder) |
 | a replace sent at the version read, to a `version_match` store | the store refuses it if the record changed, and the rejection ending undoes the decision (`stepLandsOnlyAtItsVersion`) | kept at landing | [recipe 5](PORTING-AND-GAP-REPORT.md#recipe-5-an-invoice-approval-and-its-stamped-pdf) |
 | `world.snapshot(query, reason)` | the read is declared stale and listed | none on that kind; an accepted anomaly | [4.12](#412-an-exact-cap-becomes-a-soft-cap-class-c-always-asked) |
 | a write in another store through `world.send` | the step commits with the decision; the relay sends it after | the effect's plan | [4.13](#413-a-call-inside-the-handler-becomes-an-effect-class-c) |

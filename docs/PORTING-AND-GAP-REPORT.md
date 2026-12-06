@@ -51,7 +51,7 @@ If your team, or your coding agents, are porting a private repository to Mithaq:
 
 ```markdown
 ## Mithaq
-- Before writing or porting deeds, read Mithaq's `docs/ONBOARDING.md` (especially §7 "Write this, not that").
+- Before writing or porting deeds, read Mithaq's `docs/ONBOARDING.md` (especially §4 "Write this, not that").
 - Keep `[profile.dev.package."*"] opt-level = 2` in `Cargo.toml` for fast exports.
 - Iterate with `miq check <pkg> --compact` and `--deed <name>`; verify before closing with
   `miq check <pkg> --all --controls --deny-anomalies <CRITICAL_KINDS>`.
@@ -100,7 +100,7 @@ The checker judges the same deeds against **each keeper's own offer**: the locks
 constraints it declares.
 
 - A deed can pass on one keeper and be refused on a weaker one.
-- [ONBOARDING.md](ONBOARDING.md#10-keepers-offers-and-a-new-store-adapter) compares the keepers
+- [KEEPERS-AND-ADAPTERS.md](KEEPERS-AND-ADAPTERS.md) compares the keepers
   that ship.
 
 ```toml
@@ -817,7 +817,7 @@ it: it charges a card, puts a file, deletes an object. Neither survives a crash 
 
 In Mithaq that call becomes an **effect**: a write in another store, recorded in the same commit
 as the decision, and sent after it by the **relay**. A request that rolls back leaves nothing to
-send. [ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store) explains the model and why
+send. [MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md) explains the model and why
 it is safe; this section is the how-to, one recipe per case.
 
 **Terms used below** (each also in [GLOSSARY.md](GLOSSARY.md)):
@@ -1392,8 +1392,8 @@ missing file. The order (commit, then delete) makes the failure harmless.
 ##### Recipe 7: webhooks
 
 **Use it when** the provider calls you back when a step settles. The handler is yours; it runs the
-same ending deed as the relay. Pattern and timeline: [ONBOARDING.md §11, "The webhook
-pattern"](ONBOARDING.md#the-webhook-pattern).
+same ending deed as the relay. Pattern and timeline: [MULTI-STORE-AND-OUTBOX.md, "The webhook
+pattern"](MULTI-STORE-AND-OUTBOX.md#the-webhook-pattern).
 
 ```rust,ignore
 // ignore: the HTTP framework and the event's parsing are yours; only the `app.run` line is Mithaq's
@@ -1808,7 +1808,7 @@ fails the run by itself:
 | `= nested read:` | `M0404`, `M0405` | whether the nested read is inside a write or a precondition |
 | `= tip:` | any | a one-line rewrite, where the shape is known |
 
-[ONBOARDING.md](ONBOARDING.md#9-the-command-line-and-reading-a-diagnostic) walks through one
+[ONBOARDING.md §5](ONBOARDING.md#reading-a-refusal-without---raw) walks through one
 refusal line by line.
 
 **Reading a `--raw` refusal about a lock:**
@@ -1964,7 +1964,7 @@ refusal's place (`-->`). Try, in order:
 | `WellFormedness / unguardedRead` (`M0101`) | a nullable field, or the `min`/`max` of a possibly empty selection, is used without a guard | **nullable:** `if let Some(id) = booking.coupon_id { .. }`, and read or lock the target inside. **`min`/`max`:** check `if !sel.is_empty()` first, or use `sel.first(K::f)` / `sel.last(K::f)`, which return `Option` |
 | `WellFormedness / idsUndeclared`, `counterNotKept` | an inserted kind lacks `ids = ..`, or a `counter(K::f)` isn't raised | add `ids = fresh \| natural \| store \| counter(K::f)` on `#[kind]`; for `counter(K::f)`, raise `K::f` in the same deed as the insert |
 | `InvariantPreservation / …` (`M0200`) | a write can break a declared bound | guard with `world.ensure(wallet.balance >= amount, Refuse::Insufficient)?`, declare `#[check(expr, refuses = E::V)]`, or use `hooks::Pool` for a hot capped counter |
-| `Sagas / …` (`M0700`) | an effect in another store has no mark, ending or undo | declare it with `impl Effect` and send it with `world.send` ([ONBOARDING.md §11](ONBOARDING.md#11-effects-in-another-store)). One lack needs another fix: `opensAndEnds` at an ending deed that sends another effect ([recipe 8](#recipe-8-sagas-of-several-steps)) |
+| `Sagas / …` (`M0700`) | an effect in another store has no mark, ending or undo | declare it with `impl Effect` and send it with `world.send` ([MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md)). One lack needs another fix: `opensAndEnds` at an ending deed that sends another effect ([recipe 8](#recipe-8-sagas-of-several-steps)) |
 | `Idempotence / …` | a retried call could decide differently | key the deed by a request id, and don't read fields excluded from the idempotence comparison |
 
 #### Last resorts (record the reason in your attempt log)
@@ -2193,7 +2193,7 @@ know of a store is what its keeper declares. An adapter is done when it:
 6. **is proved by tests:** a small catalog passes `mithaq-check` on *its* offer, its broken
    controls are refused, and racing requests keep every invariant.
 
-- [ONBOARDING.md](ONBOARDING.md#10-keepers-offers-and-a-new-store-adapter) is the full recipe,
+- [KEEPERS-AND-ADAPTERS.md](KEEPERS-AND-ADAPTERS.md) is the full recipe,
   with what each declaration gives the design and the tests Postgres passes.
 - `mithaq-sqlite` is the short adapter to read first.
 - Open an issue with the offer you intend to declare before writing the runner.
@@ -2231,7 +2231,7 @@ refusal as the original, and the original's invariants hold after a concurrent r
 | nullable columns | "three-valued logic isn't modelled" | `Option<T>` fields, matched with `if let Some(v) = r.opt` |
 | a composite natural primary key, inserted in a `for` loop | "keys must be one synthetic column" | several `#[key]` fields (`K::key(a, b)`), plus `for item in req.items { world.insert(..); }`; each item's key is locked per item |
 | a rare bulk admin update over a kind other deeds lock by key or group | "it must lock every key or group it touches" | `let rows = world.lock(K::all()).filter(..); rows.for_each(\|r\| world.update(r, ..));`. Finer holders take the whole kind's shared intent lock first, so hot traffic stays concurrent while the bulk deed runs alone |
-| a version, price or template looked up per item of a request list | "one lock per item" | make the kind insert-only: a new version is a new record, and nothing updates or deletes an old one. `world.require(SpecVersion::key(item.spec, item.ver), ..)?` per item then holds no lock ([ONBOARDING.md](ONBOARDING.md#insert-only-lookups-per-item)) |
+| a version, price or template looked up per item of a request list | "one lock per item" | make the kind insert-only: a new version is a new record, and nothing updates or deletes an old one. `world.require(SpecVersion::key(item.spec, item.ver), ..)?` per item then holds no lock ([ONBOARDING.md §3](ONBOARDING.md#designing-for-no-lock-at-all-monotonicity)) |
 | write into one group while deciding on another group of the same kind | "needs the whole kind" | hold `world.lock(K::group(new))` exclusively beside `world.delete(K::filter(\|r\| r.g == old))`; the delete takes the writer's intent lock on the old group |
 
 ---

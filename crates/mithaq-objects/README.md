@@ -88,6 +88,6 @@ pub fn retouch(world: &World<Media>, req: Retouch) -> Result<(), Refuse> {
 - **Sweep the staging area** with `sweep_staged(age, now)`, `age` longer than the effect's
   `stuck_after`; sweep uploads never confirmed with `older_than`, `age` longer than the URL's
   expiry plus the confirmation window.
-- **The full guide** is [ONBOARDING.md §11](../../docs/ONBOARDING.md#the-object-store-adapter-mithaq-objects);
+- **The full guide** is [MULTI-STORE-AND-OUTBOX.md](../../docs/MULTI-STORE-AND-OUTBOX.md#the-object-store-adapter-mithaq-objects);
   the recipes (an avatar, an approval with its stamped PDF, deleting files) are in
   [the porting guide](../../docs/PORTING-AND-GAP-REPORT.md#effects-in-another-store-recipes).
