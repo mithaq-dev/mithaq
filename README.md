@@ -2,7 +2,7 @@
 
 # Mithaq | ميثاق
 
-**Write state-changing commands in plain Rust. Mithaq derives the narrowest sound concurrency protection—across databases, object stores, and external gateways—and proves it in milliseconds.**
+**Unbounded concurrency verification for real Rust backends. Write plain logic over any store—Mithaq derives the narrowest locking or validation protocol and proves it for any number of concurrent requests in milliseconds, with no SMT solver.**
 
 Double-booked rooms, overspent coupons, and overdrawn wallets pass unit tests because tests run one request at a time. Mithaq moves concurrency verification into your build:
 
