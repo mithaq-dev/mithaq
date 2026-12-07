@@ -4,7 +4,7 @@ Direct answers to the engineering objections senior teams raise before adopting 
 
 ## Engineering objections
 
-### "`SERIALIZABLE` already makes every transaction safe."
+### Q1. "`SERIALIZABLE` already makes every transaction safe."
 
 It does, at run time, by aborting conflicting transactions after the work has been done. That has three operational costs:
 
@@ -12,7 +12,7 @@ It does, at run time, by aborting conflicting transactions after the work has be
 - Conflicts surface only in production when traffic collides. Mithaq derives the conflict graph at build time (`miq contention`) and names the exact deeds and keys that can queue or collide.
 - `SERIALIZABLE` stops at one database boundary. A payment gateway charge made inside an aborted transaction is not rolled back, and a gateway timeout leaves the handler guessing. Mithaq commits an outbox record atomically with the database decision and hands delivery, retries, and endings to a relay ([MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md)).
 
-### "My team knows how to write `SELECT … FOR UPDATE`."
+### Q2. "My team knows how to write `SELECT … FOR UPDATE`."
 
 Placing the lock on day one is easy. Keeping the locking discipline intact across a growing codebase is not.
 
@@ -20,17 +20,17 @@ Remove one `FOR UPDATE` during a refactor and the service still compiles and pas
 
 Hand-placed locks also tend to be coarser than necessary because coarse locks are easier to audit in code review. In the [`flash-sale` benchmark](../bench/README.md#flash-sale-1-ms-to-the-database-64-buyers-4-rooms-2-promo-codes), the hand-written `FOR UPDATE` implementation locks the `rooms` row to guard that room's bookings, serializing every booking of a room regardless of day (**268 req/s**). Mithaq derives a group lock on `(room_id, day)` directly from the predicate the deed reads and reaches **2,016 req/s** (7.5× faster).
 
-### "A version column handles it."
+### Q3. "A version column handles it."
 
 Optimistic concurrency with a version column protects a row that already exists. Many real invariants are about rows that do not exist yet—"no booking exists for room 10 on day 3", or "this user has no active reservation". There is no row to carry a version column.
 
 Mithaq protects whatever the decision actually read, including an empty selection, by deriving a phantom-free equality group lock or commit-time scan validation.
 
-### "Our traffic is too low for races."
+### Q4. "Our traffic is too low for races."
 
 A race does not need high average QPS; it needs two requests touching the same record in the same millisecond—a user double-clicking checkout, a mobile client retrying on a flaky link, or a promotion email landing in inboxes at once. In `flash-sale`, the unlocked `READ COMMITTED` implementation double-booked 9 rooms, pushed a coupon past its cap, and overdrew a wallet in a single 10-second run.
 
-### "I can't read a Lean proof, so why trust it?"
+### Q5. "I can't read a Lean proof, so why trust it?"
 
 You never read the Lean proofs in daily work; you inspect the verdict and its assumptions:
 
@@ -38,23 +38,77 @@ You never read the Lean proofs in daily work; you inspect the verdict and its as
 - Every refusal renders on your Rust source lines with the read, the decision, a step-by-step `T1`/`T2`/`T3` race timeline, and ordered fixes.
 - Before every checker release, the proof library is checked by Lean's kernel, re-checked independently by `leanchecker`, and audited mechanically so that every constant depends only on Lean's three standard axioms (`propext`, `Quot.sound`, `Classical.choice`).
 
-### "The proofs are private, so this is 'trust me'."
+### Q6. "The proofs are private, so this is 'trust me'."
 
 During the 0.2 alpha, partly yes—the Lean source (proof library, checker, release gate) is private while the design settles. Two things keep that honest:
 
 1. **Test that the checker is not a rubber stamp.** Run `miq check --controls` on your own catalog. It systematically strips each derived lock and validation from copies of your deeds—turning them back into unprotected check-then-act handlers—and verifies that `mithaq-check` refuses them.
 2. **Request source access for review.** Reviewers can get access to the Lean proof library and checker source on request.
 
-### "Proved, but what isn't?"
+### Q7. "Proved, but what isn't? Can bugs still slip through outside Lean?"
 
-The boundary is explicit and never hidden:
+Yes—formal verification moves trust; it never reduces the Trusted Computing Base (TCB—the unproved parts you still have to trust) to zero. Every flagship verified system has an explicit unproved boundary:
 
-- **Proved (machine-checked in Lean 4):** the executable checker `mithaq-check` against the kernel concurrency model and store contract `valid` ([ARCHITECTURE.md](ARCHITECTURE.md#4-trusted-computing-base--verification-matrix)).
-- **Tested, not proved:** the Rust symbolic tracer, the planner and IR exporter, the runtime, the Postgres and SQLite keepers, the outbox relay, and outside-store adapters. Every assumption those layers must uphold is listed by name in [ASSUMPTIONS.md](ASSUMPTIONS.md).
-- **How the adapters are tested:** deterministic forced-order race tests (`Conn::pause` in [`tests/races`](../tests/races/src/lib.rs)) pause connection A just before commit while connection B runs to completion, verifying that `Planned` prevents the race and `Unprotected` triggers it.
-- **Business correctness stays yours.** Mithaq proves your handlers behave under concurrency as their Rust code specifies; your unit tests verify that the code specifies what the business wants.
+| System | What is machine-proved | What remains unproved (the TCB) |
+|---|---|---|
+| **CompCert** (C compiler, Coq/Rocq) | Semantic preservation from CompCert C AST to assembly AST, plus a Menhir-generated LR(1) parser with a Coq correctness proof | External preprocessor (`cpp`), lexer, parts of C elaboration, external assembler (`as`) and linker (`ld`), Coq extraction and the OCaml compiler/runtime, and the assumption that physical CPU silicon matches the formal ISA model |
+| **seL4** (OS microkernel, Isabelle/HOL) | Functional correctness and security proofs of the ~10k-line C kernel, plus binary translation validation against compiled machine code on verified targets (RISC-V RV64 and select ARM configurations) | Early boot/initialization code (~1,200 lines), entry/exit and context-switch assembly (~300–600 lines), hardware and low-level cache/TLB assumptions, the C compiler on targets without binary verification, and the Isabelle/HOL proof kernel |
+| **AWS Cedar** (policy engine, Lean 4) | Authorization semantics, type safety, and static validator soundness in an executable **Lean 4** specification | The **production Rust engine** itself (linked to the Lean model via millions of differential random tests, not a proof), the Lean 4 kernel, and the host application's entity/attribute loader |
+| **TLA+** (distributed specs) | Safety and liveness invariants over a hand-written mathematical specification (bounded model checking via TLC, or proof-checked via TLAPS) | The production codebase, SQL queries, and database runtime—there is no verified compiler from TLA+ to production code (teams bridge the gap via review, tests, or post-hoc trace checking) |
+| **Mithaq** (concurrency verifier, Lean 4) | Soundness of `mithaq-check` (6,193 theorems in Lean 4) over unbounded concurrent histories given the store contract | The Rust symbolic tracer and exporter (`mithaq-planner`), store adapters (`mithaq-pg`, `mithaq-sqlite`), database engines (Postgres/SQLite), and the closed-world write boundary |
 
-### "Re-checks at commit just move the retries."
+Mithaq follows the same **verified-validator** trade-off as CompCert's register-allocator validator and AWS Cedar: prove the hardest, highest-leverage reasoning layer (unbounded concurrent interleavings across an entire application), print every remaining assumption by name on every passing check ([ASSUMPTIONS.md](ASSUMPTIONS.md)), and mechanically fence the unproved layers ([ARCHITECTURE.md](ARCHITECTURE.md#4-trusted-computing-base--verification-matrix)).
+
+Specifically, four failure modes sit outside the Lean proof. Here is how each is fenced today, what formally proving it would require, and why the boundary is drawn there:
+
+#### 7.1 The Rust tracer misses an execution path
+
+- **How Mithaq fences it today:**
+  - Every passing check explicitly names this boundary (`tracedPathsOnly` in [ASSUMPTIONS.md](ASSUMPTIONS.md)).
+  - Inside `#[deed]`, Mithaq enforces a **Rust compiler type fence**: stored fields and request inputs are opaque `Val<T>` / `Cond` stand-ins, not raw `i64`/`bool`. Plain Rust `if c.used < c.cap`, `match`, or `.unwrap()` are **compile errors** (enforced by `rustc` and tested by the compile-fail suite in `crates/mithaq/tests/ui/`).
+  - Every branch on stored or request data *must* go through Mithaq's `Cond`/`World` APIs, so the tracer's oracle tape systematically explores **both** outcomes—unlike fuzzing or unit tests. Loops over stored sets use bounded symbolic combinators (`for_each`, folds) rather than unrolling arbitrary row counts.
+  - Because the tracer executes the **exact same compiled Rust function** that runs in production, there is no separate TLA+ specification that drifts out of sync.
+- **What proving this layer would require—and the trade-off:**
+  - Formally proving that tracing arbitrary Rust functions never misses a path would require a **complete, mechanized formal semantics of Rust** (including `rustc`, MIR, trait resolution, and the borrow checker)—which does not exist.
+  - The alternative (inventing a tiny custom DSL with a verified parser and interpreter) would forfeit Rust's type system, editor tooling, crates, and ergonomics. Keeping the tracer in Rust behind a compiler type fence gives you real Rust while narrowing missed-path risk to ambient non-determinism outside `World` or tracer bugs.
+
+#### 7.2 The exported IR differs from actual application behavior
+
+- **How Mithaq fences it today:**
+  - Explicitly reported as `runsTheData` in [ASSUMPTIONS.md](ASSUMPTIONS.md)—and the one known 0.2 lowering mismatch is disclosed openly (`L2` in [ROADMAP-0.3.md](ROADMAP-0.3.md): storing a loop accumulator after `for line in req.lines`, prioritized #1 for 0.3).
+  - **Single source of truth (`PathLockPlan`) + Gate `S1`:** both the exported IR claims (`lockplan::ir`) and the Postgres SQL renderer (`lockplan_sql`) compile from the **same** `PathLockPlan`, and `lockplan_shadow.rs` verifies the store locks **at least** what the IR claims—never less.
+  - **Grammar & codec parity:** `spec/mithaq-ir-1.0.ebnf` generates both Rust and Lean codecs with an LL(1) proof, and `miq test` verifies byte-for-byte round-trip parity (`mithaq-check text-ir`).
+  - **Differential & mutation suites:** `differential.rs` runs compiled PL/pgSQL landings against the direct model landing on SmallBank and Courseware; `api_equivalence.rs` tests twin spellings; `miq test` runs 56 deeds and 144 `--controls` mutation variants verifying stripped protections are caught.
+- **What proving this layer would require—and the trade-off:**
+  - The Rust planner's optimization heuristics do **not** need to be proved: because `mithaq-check` re-verifies every proposed plan independently, a planner bug that chooses too weak a lock is **rejected at build time**, never silently passed. Keeping the planner unproved lets Mithaq iterate rapidly on narrower locks, lock-free routes, and 0.3 profile-guided replanning (PGO) without re-proving heuristics in Lean.
+  - Proving the *lowering* from Rust to IR once for all programs would again require formalizing Rust's semantics. Single-plan generation (`S1`), codec round-trips, and differential testing keep the gap small without freezing language expressiveness.
+
+#### 7.3 A store adapter incorrectly implements a lock or validation
+
+- **How Mithaq fences it today:**
+  - Explicitly reported as `valid` / `validCoop` and `ReadsAfterLocks` in [ASSUMPTIONS.md](ASSUMPTIONS.md).
+  - **Live `pg_locks` contract tests (`lock_contract.rs`):** inspect Postgres's real `pg_locks` view to confirm the runtime acquires the exact advisory and row locks the plan claims.
+  - **Deterministic two-connection forced-order race tests ([`tests/races`](../tests/races/src/lib.rs), `Conn::pause`):** pause Connection A mid-transaction and force Connection B to race it—asserting **both** that `Unprotected` reproduces the bug and `Planned` prevents it.
+  - **Startup schema validation (`Fault::Schema`):** `Store::connect` checks live `pg_catalog` tables, `UNIQUE` indexes, `CHECK` constraints, and foreign keys at boot so missing DB constraints fail loudly at startup.
+  - **Store-agnostic capability fence:** `the_planner_names_no_store` and `a_weak_keeper_gets_only_what_it_declares` guarantee the planner never credits a store for a lock or check its adapter did not declare.
+- **What proving this layer would require—and the trade-off:**
+  - Formally proving `mithaq-pg` end-to-end would require a **formal semantics of PostgreSQL itself** (~1.5M lines of C: MVCC snapshots, `pg_advisory_xact_lock`, row-lock modes, `SKIP LOCKED`, PL/pgSQL execution, and WAL crash recovery)—which does not exist.
+  - Proving against an explicit abstract store contract (`valid`) and pinning real Postgres and SQLite to that contract via `pg_locks`, `pg_catalog`, and `Conn::pause` race tests is the practical way to bring formal concurrency verification to real production databases.
+
+#### 7.4 Another service modifies database records without following the locking protocol
+
+- **Honest reality—and what Lean proves here:**
+  - Advisory locks are cooperative, and Mithaq models this explicitly: [ASSUMPTIONS.md](ASSUMPTIONS.md) distinguishes unconditional locks (`valid`) from cooperative advisory locks (`validCoop`). The Lean theorem `validCoop_is_valid` proves advisory locks recover full safety **if and only if** every writer into the locked granule follows the protocol (`othersRunTheirBodies`).
+  - If an uncoordinated external service executes a raw `INSERT INTO bookings` directly against Postgres, **no application-level locking protocol—neither Mithaq's nor hand-written `SELECT … FOR UPDATE`—can stop it.**
+- **What still holds against uncoordinated writers, and how to enforce the boundary:**
+  - **DB-enforced constraints hold against *every* client:** anything Mithaq delegates to Postgres `UNIQUE`, `CHECK` (e.g. `balance >= 0`, `used <= share` on `hooks::Pool`), or `FOREIGN KEY` is enforced by Postgres itself—even against raw `psql` writes.
+  - **Row locks & Trip-2 re-checks still protect keyed updates:** Postgres row locks serialize against raw `UPDATE`s on the same row, and commit-time re-checks catch rows modified between Trip 1 and Trip 2. The cooperative-lock gap is specifically **phantom/group advisory locks** against uncoordinated raw `INSERT`s.
+  - **Standard DB-level write ownership:** Mithaq keeps ordinary SQL tables so other services and analytics can **read** freely. Granting `INSERT`/`UPDATE`/`DELETE` on Mithaq-guarded tables *only* to the owning service's Postgres role—while giving other services `SELECT` or calling the owning service's API—turns `othersRunTheirBodies` into a database-enforced guarantee.
+- **The trade-off:** The only way to defend against arbitrary uncoordinated raw-SQL writers *without* DB write-ownership roles is `SERIALIZABLE` everywhere (abort storms under contention) or wrapping the database behind an opaque proprietary store (which kills direct SQL analytics and migrations).
+
+Finally, **business correctness stays yours:** Mithaq proves your commands behave under concurrency as their Rust code specifies; your unit tests (`Store::in_memory()`) verify that the code specifies what the business wants.
+
+### Q8. "Re-checks at commit just move the retries."
 
 Optimistic validation retries only when a concurrent writer actually mutated the read value in the narrow window between read and commit. Measured on a single hot promotion (`hot-cap`, 64 concurrent buyers):
 
@@ -66,7 +120,7 @@ Optimistic validation retries only when a concurrent writer actually mutated the
 
 When a single record truly becomes a hot spot, sharding the cap with `hooks::Pool` eliminates the single-row queue while keeping the exact total cap proved.
 
-### "It's a framework; we'd be locked in."
+### Q9. "It's a framework; we'd be locked in."
 
 Partly true: state-changing commands use Mithaq's `World` verbs instead of raw SQL, so migrating away means rewriting those command bodies. Three design choices bound the lock-in:
 
@@ -74,7 +128,7 @@ Partly true: state-changing commands use Mithaq's `World` verbs instead of raw S
 - Your database tables remain ordinary SQL tables owned by your migrations; Mithaq validates the schema at startup rather than wrapping it in opaque storage, so any other service or analytics tool reads them directly.
 - The entire Rust kit, IR specification, benchmarks, and tests are MIT-licensed.
 
-### "It refuses correct code."
+### Q10. "It refuses correct code."
 
 Sometimes, yes. `mithaq-check` is sound and intentionally incomplete: it uses a fixed library of decidable, machine-proved rules rather than an SMT solver, so it accepts only shapes covered by a proved rule.
 
