@@ -1,4 +1,4 @@
-//! The README's first example: a coupon with a cap, used by a handler written the obvious way.
+//! Keyed read-modify-write example: a coupon with a cap (referenced in the README's Verified PGO section).
 //!
 //! ```sh
 //! cargo run -q -p mithaq-cli --example use_coupon -- --out target/use-coupon

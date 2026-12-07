@@ -17,18 +17,18 @@ Double-booked rooms, overspent coupons, and overdrawn wallets pass unit tests be
 
 ## 60-second walkthrough
 
-Take the textbook check-then-act coupon race (`SELECT cap, used …` followed by `UPDATE coupons SET used = used + 1`). Under Postgres `READ COMMITTED`, two concurrent requests both observe `used = 0 < cap = 1` and both commit, landing `used = 2`. Hand-written `FOR UPDATE` works only until someone forgets it on a new endpoint; `SERIALIZABLE` replaces the bug with abort storms under load.
+Take the textbook double-booking race: check whether a room is free on a given day (`SELECT … FROM bookings WHERE room_id = $1 AND day = $2`), then `INSERT INTO bookings`. Even `SELECT … FOR UPDATE` fails here—when the room is free, **there is no row to lock**, so two concurrent requests both see 0 rows and both insert a booking. Engineers usually fall back to locking the entire parent `Room` row (blocking every other day of that room) or `SERIALIZABLE` (abort storms under load).
 
 ### 1. Write the handler in plain Rust
 
-With Mithaq, you write the handler with no locks and no retry loop ([`crates/mithaq-cli/examples/use_coupon.rs`](crates/mithaq-cli/examples/use_coupon.rs)):
+With Mithaq, you write the handler with no locks and no retry loop ([`crates/mithaq-cli/examples/book_room.rs`](crates/mithaq-cli/examples/book_room.rs)):
 
 ```rust
 #[deed] // marks a state-changing handler that Mithaq traces, protects, and verifies
-pub fn use_coupon(world: &World<Shop>, req: UseCoupon) -> Result<(), Refuse> {
-    let c = world.require(Coupon::key(req.coupon), Refuse::NoCoupon)?; // read by key, or refuse
-    world.ensure(c.used < c.cap, Refuse::CouponSpent)?;                // business guard
-    world.update(c, |c| c.used += 1);                                  // write applied at commit
+pub fn book_room(world: &World<Hotel>, req: BookRoom) -> Result<(), Refuse> {
+    let taken = world.get(Booking::filter(|b| b.room_id == req.room_id && b.day == req.day));
+    world.ensure(taken.is_empty(), Refuse::AlreadyBooked)?; // refuse if already booked
+    world.insert(Booking::new().id(req.id).room_id(req.room_id).day(req.day));
     Ok(())
 }
 ```
@@ -37,84 +37,76 @@ pub fn use_coupon(world: &World<Shop>, req: UseCoupon) -> Result<(), Refuse> {
 
 Running `miq` (Mithaq's CLI) executes two separate components in sequence:
 
-1. **Plan (Rust, untrusted):** traces every branch of `use_coupon`, proposes a narrow protection plan, and exports a small text IR of the handler's reads, guards, writes, and proposed protections.
+1. **Plan (Rust, untrusted):** traces every branch of `book_room`, derives the narrowest protection—an advisory group lock on `(room_id, day)` (e.g. `pg_advisory_xact_lock(hashtext('Booking|day|room'))`, taken only inside the commit statement)—and exports a small text IR of the handler's reads, guards, writes, and proposed lock.
 2. **Verify (Lean 4, trusted):** passes that IR to `mithaq-check` (the Lean 4–proved verifier binary), which checks the plan against every concurrent interleaving of every handler in the app and answers `ok` in **~3 ms**.
 
-Conceptually, here is what gets sent to `mithaq-check`—first for your planned handler, and second for an unprotected copy modeling bare `READ COMMITTED` SQL:
+Conceptually, here is what gets sent to `mithaq-check`—first for your planned handler, and second for an unprotected copy with the lock stripped out:
 
 ```text
 -- 1. Planned handler (sent by `miq check` -> ok in ~3 ms)
-handler use_coupon:
-  reads:        Coupon[req.coupon]
-  guards:       found;  coupon.used < coupon.cap
-  writes:       Coupon[req.coupon].used += 1
-  protections:  LOCK Coupon[req.coupon] at commit   # e.g. lock only this coupon row inside the commit statement, not while reading
-                + RECHECK read values at commit     # e.g. confirm `used` and `cap` didn't change since the read (retry if stale)
+handler book_room:
+  reads:        Booking where room_id == req.room_id && day == req.day
+  guards:       result is empty
+  writes:       INSERT Booking(req.id, req.room_id, req.day)
+  protections:  LOCK Booking(req.room_id, req.day) at commit   # e.g. Postgres advisory lock on (room_id, day); Monday never blocks Tuesday
 
--- 2. Unprotected control (sent by `miq check --controls` -> REFUSED: error[M0402])
-handler use_coupon (protections stripped, matching bare READ COMMITTED SQL):
-  reads:        Coupon[req.coupon]
-  guards:       found;  coupon.used < coupon.cap
-  writes:       Coupon[req.coupon].used += 1
+-- 2. Unprotected control (sent by `miq check --controls` -> REFUSED: error[M0403])
+handler book_room (lock stripped, matching bare READ COMMITTED SQL):
+  reads:        Booking where room_id == req.room_id && day == req.day
+  guards:       result is empty
+  writes:       INSERT Booking(req.id, req.room_id, req.day)
   protections:  NONE
 ```
 
 Running the normal build check verifies your planned handler (`whole` means every handler in the app checked together):
 
 ```text
-$ cargo run -q -p mithaq-cli --example use_coupon -- --out target/use-coupon
-$ miq check target/use-coupon
-ok       use_coupon
+$ cargo run -q -p mithaq-cli --example book_room -- --out target/book-room
+$ miq check target/book-room
+ok       book_room
 ok       whole
 deeds: 1 ok, 0 refused
 ```
 
 ### 3. See a refusal (`miq check --controls`)
 
-How do you see what a failure looks like—and know `mithaq-check` isn't a rubber stamp?
-
-- Adding `--controls` tells `miq` to also send synthetic copies of `use_coupon` with its derived protections stripped away, one by one and then together.
-- Because the planner gave `use_coupon` **two** defenses—a **commit-time key lock** (locking only `Coupon[req.coupon]` inside the final commit statement, e.g. via a Postgres row/advisory lock on that coupon ID, rather than holding a lock from the initial `SELECT`) and **commit-time read validation** (re-checking inside the commit that `used` and `cap` still match what the handler read, retrying if another request changed them)—removing *only one* still passes because the other still closes the race. Removing **both** leaves bare unprotected SQL, and `mithaq-check` refuses it with `error[M0402]`, mapping the race back onto your exact Rust lines:
+Adding `--controls` sends a synthetic copy of `book_room` with its derived `(room_id, day)` lock stripped away—modeling bare unprotected SQL. `mithaq-check` refuses it immediately with `error[M0403]`, mapping the phantom double-booking race back onto your exact Rust lines:
 
 ```text
-$ miq check target/use-coupon --controls
-ok       use_coupon
+$ miq check target/book-room --controls
+ok       book_room
 ok       whole
 controls (each a deed with one protection taken away, inside its whole design; a refusal is that protection doing its work):
-ok       use_coupon: without its validation
-ok       use_coupon: without its locks
-refused  use_coupon: without its locks and its validation
-error[M0402]: `use_coupon` decides on a `Coupon` and holds nothing
-  --> crates/mithaq-cli/examples/use_coupon.rs:45:5      deed use_coupon
+refused  book_room: without its locks
+error[M0403]: `book_room` selects `Booking` records that no lock can name
+  --> crates/mithaq-cli/examples/book_room.rs:50:5      deed book_room
    |
-45 | let c = world.require(Coupon::key(req.coupon), Refuse::NoCoupon)?;
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ read 0: read by key of `Coupon` {used, cap}, not held until the commit
+50 | let taken = world.get(Booking::filter(|b| b.room_id == req.room_id && b.day == req.day));
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ read 0: selection of `Booking`, not held until the commit
    |
-  ::: crates/mithaq-cli/examples/use_coupon.rs:48:5      precondition crates/mithaq-cli/examples/use_coupon.rs:48:11
+  ::: crates/mithaq-cli/examples/book_room.rs:51:5      precondition crates/mithaq-cli/examples/book_room.rs:51:11
    |
-48 | world.ensure(c.used < c.cap, Refuse::CouponSpent)?;
-   | --------------------------------------------------- precondition 1 `crates/mithaq-cli/examples/use_coupon.rs:48:11` decides on it
+51 | world.ensure(taken.is_empty(), Refuse::AlreadyBooked)?;
+   | ------------------------------------------------------- precondition 0 `crates/mithaq-cli/examples/book_room.rs:51:11` decides on it
    |
-   = note: the deeds of this catalog that write `Coupon`: use_coupon (crates/mithaq-cli/examples/use_coupon.rs:51)
+   = note: the deeds of this catalog that write `Booking`: book_room (crates/mithaq-cli/examples/book_room.rs:52)
    = interleaving (schematic: built from the rule, not a recorded run)
-       T1  use_coupon       use_coupon reads the Coupon and decides
-       T2  another request  another request changes that Coupon and commits
-       T3  use_coupon       use_coupon commits a decision made on the value it read at T1
-   = consequence: use_coupon decided on a value that changed before it committed (a check-then-act race).
+       T1  book_room        book_room selects the Booking records and decides on them
+       T2  another request  another request writes a Booking the selection would have found, and commits
+       T3  book_room        book_room commits a decision made on the records it found at T1
+   = consequence: book_room decided on a set of records that changed before it committed.
    = help, in order of preference:
-       1. read the record by its key: `world.get(Coupon::key(req.id))` or `world.require(Coupon::key(req.id), Refuse::NotFound)?`
-       2. put the condition in `world.ensure(cond, Refuse::..)?`, so the condition is checked again where the write lands
-       3. pin a selection by `==` to request values: `Coupon::filter(|r| r.owner_id == req.owner && r.day == req.day)`; the group of those fields is locked, nothing is declared
-   = rule: Isolation / readsFact (read 0)   closest strategy: readsNoFact   `miq explain M0402`
+       1. pin the selection by `==` on request values or on fields of a record read earlier; a comparison other than `==` (a range) pins nothing
+       2. for a lock keyed by a group field, mark it `#[group]` and lock with `world.lock(Booking::group(v))`
+       3. for children owned by a parent, mark the parent reference `#[owner]` and lock the owner with `world.hold(Owner::key(id))` or `world.lock(Owner::key(id))`
+   = rule: Isolation / notByKey (read 0)   closest strategy: confluent   `miq explain M0403`
+   = at:   precondition 0
+
+deeds: 1 ok, 0 refused
+controls: 1 broken variants refused, 0 ok
 ```
 
-Whenever a *real* handler lacks sufficient protection—whether from a missing guard in your Rust code, an unsupported shape, or a bug in the Rust planner itself—`mithaq-check` stops the build with this exact same diagnostic.
-
-> **Why keep *both* a lock and validation if either alone passes `mithaq-check`?**
-> "Narrowest" refers to **scope and hold time** (one coupon key, held only inside the commit statement—not the whole table and not across network round trips), not necessarily a single mechanism:
-> - **Validation** lets Trip 1 read the coupon lock-free across the network (re-checking inside the commit statement in case the row changed between read and commit).
-> - **The brief commit-time lock** avoids retry storms when many requests write the same coupon at once—pure optimistic validation without locks is sound (no overspend), but thrashes under write contention.
-> - Because the 0.2 planner sees only the code (not traffic rates), it emits the brief lock uniformly; `mithaq-check` *already* accepts validation-only (`ok use_coupon: without its locks`), and [0.3 Verified PGO](#verified-validator-split) will use production traffic profiles to drop the lock on read-heavy, rarely-written records (e.g. `Product.price`) and re-prove the lock-free plan before shipping.
+Whenever a *real* handler lacks sufficient protection—whether from a range predicate that no group lock can pin, a missing guard in your Rust code, or a bug in the Rust planner itself—`mithaq-check` stops the build with this exact same diagnostic.
 
 ### 4. Why proved safety runs faster than `FOR UPDATE`
 
@@ -153,9 +145,9 @@ Mithaq separates **optimization** from **soundness**, the same architecture used
 
 Because the planner is untrusted, it can search aggressively for lock-free routes, narrow group keys, or optimistic validations: a planner bug can hurt throughput or cause a refusal, but it can never pass a racy design.
 
-The same split enables **0.3 Verified Profile-Guided Protection (PGO)** ([ROADMAP-0.3.md](docs/ROADMAP-0.3.md#pillar-7-observability-and-verified-concurrency-pgo)), where production metrics guide offline replanning and `mithaq-check` proves the new plan before deployment:
+The same split enables **0.3 Verified Profile-Guided Protection (PGO)** ([ROADMAP-0.3.md](docs/ROADMAP-0.3.md#pillar-7-observability-and-verified-concurrency-pgo)), where production metrics guide offline replanning and `mithaq-check` proves the new plan before deployment. For a keyed read-modify-write such as [`examples/use_coupon.rs`](crates/mithaq-cli/examples/use_coupon.rs), 0.2 sees only the code (not traffic rates) and emits a brief commit-time key lock alongside commit-time read validation to avoid retry storms under write contention—yet `mithaq-check` *already* proves the lock-free validation-only plan safe (`miq check target/use-coupon --controls` reports `ok use_coupon: without its locks` and refuses only when both are removed). In 0.3, production profiles let the planner pick between those proved strategies per workload:
 
-| Measured in production | Default plan | Profile-guided plan (both proved safe) |
+| Measured in production | Default 0.2 plan | Profile-guided 0.3 plan (both proved safe) |
 |---|---|---|
 | `place_order` 10,000/s reads `Product.price`; `update_price` 1/hour writes it | `place_order` takes a shared lock on each product, queueing around rare price edits | `place_order` takes no lock and validates `price` at commit; only rare `update_price` locks |
 | `use_coupon` waits 41 ms at peak on one coupon row | single-record counter | cap sharded across parts via `hooks::Pool` |

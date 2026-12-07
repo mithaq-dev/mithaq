@@ -33,7 +33,7 @@ has every flag of `miq check`, grouped by task.
 | `src/lib.rs` | the library behind it, including `export_main`, which an application's `<package>-export` binary calls |
 | `src/diag.rs` | what `miq` says about a refusal: a stable code per (rule, lack), its page, and the refusal drawn on the source |
 | `src/parity.rs` | a byte-equality harness comparing two catalogs' exports |
-| `examples/` | small runnable examples, e.g. `use_coupon` from the README |
+| `examples/` | small runnable examples (`book_room` and `use_coupon` from the README) |
 | `tests/` | the command line's tests: diagnostics, the lock grid, well-formedness matrices, the sharded pool |
 
 ## Notes
