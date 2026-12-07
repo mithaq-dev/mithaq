@@ -2,29 +2,29 @@
 
 # Mithaq | ميثاق
 
-**Write database handlers in plain Rust. Mithaq derives the narrowest sound concurrency protection, proves it in milliseconds, and compiles each commit into a single database statement.**
+**Write state-changing commands in plain Rust. Mithaq derives the narrowest sound concurrency protection—across databases, object stores, and external gateways—and proves it in milliseconds.**
 
 Double-booked rooms, overspent coupons, and overdrawn wallets pass unit tests because tests run one request at a time. Mithaq moves concurrency verification out of code review and load tests into your build:
 
-- **Plain Rust, zero lock boilerplate:** write state-changing handlers as ordinary Rust functions (called *deeds*); Mithaq symbolically traces every branch and synthesizes the narrowest sound protection—a row/group lock, a commit-time re-check (e.g. a compare-and-swap / `WHERE` guard), or a lock-free route (e.g. an atomic `+= 1` under a `CHECK` constraint).
+- **Store-agnostic plain Rust, zero lock boilerplate:** write state-changing commands as ordinary Rust functions (called *deeds*) over any store or arena (SQL databases, object stores, payment gateways, or custom adapters); Mithaq symbolically traces every branch and synthesizes the narrowest sound protection each store supports—a narrow lock, a commit-time validation (e.g. CAS / conditional write), or a lock-free route (e.g. an atomic `+= 1` under a bound check).
 - **Lean 4–proved checker, zero SMT solver:** `mithaq-check` is a total, decidable verifier backed by 6,193 machine-checked theorems—no timeouts, no flaky seeds, **94 ms** across SmallBank, Courseware, and TPC-C.
-- **Two-trip Postgres commits & sharded counters:** locks are acquired inside a single commit statement—never held across network round trips—reaching **15×–103×** the throughput of hand-written `SELECT … FOR UPDATE` with zero invariant violations.
-- **Build-time contention & zero-PII traces:** inspect which handlers wait on each other before deploying, and log per-lock wait times, retries, and round trips in production while redacting request fields by default.
+- **Fast store execution (15×–103× on Postgres):** the Postgres adapter compiles each commit into a single statement—holding zero locks across network round trips—and ships sharded counters (`hooks::Pool`, splitting hot caps across multiple rows) with zero invariant violations.
+- **Build-time contention & zero-PII traces:** inspect which commands wait on each other before deploying, and log per-lock wait times, retries, and store round trips in production while redacting request fields by default.
 
 [Walkthrough](#60-second-walkthrough) · [Architecture](#architecture--theoretical-core) · [Quickstart](#quickstart) · [Benchmarks](#measured) · [Onboarding](docs/ONBOARDING.md) · [FAQ](docs/FAQ.md)
 
-> **0.2 alpha.** The soundness proof is complete and machine-checked. Two database adapters (called **keepers**) ship—Postgres and SQLite—`mithaq-check` ships as a prebuilt Linux x86_64 binary, and remaining limits are tracked in [known gaps](docs/PORTING-AND-GAP-REPORT.md#known-gaps-02-alpha). Issues and ideas are welcome; pull requests are not taken ([CONTRIBUTING.md](CONTRIBUTING.md)).
+> **0.2 alpha.** The soundness proof is complete and machine-checked. Store adapters (called **keepers**) ship for Postgres, SQLite, and object stores (`mithaq-objects`, plus outbox-backed external gateways); `mithaq-check` ships as a prebuilt Linux x86_64 binary, and remaining limits are tracked in [known gaps](docs/PORTING-AND-GAP-REPORT.md#known-gaps-02-alpha). Issues and ideas are welcome; pull requests are not taken ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## 60-second walkthrough
 
 Take the textbook double-booking race: check whether a room is free on a given day (`SELECT … FROM bookings WHERE room_id = $1 AND day = $2`), then `INSERT INTO bookings`. Even `SELECT … FOR UPDATE` fails here—when the room is free, **there is no row to lock**, so two concurrent requests both see 0 rows and both insert a booking. Engineers usually fall back to locking the entire parent `Room` row (blocking every other day of that room) or `SERIALIZABLE` (abort storms under load).
 
-### 1. Write the handler in plain Rust
+### 1. Write the command in plain Rust
 
-With Mithaq, you write the handler with no locks and no retry loop ([`crates/mithaq-cli/examples/book_room.rs`](crates/mithaq-cli/examples/book_room.rs)):
+With Mithaq, you write the command with no locks and no retry loop ([`crates/mithaq-cli/examples/book_room.rs`](crates/mithaq-cli/examples/book_room.rs)):
 
 ```rust
-#[deed] // marks a state-changing handler that Mithaq traces, protects, and verifies
+#[deed] // marks a state-changing command that Mithaq traces, protects, and verifies
 pub fn book_room(world: &World<Hotel>, req: BookRoom) -> Result<(), Refuse> {
     let taken = world.get(Booking::filter(|b| b.room_id == req.room_id && b.day == req.day));
     world.ensure(taken.is_empty(), Refuse::AlreadyBooked)?; // refuse if already booked
@@ -37,28 +37,28 @@ pub fn book_room(world: &World<Hotel>, req: BookRoom) -> Result<(), Refuse> {
 
 Running `miq` (Mithaq's CLI) executes two separate components in sequence:
 
-1. **Plan (Rust, untrusted):** traces every branch of `book_room`, derives the narrowest protection—an advisory group lock on `(room_id, day)` (e.g. `pg_advisory_xact_lock(hashtext('Booking|day|room'))`, taken only inside the commit statement)—and exports a small text IR of the handler's reads, guards, writes, and proposed lock.
-2. **Verify (Lean 4, trusted):** passes that IR to `mithaq-check` (the Lean 4–proved verifier binary), which checks the plan against every concurrent interleaving of every handler in the app and answers `ok` in **~3 ms**.
+1. **Plan (Rust, untrusted):** traces every branch of `book_room`, derives the narrowest protection—an advisory group lock on `(room_id, day)` (e.g. `pg_advisory_xact_lock(hashtext('Booking|day|room'))`, taken only inside the commit statement)—and exports a small text IR of the command's reads, guards, writes, and proposed lock.
+2. **Verify (Lean 4, trusted):** passes that IR to `mithaq-check` (the Lean 4–proved verifier binary), which checks the plan against every concurrent interleaving of every command in the app and answers `ok` in **~3 ms**.
 
-Conceptually, here is what gets sent to `mithaq-check`—first for your planned handler, and second for an unprotected copy with the lock stripped out:
+Conceptually, here is what gets sent to `mithaq-check`—first for your planned command, and second for an unprotected copy with the lock stripped out:
 
 ```text
--- 1. Planned handler (sent by `miq check` -> ok in ~3 ms)
-handler book_room:
+-- 1. Planned command (sent by `miq check` -> ok in ~3 ms)
+command book_room:
   reads:        Booking where room_id == req.room_id && day == req.day
   guards:       result is empty
   writes:       INSERT Booking(req.id, req.room_id, req.day)
   protections:  LOCK Booking(req.room_id, req.day) at commit   # e.g. Postgres advisory lock on (room_id, day); Monday never blocks Tuesday
 
 -- 2. Unprotected control (sent by `miq check --controls` -> REFUSED: error[M0403])
-handler book_room (lock stripped, matching bare READ COMMITTED SQL):
+command book_room (lock stripped, matching bare READ COMMITTED SQL):
   reads:        Booking where room_id == req.room_id && day == req.day
   guards:       result is empty
   writes:       INSERT Booking(req.id, req.room_id, req.day)
   protections:  NONE
 ```
 
-Running the normal build check verifies your planned handler (`whole` means every handler in the app checked together):
+Running the normal build check verifies your planned command (`whole` means every command in the app checked together):
 
 ```text
 $ cargo run -q -p mithaq-cli --example book_room -- --out target/book-room
@@ -106,11 +106,11 @@ deeds: 1 ok, 0 refused
 controls: 1 broken variants refused, 0 ok
 ```
 
-Whenever a *real* handler lacks sufficient protection—whether from a range predicate that no group lock can pin, a missing guard in your Rust code, or a bug in the Rust planner itself—`mithaq-check` stops the build with this exact same diagnostic.
+Whenever a *real* command lacks sufficient protection—whether from a range predicate that no group lock can pin, a missing guard in your Rust code, or a bug in the Rust planner itself—`mithaq-check` stops the build with this exact same diagnostic.
 
 ### 4. Why proved safety runs faster than `FOR UPDATE`
 
-Proving concurrency safety does not slow the database down—it removes the lock-across-RTT and coarse-lock bottlenecks that stall hand-written transactions (durable Postgres 18.7, `fsync = on`, 64 concurrent workers, [full tables below](#measured)):
+On Postgres, proving concurrency safety does not slow the database down—it removes the lock-across-RTT and coarse-lock bottlenecks that stall hand-written transactions (durable Postgres 18.7, `fsync = on`, 64 concurrent workers, [full tables below](#measured)):
 
 | Scenario | Hand-written `FOR UPDATE` | **Mithaq (proved)** | Speedup | Violations / failed |
 |---|---:|---:|---:|---:|
@@ -128,9 +128,9 @@ Three runtime choices drive those numbers:
 ### Verified-validator split
 
 ```text
-your handlers (Rust) ──trace & plan──▶ IR: reads, guards, writes, plan ──▶ mithaq-check (Lean 4) ──▶ ok / REFUSED
+your commands (Rust) ──trace & plan──▶ IR: reads, guards, writes, plan ──▶ mithaq-check (Lean 4) ──▶ ok / REFUSED
         │             (untrusted Rust)          (mithaq-ir 1.0)                     ▲
-        └── compiled 2-trip commit ──▶ keeper (Postgres / SQLite)                   └── proved sound: 6,193 theorems
+        └── store execution ──▶ keeper (Postgres / SQLite / objects / gateways)     └── proved sound: 6,193 theorems
 ```
 
 Mithaq separates **optimization** from **soundness**, the same architecture used wherever an aggressive compiler or solver must be trusted:
@@ -156,24 +156,24 @@ The same split enables **0.3 Verified Profile-Guided Protection (PGO)** ([ROADMA
 
 - **Decidable by construction:** `mithaq-check` is a single total Lean 4 function compiled to a 10.0 MiB native binary—no Z3, no external solver, no timeout knob. It verifies a closed library of syntactic proof strategies across three protection families (**pessimistic** locking, **optimistic** commit-time validation, **structural** constraints & monotonicity) and eight orthogonal rule families (*WellFormedness*, *InvariantPreservation*, *LockingDiscipline*, *Isolation*, *DeclarationConformance*, *Idempotence*, *Sagas*, *ConstraintEnforcement*).
 - **End-to-end safety theorems (unbounded concurrent histories):**
-  - `checked_design_is_kept_forever` & `check_ok_gives_one_guarantee`: if `mithaq-check` returns `ok`, then on every finite or infinite valid store history with any number of concurrent clients, every committed decision matches what its handler would decide on the commit-time state (commit order is a serial order up to explicitly declared tolerances, e.g. a read you explicitly mark as allowed to tolerate bounded staleness).
+  - `checked_design_is_kept_forever` & `check_ok_gives_one_guarantee`: if `mithaq-check` returns `ok`, then on every finite or infinite valid store history with any number of concurrent clients, every committed decision matches what its command would decide on the commit-time state (commit order is a serial order up to explicitly declared tolerances, e.g. a read you explicitly mark as allowed to tolerate bounded staleness).
   - `check_ok_gives_retries`: under keyed idempotency (e.g. a client-supplied idempotency key on a payment or booking request), retries observe the stored first answer or fail with `keyReused` if the payload changed.
-- **Proof footprint:** **314** pure Lean 4 modules (`Init`/`Std` only) · **45,993** constants · **6,193** public theorems · **0** `sorry` / `admit` / `native_decide` · every constant audited to depend strictly on `{propext, Quot.sound, Classical.choice}` and re-checked by Lean's independent `leanchecker` before each release. Checking all 15 handlers of SmallBank, Courseware, and TPC-C together takes **94 ms**.
-- **Trusted computing base (TCB):** the proof covers `mithaq-check` against the formal store contract (`valid`) and the named hypotheses reported on every pass ([docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md)). The Rust symbolic tracer, exporter, database keepers, and outbox relay are tested rather than proved—backed by deterministic two-connection race tests (`Conn::pause` pauses one connection mid-transaction so another races it; [`tests/races`](tests/races/src/lib.rs)), store/IR parity tests, and startup schema validation. During the alpha, the Lean source is private and available to reviewers on request.
+- **Proof footprint:** **314** pure Lean 4 modules (`Init`/`Std` only) · **45,993** constants · **6,193** public theorems · **0** `sorry` / `admit` / `native_decide` · every constant audited to depend strictly on `{propext, Quot.sound, Classical.choice}` and re-checked by Lean's independent `leanchecker` before each release. Checking all 15 commands of SmallBank, Courseware, and TPC-C together takes **94 ms**.
+- **Trusted computing base (TCB):** the proof covers `mithaq-check` against the formal store contract (`valid`) and the named hypotheses reported on every pass ([docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md)). The Rust symbolic tracer, exporter, store keepers, and outbox relay are tested rather than proved—backed by deterministic two-connection race tests (`Conn::pause` pauses one connection mid-transaction so another races it; [`tests/races`](tests/races/src/lib.rs)), store/IR parity tests, and startup schema validation. During the alpha, the Lean source is private and available to reviewers on request.
 
 ### Systems engineering highlights
 
 - **Symbolic tracing of real Rust:** `#[deed]` functions execute on symbolic inputs against a recording `World` to extract every branch's reads, guards, and writes—no separate TLA+ spec that drifts from production code.
 - **Compiled 2-trip Postgres commits:** each traced path compiles once to a reusable PL/pgSQL commit statement that acquires sorted advisory/row locks, re-checks guards, and applies updates atomically in one RTT.
-- **Phantom-free group locks & static deadlock freedom:** equality predicates like `b.room_id == req.room && b.day == req.day` synthesize advisory group locks that block concurrent inserts (so two concurrent bookings for the same room and day can't both see "0 rows" and both insert); all lock acquisitions follow a canonical top-down order statically checked against cycles (`M0305`/`M0306`).
-- **Lock-free monotonicity:** atomic deltas (`+=`/`-=`), database `#[check]` / `#[unique]` constraints, and insert-only versioned lookups pass with zero locks and zero lock contention (e.g. crediting a wallet with `balance += amount`, debiting under `#[check(balance >= 0)]`, or claiming a unique key via `#[unique]`).
-- **Store-agnostic capability offers (`ArenaOffer`):** neither planner nor checker hardcodes any database (enforced by `the_planner_names_no_store`); each keeper declares what it supports (e.g. Postgres offers row/advisory locks and `CHECK` constraints, while an object store offers only optimistic CAS/unique writes), and cross-store writes to payment gateways or object stores run via a transactional outbox (`mithaq_outbox`) + background relay.
+- **Phantom-free group locks & static deadlock freedom:** equality predicates like `b.room_id == req.room_id && b.day == req.day` synthesize advisory group locks that block concurrent inserts (so two concurrent bookings for the same room and day can't both see "0 rows" and both insert); all lock acquisitions follow a canonical top-down order statically checked against cycles (`M0305`/`M0306`).
+- **Lock-free monotonicity:** atomic deltas (`+=`/`-=`), store-enforced `#[check]` / `#[unique]` constraints, and insert-only versioned lookups pass with zero locks and zero lock contention (e.g. crediting a wallet with `balance += amount`, debiting under `#[check(balance >= 0)]`, or claiming a unique key via `#[unique]`).
+- **Store-agnostic capability offers (`ArenaOffer`):** neither planner nor checker hardcodes any store (enforced by `the_planner_names_no_store`); each keeper declares what it supports (e.g. Postgres offers row/advisory locks and `CHECK` constraints, while an object store offers only optimistic CAS/unique writes), and cross-store writes to payment gateways or object stores run via a transactional outbox (`mithaq_outbox`) + background relay.
 
 Deep dive into the Lean 4 kernel model, 3-phase lock synthesizer, and TCB matrix: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ## Build-time contention & production observability
 
-Before running a load test, `miq contention` inspects your app's lock plan to expose which handlers wait on each other and which keys will become hot:
+Before running a load test, `miq contention` inspects your app's lock plan to expose which commands wait on each other and which keys will become hot:
 
 ```text
 $ miq contention venue-desk
@@ -181,10 +181,10 @@ book_room <-> set_coupon_cap: Coupon row, Coupon#row, clause|coupon_below_used
 SAME Coupon row: book_room (id = request.coupon)     # a rush on one coupon queues on it
 ```
 
-- `book_room <-> set_coupon_cap`: these two handlers contend on the same coupon row and cap guard when run concurrently.
+- `book_room <-> set_coupon_cap`: these two commands contend on the same coupon row and cap guard when run concurrently.
 - `SAME Coupon row`: concurrent `book_room` calls targeting the same coupon ID serialize on that coupon—flagging upfront where a sharded `hooks::Pool` pays off.
 
-In production, attach an observer once at startup—no manual instrumentation inside any handler:
+In production, attach an observer once at startup—no manual instrumentation inside any command:
 
 ```rust
 let app = Shop::connect(pool).observed_by(Log).await?;
@@ -195,7 +195,7 @@ deed=redeem decided=case:ok landing=compiled attempts=1 trips=4 took=1981us lock
 deed=redeem decided=refused:Exhausted landing=- attempts=1 trips=1 took=55us locks=[] logged=[coupon:c1,amount:300]
 ```
 
-Every call logs its decision, execution path, attempts, database round trips (1 trip / 0 locks on a business refusal; 2 trips on steady-state commits after initial statement setup), per-lock wait times, and request fields. Request fields are redacted by default so secrets and PII never leak—only fields marked `#[logged]` are emitted:
+Every call logs its decision, execution path, attempts, store round trips (1 trip / 0 locks on a business refusal; 2 trips on steady-state Postgres commits after initial statement setup), per-lock wait times, and request fields. Request fields are redacted by default so secrets and PII never leak—only fields marked `#[logged]` are emitted:
 
 ```rust
 #[derive(Request)]
@@ -213,7 +213,7 @@ Requires **Rust 1.82+** and **Linux x86_64** for the prebuilt `mithaq-check` bin
 ```sh
 scripts/get-mithaq-check.sh                # download & checksum-verify mithaq-check into ~/.local/bin
 cargo install --path crates/mithaq-cli     # install `miq`
-miq check venue-desk                       # export and verify the 7-handler benchmark app
+miq check venue-desk                       # export and verify the 7-command benchmark app
 ```
 
 ```text
@@ -284,7 +284,7 @@ Measured on one laptop-class machine (Intel Core 5 210H, 12 threads, NVMe SSD, L
 
 | Group | Documents |
 |---|---|
-| **Start Here** | [ONBOARDING.md](docs/ONBOARDING.md) (first handler in 10 min, idioms, lock-free playbook) · [FAQ.md](docs/FAQ.md) (objections & trade-offs) · [CHECKER.md](docs/CHECKER.md) (install & platforms) · [COMPARED.md](docs/COMPARED.md) (vs. hand-written SQL, TLA+, SSI, Temporal) |
+| **Start Here** | [ONBOARDING.md](docs/ONBOARDING.md) (first command in 10 min, idioms, lock-free playbook) · [FAQ.md](docs/FAQ.md) (objections & trade-offs) · [CHECKER.md](docs/CHECKER.md) (install & platforms) · [COMPARED.md](docs/COMPARED.md) (vs. hand-written SQL, TLA+, SSI, Temporal) |
 | **Theory & Systems** | [ARCHITECTURE.md](docs/ARCHITECTURE.md) (Lean 4 core, 3-phase lock planner, 2-trip Postgres, TCB matrix) · [ASSUMPTIONS.md](docs/ASSUMPTIONS.md) (named store & relay hypotheses) · [MITHAQ-IR.md](docs/MITHAQ-IR.md) (`mithaq-ir 1.0` & checker CLI) · [ROADMAP-0.3.md](docs/ROADMAP-0.3.md) (0.2 limits & 0.3 plan) |
 | **Guides & Reference** | [MULTI-STORE-AND-OUTBOX.md](docs/MULTI-STORE-AND-OUTBOX.md) (gateways, webhooks, `mithaq-objects`, relay) · [KEEPERS-AND-ADAPTERS.md](docs/KEEPERS-AND-ADAPTERS.md) (`mithaq-pg`, `mithaq-sqlite`, custom keepers) · [PORTING-AND-GAP-REPORT.md](docs/PORTING-AND-GAP-REPORT.md) · [DESIGNING-FOR-MITHAQ.md](docs/DESIGNING-FOR-MITHAQ.md) · [TESTING.md](docs/TESTING.md) · [GLOSSARY.md](docs/GLOSSARY.md) |
 
