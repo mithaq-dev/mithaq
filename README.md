@@ -8,7 +8,7 @@ Double-booked rooms, overspent coupons, and overdrawn wallets pass unit tests be
 
 - **Store-agnostic plain Rust, zero lock boilerplate:** write state-changing commands as ordinary Rust functions (called *deeds*) over any store or arena (SQL databases, object stores, payment gateways, or custom adapters); Mithaq symbolically traces every branch and synthesizes the narrowest sound protection each store supports—a narrow lock, a commit-time validation (e.g. CAS / conditional write), or a lock-free route (e.g. an atomic `+= 1` under a bound check).
 - **Lean 4–proved checker, zero SMT solver:** `mithaq-check` is a total, decidable verifier backed by 6,193 machine-checked theorems—no timeouts, no flaky seeds, **94 ms** across SmallBank, Courseware, and TPC-C.
-- **Fast store execution (15×–103× on Postgres):** the Postgres adapter compiles each commit into a single statement—holding zero locks across network round trips—and ships sharded counters (`hooks::Pool`, splitting hot caps across multiple rows) with zero invariant violations.
+- **Fast store execution (5×–15× vs. `FOR UPDATE` on Postgres):** the Postgres adapter compiles each commit into a single statement—holding zero locks across network round trips—and includes opt-in sharded counters (`hooks::Pool`, splitting hot caps across multiple rows to reach up to **12,905 takes/s**) with zero invariant violations.
 - **Build-time contention & zero-PII traces:** inspect which commands wait on each other before deploying, and log per-lock wait times, retries, and store round trips in production while redacting request fields by default.
 
 [Walkthrough](#60-second-walkthrough) · [Architecture](#architecture--theoretical-core) · [Quickstart](#quickstart) · [Benchmarks](#measured) · [Onboarding](docs/ONBOARDING.md) · [FAQ](docs/FAQ.md)
@@ -112,11 +112,12 @@ Whenever a *real* command lacks sufficient protection—whether from a range pre
 
 On Postgres, proving concurrency safety does not slow the database down—it removes the lock-across-RTT and coarse-lock bottlenecks that stall hand-written transactions (durable Postgres 18.7, `fsync = on`, 64 concurrent workers, [full tables below](#measured)):
 
-| Scenario | Hand-written `FOR UPDATE` | **Mithaq (proved)** | Speedup | Violations / failed |
+| Scenario (same schema unless noted) | Hand-written `FOR UPDATE` | **Mithaq (proved)** | Speedup | Violations / failed |
 |---|---:|---:|---:|---:|
 | `cloud` (5 ms RTT, 20 rooms, 4 hot coupons) | 322 req/s | **4,863 req/s** | **15×** | **0 / 0** |
 | `flash-sale` (1 ms RTT, 4 rooms, 2 promo codes) | 268 req/s | **2,016 req/s** | **7.5×** | **0 / 0** |
-| `hot-cap` (sharded counter `hooks::Pool`, 16 / 64 parts) | 125 takes/s | **4,868 / 12,905 takes/s** | **39× / 103×** | **0 / 0** |
+| `hot-cap` (single-row, 1 ms RTT, 5,000 uses) | 125 takes/s | **650 takes/s** | **5.2×** | **0 / 0** |
+| `hot-cap` + opt-in `hooks::Pool` (sharded, 16 / 64 parts) | — *(single-row above)* | **4,868 / 12,905 takes/s** | *sharded* | **0 / 0** |
 
 Three runtime choices drive those numbers:
 - **Two round trips, zero locks across the network:** hand-written transactions pay one RTT per statement (9 trips for a booking) and hold row locks across every subsequent RTT; Mithaq takes one snapshot read trip, then one compiled commit statement that locks, re-checks, and writes atomically.
@@ -267,7 +268,7 @@ Measured on one laptop-class machine (Intel Core 5 210H, 12 threads, NVMe SSD, L
 | Mithaq, single-record deed | 7.7 s | 650 | 0.2 s | 1,361 | 0 | 0 |
 | **Mithaq, `hooks::Pool` (16 parts)** | **1.0 s** | **4,868** | 0.6 s | 64 | **0** | **0** |
 
-*Takeaway:* holding one row only for the commit statement gives 5× (`650/s`); sharding with `hooks::Pool` gives 39× at 16 parts and **12,905 takes/s (103×)** at 64 parts, with an exact cap of 5,000.
+*Takeaway:* apples-to-apples on one row, holding the lock only for the commit statement gives **5.2×** (`650/s` vs. `125/s`, slowest take `0.2 s` vs. `38.9 s`); opting into sharded `hooks::Pool` parts removes the single-row queue, reaching **4,868 takes/s** at 16 parts (**7.5×** over Mithaq's single-row command) and **12,905 takes/s** at 64 parts, with an exact cap of 5,000.
 
 ### `mithaq-check` latency (medians of 31 runs)
 
