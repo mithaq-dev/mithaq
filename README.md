@@ -7,7 +7,7 @@
 Double-booked rooms, overspent coupons, and overdrawn wallets pass unit tests because tests run one request at a time. Mithaq moves concurrency verification into your build:
 
 - **Store-agnostic plain Rust:** write commands (*deeds*) over any store or arena (SQL databases, object stores, payment gateways, or custom adapters); Mithaq traces every branch and synthesizes locks, commit-time validations, or lock-free routes.
-- **Lean 4–proved checker, zero SMT:** `mithaq-check` is a total, decidable verifier backed by **6,193 theorems**—no timeouts, no flaky seeds, **94 ms** across SmallBank, Courseware, and TPC-C.
+- **Unbounded verification in milliseconds (zero SMT):** proves safety for *any* number of clients, records, and steps—unlike bounded model checkers (e.g. 3 clients, depth 10)—backed by **6,193 Lean 4 theorems**, with no solver timeouts or flaky seeds (**94 ms** across SmallBank, Courseware, and TPC-C).
 - **Fast Postgres execution (5×–15× vs. `FOR UPDATE`):** compiles every commit into one statement—zero locks held across network RTTs—plus opt-in sharded counters (`hooks::Pool`, up to **12,905 takes/s**).
 - **Build-time contention & zero-PII traces:** inspect waiting command pairs before deploy, and log lock waits, retries, and store trips while redacting request fields by default.
 
@@ -42,7 +42,7 @@ pub fn book_room(world: &World<Hotel>, req: BookRoom) -> Result<(), Refuse> {
 Running `miq` (Mithaq's CLI) executes two separate components:
 
 1. **Plan (Rust, untrusted):** traces every branch of `book_room`, derives an advisory group lock on `(room_id, day)` (e.g. `pg_advisory_xact_lock(hashtext('Booking|day|room'))`), and exports a small text IR.
-2. **Verify (Lean 4, trusted):** passes that IR to `mithaq-check`, which verifies every concurrent interleaving across the whole app in **~3 ms**.
+2. **Verify (Lean 4, trusted):** passes that IR to `mithaq-check`, which verifies **unbounded** concurrent interleavings (any number of clients and records, without state-space exploration) in **~3 ms**.
 
 Here is conceptually what gets sent to `mithaq-check`—planned vs. unprotected:
 
@@ -175,6 +175,7 @@ A planner bug can hurt throughput or cause a refusal, but it can never pass a ra
 | Proof hygiene | **0** `sorry` / `admit` / `native_decide` · axioms strictly `{propext, Quot.sound, Classical.choice}` |
 | Strategy & rule coverage | 3 protection families (**pessimistic**, **optimistic**, **structural**) · 8 orthogonal rule families |
 | Independent re-check | Lean's `leanchecker` + generated axiom audit before every release |
+| Guarantee scope | **Unbounded** — any number of clients, records, and finite or infinite steps (not bounded state exploration) |
 | Verification speed | **94 ms** for all 15 commands of SmallBank, Courseware, and TPC-C |
 
 - **Unbounded safety (`checked_design_is_kept_forever`, `check_ok_gives_one_guarantee`):** on every valid history with any number of concurrent clients, every committed decision matches the commit-time state (serializable up to declared tolerances, e.g. an explicitly allowed bounded-stale read).
