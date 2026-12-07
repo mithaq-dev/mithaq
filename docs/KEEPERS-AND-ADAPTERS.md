@@ -25,7 +25,7 @@ This guide is for engineers running Mithaq on SQLite or another backend, and for
 | **store** | PostgreSQL | SQLite, a file or in memory | a map in the process |
 | **declare** | `#[store(keeper = postgres)]` (the default) | `#[store(keeper = sqlite)]` | any store |
 | **open** | `Shop::connect(pool)` | `Shop::sqlite("shop.db")`, `Shop::sqlite_in_memory()` | `Shop::in_memory()` |
-| **how a request commits** | one read round trip, then one commit statement that takes the planned locks, re-checks and writes | one `BEGIN IMMEDIATE` transaction in WAL mode: the database's single write lock is held from the first read to the commit | one request at a time |
+| **how a request commits** | one read round trip, then one auto-compiled PL/pgSQL statement (`land_<hash>`) that takes planned locks, re-checks, and writes ([details](ARCHITECTURE.md#stage-5-how-postgres-compiles-any-command-into-one-commit-statement-vs-sqlite-begin-immediate)) | one `BEGIN IMMEDIATE` transaction in WAL mode: the database's single write lock is held from the first read to the commit | one request at a time |
 | **locks it offers** | all five forms, as row locks and advisory locks: requests on different records run together | all five forms, each met by the one write lock: one writer at a time, whatever the plan | none needed |
 | **validations** | read, precondition, read-set and granule validation; version and parent-version compare-and-set | read, precondition, read-set and granule validation | — |
 | **constraints** | unique keys (partial ones too), foreign keys | unique keys, foreign keys | checked in memory |

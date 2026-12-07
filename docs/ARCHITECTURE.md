@@ -250,11 +250,13 @@ keeper provides a `Keeper { name, offer, tables, view }` whose `Offer` (`realize
 - `a_weak_keeper_gets_only_what_it_declares` confirms a minimal keeper receives zero unoffered
   mechanisms ([KEEPERS-AND-ADAPTERS.md](KEEPERS-AND-ADAPTERS.md)).
 
-#### Stage 5: Two-trip compiled Postgres commits vs. SQLite `BEGIN IMMEDIATE`
+#### Stage 5: How Postgres compiles any command into one commit statement (vs. SQLite `BEGIN IMMEDIATE`)
 
-Hand-written Postgres transactions pay one network RTT per statement (9 trips for a coupon
-booking) and hold row locks across every subsequent RTT. Mithaq collapses every Postgres deed into
-**two round trips**, holding zero locks across the network:
+This mechanism is general across **every** Postgres `#[deed]` command—not special-cased to one
+benchmark. Hand-written Postgres transactions pay one network RTT per statement (9 trips for a
+coupon booking) and hold row locks across every subsequent RTT. Mithaq separates decision logic
+(lock-free in Rust) from state commit (one compiled Postgres statement), holding zero locks across
+the network:
 
 ```text
 Client / mithaq-pg                              PostgreSQL
@@ -263,8 +265,8 @@ Client / mithaq-pg                              PostgreSQL
    run Rust deed on real   ◀─ rows ───────────  if business refusal → return immediately (1 trip, 0 locks)
    values; select path P
 
-2. Trip 2 (compiled land)  ── land_<hash>() ──▶ BEGIN (inside single compiled PL/pgSQL function)
-                                                ├─ 1. lock_pass: sorted pg_advisory_xact_lock[_shared]
+2. Trip 2 (compiled land)  ── SELECT ─────────▶ single implicit transaction inside land_<hash>($1..$6)
+                              land_<hash>(...)  ├─ 1. lock_pass: sorted pg_advisory_xact_lock[_shared]
                                                 │     (e.g. Booking|day|room; Wait on try 1, Try on retry)
                                                 ├─ 2. sorted_row_locks: per-table ORDER BY key FOR <mode>
                                                 ├─ 3. commit-time re-checks into row vars r1, r2, ..
@@ -273,6 +275,45 @@ Client / mithaq-pg                              PostgreSQL
                                                 └─ 5. INSERT into mithaq_outbox (if cross-store effect)
                            ◀─ Ok(answer) ─────  COMMIT (all locks released after 1 statement)
 ```
+
+- **Concrete generated function (`book_room`):** once Trip 1 picks a branch, `shape(body)` replaces
+  all concrete request values with six typed array parameters (`_u uuid[]`, `_z timestamptz[]`,
+  `_d date[]`, `_i int8[]`, `_t text[]`, `_b boolean[]`, `crates/mithaq-pg/src/conn.rs:123`):
+
+  ```sql
+  -- Auto-created once per branch shape (idempotent under concurrent startup):
+  CREATE FUNCTION land_a3f9c012e8b47109d2c5f01a(
+    _u uuid[], _z timestamptz[], _d date[], _i int8[], _t text[], _b boolean[]
+  ) RETURNS void LANGUAGE plpgsql AS $f$
+  BEGIN
+    PERFORM pg_advisory_xact_lock(
+      hashtext(concat_ws('|', 'Booking', coalesce(_i[1]::text, '\N'), coalesce(_i[2]::text, '\N')))
+    );
+    IF EXISTS (SELECT 1 FROM bookings WHERE room_id = _i[2] AND day = _i[1]) THEN
+      RAISE EXCEPTION 'recheck:book_room';
+    END IF;
+    INSERT INTO bookings (id, room_id, day) VALUES (_i[3], _i[2], _i[1]);
+  END $f$;
+
+  -- Every steady-state commit is a single prepared call:
+  SELECT land_a3f9c012e8b47109d2c5f01a('{}', '{}', '{}', '{20261210, 5, 9001}', '{}', '{}');
+  ```
+
+- **Content-addressed hash & lifecycle (zero manual SQL or migrations):**
+  1. **Build time (`miq check`):** no Postgres functions are created; `mithaq-check` verifies only the abstract IR.
+  2. **App startup (`Shop::connect`):** traces the catalog in memory, computes the lock plan, and validates the live Postgres schema—still no `CREATE FUNCTION`.
+  3. **Request #1 (first time a branch shape runs):** `mithaq-runtime::fast` calls `template::template` to compile the branch into a reusable `Template` cached in process memory (`crates/mithaq-pg/src/template.rs`). The function name is `land_<24_hex>` = first 12 bytes of `SHA-256("{declare}\n{parameterized_body}")` (`conn.rs:1107-1108`). The connection checks its local `FUNCS` set; on a miss, it sends one idempotent `DO $c$ BEGIN CREATE FUNCTION …; EXCEPTION WHEN duplicate_function OR unique_violation THEN NULL; END $c$` and prepares `SELECT land_<hash>($1..$6)`.
+  4. **Requests #2..N:** zero SQL generation, zero `CREATE FUNCTION`, zero `PREPARE`—just Trip 1 (lock-free snapshot read) + Trip 2 (`SELECT land_<hash>($1..$6)`).
+- **Schema placement, rolling deploys, & operations:**
+  - **Regular schema (not `pg_temp`):** `pg_temp` functions are private to one backend session and break under PgBouncer transaction pooling. Creating `land_<hash>` in the active schema lets Connection #1 install it once for the entire pool and all app instances.
+  - **Bounded catalog size & safe rolling deploys:** because `<hash>` hashes the *parameterized template* (never request values), the count of `land_*` functions scales strictly with distinct command branch shapes (~10–20 for `venue-desk`), never with traffic. During rolling deploys, old and new pods run side-by-side (`land_<v1_hash>` vs. `land_<v2_hash>`) without colliding.
+  - **Timed observer twin (`land_<hash>_t`):** when `.observed_by(...)` is attached, `mithaq-pg` compiles a parallel instrumented function `land_<hash>_t` that records `clock_timestamp()` per lock wait (`conn.rs:1259`), keeping untimed connections overhead-free.
+  - **Permissions & cleanup:** the Postgres role needs `CREATE` privilege on its target schema (or a dedicated schema in `search_path`). Stale `land_<old_hash>` rows left after deploys are tiny (~1 KB in `pg_proc`, O(1) indexed lookup, zero runtime cost) and can be pruned during deploy/maintenance windows once old pods have drained.
+- **Single-statement fallback & dependent reads:** when a declared scan or value read depends on an
+  un-templatized request input (`template.rs:328-337`), `mithaq-pg` renders the exact same lock →
+  re-check → write sequence as an inline `DO $$ BEGIN … END $$` block—still one commit statement
+  with zero locks across network RTTs. Sequential read-after-read chains take extra lock-free read
+  trips during Trip 1 while keeping Trip 2 a single statement.
 
 - **Retry safety (`Take::Try`):** on a retry that already holds pre-acquired locks, `lock_pass`
   uses `pg_try_advisory_xact_lock[_shared]`; if a newly discovered key sorts before a held key and
