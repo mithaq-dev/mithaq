@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 
 use crate::model::{Expr, Value};
 
-use crate::stored::{Instant, Stored};
+use crate::stored::{Date, Instant, Stored};
 use crate::sym::HasSym;
 use crate::val::{IntoVal, Val};
 
@@ -72,7 +72,7 @@ macro_rules! scalar_answer {
     )*};
 }
 
-scalar_answer!(i64, bool, String, Instant);
+scalar_answer!(i64, bool, String, Instant, Date);
 #[cfg(feature = "uuid")]
 scalar_answer!(uuid::Uuid);
 

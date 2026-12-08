@@ -146,13 +146,14 @@ mod api_tests;
 // ---------------------------------------------------------------------------
 
 pub use mithaq_macros::{
-    app, deed, deed_fn, kind, opaque, store, Answer, Finite, Item, Rejection, Request, Stored,
+    app, deed, deed_fn, kind, message, opaque, store, Answer, Finite, Item, Rejection, Request,
+    Stored,
 };
 
 pub use handles::{
-    All, Assign, Direct, ExclusiveLock, FreeTarget, Get, Group, Grouped, Held, KindView, LockMode,
-    LockShared, Many, One, Owned, OwnedSel, Pinned, Query, Rec, Sel, SharedLock, SharedPinned,
-    Target, Whole, WrittenAsAWhole,
+    All, AsSel, Assign, Direct, ExclusiveLock, FreeTarget, Get, Group, Grouped, Held, KindView,
+    LockMode, LockShared, Many, One, Owned, OwnedSel, Pinned, Query, Rec, Sel, SharedLock,
+    SharedPinned, Target, Whole, WrittenAsAWhole,
 };
 pub use items::Items;
 pub use model::Value;
@@ -160,18 +161,18 @@ pub use reply::{Answer, IntoSym, Out, Tree};
 pub use run::{ensure, require, Filter};
 pub use schema::{
     AppSchema, AppSpec, DeedOf, EachDeed, Field, FieldProvided, IndexSchema, IntoRecord, KeeperKind, KindKey,
-    KindSchema, KindSpec, NewRecord, Outside, Promises, RefMode, RefSchema, ReferenceTarget, SetSpec, StoreDef,
-    UniqueSchema,
+    KindSchema, KindSpec, MessageKind, NewRecord, Outside, Promises, RefMode, RefSchema, ReferenceTarget,
+    SetSpec, StoreDef, UniqueSchema,
 };
 pub use snapshot::{ReadStale, SNAPSHOT};
-pub use stored::{Arithmetic, FreshId, Instant, Ordered, Stored};
+pub use stored::{Arithmetic, Date, FreshId, Instant, Ordered, Stored};
 pub use sym::{HasSym, Item, List, OptSym, Req, Request, Slot, Sym};
 pub use table::with_run;
 pub use val::{lit, CaseVal, Cond, IntoOptVal, IntoVal, OptValExt, Val};
 pub use values::Finite;
 pub use world::{
-    Arena, Deed, Isolation, IsolationError, IsolationViolation, Kind, KindOps, Named, Never,
-    RefPolicy, Rejection, StoredBy, World,
+    Arena, Deed, Folded, Isolation, IsolationError, IsolationViolation, Kind, KindOps, Named, Never,
+    Record as FoldRecord, RefPolicy, Rejection, StoredBy, World,
 };
 
 /// Advanced outbox, saga, state-machine, pool, and fencing-relay hooks.
@@ -206,12 +207,12 @@ pub mod hooks {
 /// ```
 pub mod prelude {
     pub use crate::{
-        app, deed, deed_fn, hooks, kind, lit, opaque, rec, store, Answer, AppSchema, AppSpec,
-        Arithmetic, Cond, Deed, Field, Filter, Finite, FreshId, Group, HasSym, Held, Instant,
-        IntoOptVal, IntoRecord, IntoVal, Isolation, IsolationError, Item, Items, KeeperKind, Kind, KindKey,
-        KindOps, KindSchema, KindSpec, List, Never, NewRecord, OptSym, OptValExt, Ordered, Out, OwnedSel,
-        Query, Rec, Rejection, Req, Request, Sel, SetSpec, StoreDef, Stored, Sym, Val, Whole,
-        World, Arena,
+        app, deed, deed_fn, hooks, kind, lit, message, opaque, rec, store, Answer, AppSchema, AppSpec,
+        Arithmetic, AsSel, Cond, Date, Deed, Field, Filter, Finite, FoldRecord, Folded, FreshId,
+        Group, HasSym, Held, Instant, IntoOptVal, IntoRecord, IntoVal, Isolation, IsolationError,
+        Item, Items, KeeperKind, Kind, KindKey, KindOps, KindSchema, KindSpec, List, MessageKind,
+        Never, NewRecord, OptSym, OptValExt, Ordered, Out, OwnedSel, Query, Rec, Rejection, Req,
+        Request, Sel, SetSpec, StoreDef, Stored, Sym, Val, Whole, World, Arena,
     };
 }
 
@@ -446,6 +447,74 @@ macro_rules! stored_newtype {
 
             fn from_value(v: &$crate::Value) -> ::core::option::Option<$name> {
                 v.as_int().map(|us| $name($crate::Instant(us)))
+            }
+        }
+
+        impl $crate::Ordered for $name {}
+
+        impl $crate::ops::EqOp<$name> for $crate::Val<$name> {
+            type Output = $crate::Cond;
+            fn op_eq(&self, rhs: &$name) -> $crate::Cond {
+                self.equals(*rhs)
+            }
+            fn op_ne(&self, rhs: &$name) -> $crate::Cond {
+                self.not_equals(*rhs)
+            }
+        }
+
+        impl $crate::ops::EqOp<$crate::Val<$name>> for $name {
+            type Output = $crate::Cond;
+            fn op_eq(&self, rhs: &$crate::Val<$name>) -> $crate::Cond {
+                $crate::lit(*self).equals(*rhs)
+            }
+            fn op_ne(&self, rhs: &$crate::Val<$name>) -> $crate::Cond {
+                $crate::lit(*self).not_equals(*rhs)
+            }
+        }
+
+        impl $crate::ops::OrdOp<$name> for $crate::Val<$name> {
+            type Output = $crate::Cond;
+            fn op_lt(&self, rhs: &$name) -> $crate::Cond {
+                self.less(*rhs)
+            }
+            fn op_le(&self, rhs: &$name) -> $crate::Cond {
+                self.less_eq(*rhs)
+            }
+            fn op_gt(&self, rhs: &$name) -> $crate::Cond {
+                self.greater(*rhs)
+            }
+            fn op_ge(&self, rhs: &$name) -> $crate::Cond {
+                self.greater_eq(*rhs)
+            }
+        }
+
+        impl $crate::ops::OrdOp<$crate::Val<$name>> for $name {
+            type Output = $crate::Cond;
+            fn op_lt(&self, rhs: &$crate::Val<$name>) -> $crate::Cond {
+                $crate::lit(*self).less(*rhs)
+            }
+            fn op_le(&self, rhs: &$crate::Val<$name>) -> $crate::Cond {
+                $crate::lit(*self).less_eq(*rhs)
+            }
+            fn op_gt(&self, rhs: &$crate::Val<$name>) -> $crate::Cond {
+                $crate::lit(*self).greater(*rhs)
+            }
+            fn op_ge(&self, rhs: &$crate::Val<$name>) -> $crate::Cond {
+                $crate::lit(*self).greater_eq(*rhs)
+            }
+        }
+    };
+    ($name:ident ( Date )) => {
+        impl $crate::Stored for $name {
+            type Owned = $name;
+            const TY: $crate::inspect::Ty = $crate::inspect::Ty::Date;
+
+            fn to_value(&self) -> $crate::Value {
+                $crate::Value::Int((self.0).0)
+            }
+
+            fn from_value(v: &$crate::Value) -> ::core::option::Option<$name> {
+                v.as_int().map(|us| $name($crate::Date(us)))
             }
         }
 

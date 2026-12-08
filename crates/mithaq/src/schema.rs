@@ -205,6 +205,9 @@ pub trait KindKey: Kind {
 )]
 pub trait ReferenceTarget<Found>: KindKey {}
 
+/// Marker trait implemented by `#[mithaq::message]` kinds (fire-and-forget post-commit bells).
+pub trait MessageKind: Kind {}
+
 /// Full 0.2 kind metadata implemented by `#[mithaq::kind]`.
 pub trait KindSpec: KindKey {
     /// Static schema metadata used to derive deployment tables, uniques, and foreign keys.
@@ -220,6 +223,7 @@ pub trait KindSpec: KindKey {
         Self::SCHEMA
             .references
             .iter()
+            .filter(|r| r.field_slice.len() == 1)
             .filter_map(|r| match r.mode {
                 RefMode::Plain => None,
                 RefMode::Enforced { .. } => Some(RefPolicy {

@@ -212,6 +212,147 @@ fn parse_reference_attr(a: &syn::Attribute) -> syn::Result<RefAttr> {
     Ok(RefAttr { to, mode })
 }
 
+struct StructRefAttr {
+    cols: Vec<Ident>,
+    to: Path,
+    target_cols: Option<Vec<Ident>>,
+    mode: RefAttrMode,
+}
+
+fn parse_struct_reference_attr(a: &syn::Attribute) -> syn::Result<StructRefAttr> {
+    let ts: TS = a.parse_args()?;
+    let mut cols: Option<Vec<Ident>> = None;
+    let mut to: Option<Path> = None;
+    let mut target_cols: Option<Vec<Ident>> = None;
+    let mut enforced = false;
+    let mut deferred = false;
+    let mut may_be_gone = false;
+
+    let parser = |input: ParseStream| -> syn::Result<()> {
+        while !input.is_empty() {
+            let key: Ident = input.parse()?;
+            match key.to_string().as_str() {
+                "cols" => {
+                    let _: Token![=] = input.parse()?;
+                    let content;
+                    syn::parenthesized!(content in input);
+                    let list: Punctuated<Ident, Token![,]> = Punctuated::parse_terminated(&content)?;
+                    let v: Vec<Ident> = list.into_iter().collect();
+                    if v.is_empty() {
+                        return Err(syn::Error::new_spanned(&key, "#[reference(cols = (..))]: expected at least one field"));
+                    }
+                    cols = Some(v);
+                }
+                "to" => {
+                    let _: Token![=] = input.parse()?;
+                    to = Some(input.parse()?);
+                    if input.peek(syn::token::Paren) {
+                        let content;
+                        syn::parenthesized!(content in input);
+                        let list: Punctuated<Ident, Token![,]> = Punctuated::parse_terminated(&content)?;
+                        let v: Vec<Ident> = list.into_iter().collect();
+                        if v.is_empty() {
+                            return Err(syn::Error::new_spanned(&key, "#[reference(to = Target(..))]: expected at least one target column"));
+                        }
+                        target_cols = Some(v);
+                    }
+                }
+                "enforced" => enforced = true,
+                "deferred" => deferred = true,
+                "may_be_gone" => may_be_gone = true,
+                other => {
+                    return Err(syn::Error::new_spanned(
+                        &key,
+                        format!("#[reference(..)]: unknown option `{other}` (expected `cols = (a, b)`, `to = Kind` or `to = Kind(x, y)`, `enforced`, `deferred`, or `may_be_gone`)"),
+                    ));
+                }
+            }
+            if input.peek(Token![,]) {
+                let _: Token![,] = input.parse()?;
+            }
+        }
+        Ok(())
+    };
+    syn::parse::Parser::parse2(parser, ts)?;
+    let Some(cols) = cols else {
+        return Err(syn::Error::new_spanned(a, "struct-level #[reference(..)]: missing `cols = (a, b)`"));
+    };
+    let Some(to) = to else {
+        return Err(syn::Error::new_spanned(a, "struct-level #[reference(..)]: missing `to = Kind`"));
+    };
+    if let Some(ref tc) = target_cols {
+        if tc.len() != cols.len() {
+            return Err(syn::Error::new_spanned(
+                a,
+                format!("#[reference(..)]: `cols` has {} fields but `to` specifies {} target columns", cols.len(), tc.len()),
+            ));
+        }
+    }
+    if enforced && may_be_gone {
+        return Err(syn::Error::new_spanned(a, "#[reference(..)]: cannot specify both `enforced` and `may_be_gone`"));
+    }
+    if deferred && !enforced {
+        return Err(syn::Error::new_spanned(a, "#[reference(..)]: `deferred` requires `enforced`"));
+    }
+    let mode = if enforced {
+        RefAttrMode::Enforced { deferred }
+    } else if may_be_gone {
+        RefAttrMode::MayBeGone
+    } else {
+        RefAttrMode::Plain
+    };
+    Ok(StructRefAttr { cols, to, target_cols, mode })
+}
+
+fn expr_to_sql_pred(e: &Expr) -> String {
+    match e {
+        Expr::Paren(p) => format!("({})", expr_to_sql_pred(&p.expr)),
+        Expr::Group(g) => expr_to_sql_pred(&g.expr),
+        Expr::Binary(b) => {
+            let l = expr_to_sql_pred(&b.left);
+            let r = expr_to_sql_pred(&b.right);
+            match b.op {
+                syn::BinOp::And(_) => format!("({l} AND {r})"),
+                syn::BinOp::Or(_) => format!("({l} OR {r})"),
+                syn::BinOp::Eq(_) => format!("({l} = {r})"),
+                syn::BinOp::Ne(_) => format!("({l} <> {r})"),
+                syn::BinOp::Lt(_) => format!("({l} < {r})"),
+                syn::BinOp::Le(_) => format!("({l} <= {r})"),
+                syn::BinOp::Gt(_) => format!("({l} > {r})"),
+                syn::BinOp::Ge(_) => format!("({l} >= {r})"),
+                _ => e.to_token_stream().to_string(),
+            }
+        }
+        Expr::Unary(u) if matches!(u.op, syn::UnOp::Not(_)) => {
+            format!("(NOT {})", expr_to_sql_pred(&u.expr))
+        }
+        Expr::MethodCall(m) if m.args.is_empty() => {
+            let recv = expr_to_sql_pred(&m.receiver);
+            match m.method.to_string().as_str() {
+                "is_none" => format!("({recv} IS NULL)"),
+                "is_some" => format!("({recv} IS NOT NULL)"),
+                _ => e.to_token_stream().to_string(),
+            }
+        }
+        Expr::Path(p) => {
+            if p.path.segments.len() >= 2 {
+                // Finite enum variant `Status::Open` -> `'open'`
+                let variant = p.path.segments.last().unwrap().ident.to_string();
+                format!("'{}'", snake(&variant))
+            } else {
+                p.path.segments[0].ident.to_string()
+            }
+        }
+        Expr::Lit(l) => match &l.lit {
+            syn::Lit::Str(s) => format!("'{}'", s.value().replace('\'', "''")),
+            syn::Lit::Bool(b) => if b.value { "true".into() } else { "false".into() },
+            syn::Lit::Int(i) => i.to_string(),
+            _ => e.to_token_stream().to_string(),
+        },
+        _ => e.to_token_stream().to_string(),
+    }
+}
+
 fn parse_struct_unique(a: &syn::Attribute) -> syn::Result<UniqueAttr> {
     let ts: TS = a.parse_args()?;
     let parser = |input: ParseStream| -> syn::Result<UniqueAttr> {
@@ -255,8 +396,11 @@ fn parse_struct_unique(a: &syn::Attribute) -> syn::Result<UniqueAttr> {
                 let _: Token![,] = input.parse()?;
             }
         }
-        if fields.is_empty() && expr.is_none() {
-            return Err(syn::Error::new_spanned(a, "#[unique(..)] requires at least one field or `by = fn_name(field)`"));
+        if fields.is_empty() && expr.is_none() && when.is_none() {
+            return Err(syn::Error::new_spanned(
+                a,
+                "#[unique(..)] requires at least one field, `by = fn_name(field)`, or `when = cond`",
+            ));
         }
         Ok(UniqueAttr { fields, expr, when })
     };
@@ -391,6 +535,7 @@ pub fn kind(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut struct_uniques = Vec::new();
     let mut struct_indexes = Vec::new();
     let mut struct_checks = Vec::new();
+    let mut struct_refs = Vec::new();
     let mut plain_struct_attrs = Vec::new();
     for a in &s.attrs {
         if a.path().is_ident("unique") {
@@ -406,6 +551,11 @@ pub fn kind(attr: TokenStream, item: TokenStream) -> TokenStream {
         } else if a.path().is_ident("check") {
             match parse_struct_check(a) {
                 Ok(c) => struct_checks.push(c),
+                Err(e) => return e.to_compile_error().into(),
+            }
+        } else if a.path().is_ident("reference") {
+            match parse_struct_reference_attr(a) {
+                Ok(r) => struct_refs.push(r),
                 Err(e) => return e.to_compile_error().into(),
             }
         } else {
@@ -734,7 +884,7 @@ pub fn kind(attr: TokenStream, item: TokenStream) -> TokenStream {
         };
         let when_opt = match &u.when {
             Some(w) => {
-                let s = w.to_token_stream().to_string();
+                let s = expr_to_sql_pred(w);
                 offer_cols.push(format!("where {s}"));
                 quote!(::core::option::Option::Some(#s))
             }
@@ -838,6 +988,7 @@ pub fn kind(attr: TokenStream, item: TokenStream) -> TokenStream {
                     .unwrap();
                 unique_methods.push(quote! {
                     /// Lookup descriptor matching the unique constraint.
+                    #[allow(unused_variables)]
                     #[track_caller]
                     pub fn #mname(#(#params),*) -> ::mithaq::Query<#name, ::mithaq::One> {
                         #(#binds)*
@@ -942,6 +1093,45 @@ pub fn kind(attr: TokenStream, item: TokenStream) -> TokenStream {
                 }
             });
         }
+    }
+
+    for r in &struct_refs {
+        for ci in &r.cols {
+            if !fs.iter().any(|f| f.ident == *ci) {
+                return syn::Error::new_spanned(ci, format!("#[reference(..)]: `{name_str}` has no field `{ci}`"))
+                    .to_compile_error()
+                    .into();
+            }
+        }
+        let col_lits: Vec<String> = r.cols.iter().map(|i| i.to_string()).collect();
+        let first_col = col_lits[0].clone();
+        let to = &r.to;
+        let target_name = to
+            .segments
+            .last()
+            .map(|s| s.ident.to_string())
+            .unwrap_or_default();
+        let target_key_ts = match &r.target_cols {
+            Some(tc) => {
+                let t_lits: Vec<String> = tc.iter().map(|i| i.to_string()).collect();
+                quote!(&[#(#t_lits),*])
+            }
+            None => quote!(<#to as ::mithaq::Kind>::INFO.key),
+        };
+        let mode_ts = match r.mode {
+            RefAttrMode::Plain => quote!(::mithaq::RefMode::Plain),
+            RefAttrMode::Enforced { deferred } => quote!(::mithaq::RefMode::Enforced { deferred: #deferred }),
+            RefAttrMode::MayBeGone => quote!(::mithaq::RefMode::MayBeGone),
+        };
+        ref_schema_entries.push(quote! {
+            ::mithaq::RefSchema {
+                field: #first_col,
+                field_slice: &[#(#col_lits),*],
+                target_kind: #target_name,
+                target_key: #target_key_ts,
+                mode: #mode_ts,
+            }
+        });
     }
 
     // #[check(expr, refuses = Refuse::Variant)] -> generated ConstraintDef types!

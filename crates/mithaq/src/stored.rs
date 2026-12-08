@@ -214,6 +214,100 @@ impl Stored for Instant {
 
 impl Ordered for Instant {}
 
+/// Microseconds in one UTC calendar day.
+const DAY_MICROS: i64 = 86_400_000_000;
+
+/// A UTC calendar day stored as PostgreSQL `DATE` (represented internally as microseconds at
+/// `00:00:00 UTC` since the Unix epoch `1970-01-01`).
+///
+/// Implements [`Stored`] (`Ty::Date`) and [`Ordered`], so calendar dates can be stored in
+/// `#[kind]` structs, passed in `#[derive(Request)]` / `#[derive(Answer)]` types, wrapped in
+/// `#[derive(Stored)]` newtypes, and compared with `==`, `!=`, `<`, `<=`, `>`, `>=`, `.min()`,
+/// and `.max()` inside deeds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Date(pub i64);
+
+impl Date {
+    /// Constructs a [`Date`] from a proleptic Gregorian `(year, month, day)`.
+    ///
+    /// Panics if `month` is outside `1..=12` or `day` is outside `1..=31`.
+    pub const fn from_ymd(year: i32, month: u8, day: u8) -> Self {
+        assert!(month >= 1 && month <= 12, "month out of range 1..=12");
+        assert!(day >= 1 && day <= 31, "day out of range 1..=31");
+        // Howard Hinnant's civil-from-days inverse algorithm (proleptic Gregorian, exact for all i32 years).
+        let y = year as i64 - if month <= 2 { 1 } else { 0 };
+        let era = if y >= 0 { y } else { y - 399 } / 400;
+        let yoe = y - era * 400;
+        let m = month as i64;
+        let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day as i64 - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146_097 + doe - 719_468;
+        Date(days * DAY_MICROS)
+    }
+
+    /// Constructs a [`Date`] from whole days since `1970-01-01`.
+    pub const fn from_unix_days(days: i64) -> Self {
+        Date(days * DAY_MICROS)
+    }
+
+    /// Constructs a [`Date`] from microseconds at UTC midnight since `1970-01-01`.
+    pub const fn from_micros(us: i64) -> Self {
+        Date(us.div_euclid(DAY_MICROS) * DAY_MICROS)
+    }
+
+    /// Returns whole days since `1970-01-01`.
+    pub const fn as_unix_days(self) -> i64 {
+        self.0.div_euclid(DAY_MICROS)
+    }
+
+    /// Returns microseconds at UTC midnight since `1970-01-01`.
+    pub const fn as_micros(self) -> i64 {
+        self.0
+    }
+
+    /// Adds `days` calendar days to this date.
+    pub const fn add_days(self, days: i64) -> Self {
+        Date(self.0 + days * DAY_MICROS)
+    }
+
+    /// Returns the proleptic Gregorian `(year, month, day)`.
+    pub const fn to_ymd(self) -> (i32, u8, u8) {
+        let z = self.as_unix_days() + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = y + if m <= 2 { 1 } else { 0 };
+        (year as i32, m as u8, d as u8)
+    }
+}
+
+impl std::fmt::Display for Date {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (y, m, d) = self.to_ymd();
+        write!(f, "{y:04}-{m:02}-{d:02}")
+    }
+}
+
+impl Stored for Date {
+    type Owned = Date;
+    const TY: Ty = Ty::Date;
+
+    fn to_value(&self) -> Value {
+        Value::Int(self.0)
+    }
+
+    fn from_value(v: &Value) -> Option<Date> {
+        v.as_int().map(Date)
+    }
+}
+
+impl Ordered for Date {}
+
 #[cfg(feature = "uuid")]
 impl Stored for uuid::Uuid {
     type Owned = uuid::Uuid;

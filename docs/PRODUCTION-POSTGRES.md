@@ -288,7 +288,7 @@ See **[LISTEN-AND-NOTIFY.md](LISTEN-AND-NOTIFY.md)** for the full deep dive (PgB
 All telemetry dependencies are **off by default** (`default = []` in `mithaq-pg` and `mithaq-runtime`) and enabled via Cargo features:
 
 ```toml
-mithaq-pg = { version = "0.2.0-alpha.4", features = ["tracing", "otel", "metrics"] }
+mithaq-pg = { version = "0.2.0-alpha.5", features = ["tracing", "otel", "metrics"] }
 ```
 
 - **`TelemetryObserver`** ([`observe.rs`](../crates/mithaq-runtime/src/observe.rs#L174-L240), [`relay.rs`](../crates/mithaq-pg/src/relay.rs#L148-L244)): implements both `Observer` (attach via `.observed_by(TelemetryObserver::new())`) and `RelayObserver` (attach via `app.relay().observed_by(TelemetryObserver::new())`). Configure `.with_lock_waits(bool)`, `.slow_lock_threshold(Duration)` (default `100ms`), and `.db_system(&'static str)` (default `"postgresql"`).

@@ -8,7 +8,7 @@
 use crate::model::{CmpOp, Expr, Value};
 use crate::values::Finite;
 
-use crate::stored::{Instant, Ordered, Stored};
+use crate::stored::{Date, Instant, Ordered, Stored};
 use crate::val::{cmp_cond, lit, CaseVal, Cond, IntoVal, Val};
 
 pub use crate::val::NoneValue;
@@ -74,7 +74,7 @@ macro_rules! eq_val_plain {
     )*};
 }
 
-eq_val_plain!(i64, bool, String, Instant);
+eq_val_plain!(i64, bool, String, Instant, Date);
 #[cfg(feature = "uuid")]
 eq_val_plain!(uuid::Uuid);
 
@@ -347,6 +347,38 @@ impl OrdOp<Val<Instant>> for Instant {
         cmp_cond(Expr::Lit(Value::Int(self.0)), CmpOp::Gt, rhs.to_expr())
     }
     fn op_ge(&self, rhs: &Val<Instant>) -> Cond {
+        cmp_cond(Expr::Lit(Value::Int(self.0)), CmpOp::Ge, rhs.to_expr())
+    }
+}
+
+impl OrdOp<Date> for Val<Date> {
+    type Output = Cond;
+    fn op_lt(&self, rhs: &Date) -> Cond {
+        cmp_cond(self.to_expr(), CmpOp::Lt, Expr::Lit(Value::Int(rhs.0)))
+    }
+    fn op_le(&self, rhs: &Date) -> Cond {
+        cmp_cond(self.to_expr(), CmpOp::Le, Expr::Lit(Value::Int(rhs.0)))
+    }
+    fn op_gt(&self, rhs: &Date) -> Cond {
+        cmp_cond(self.to_expr(), CmpOp::Gt, Expr::Lit(Value::Int(rhs.0)))
+    }
+    fn op_ge(&self, rhs: &Date) -> Cond {
+        cmp_cond(self.to_expr(), CmpOp::Ge, Expr::Lit(Value::Int(rhs.0)))
+    }
+}
+
+impl OrdOp<Val<Date>> for Date {
+    type Output = Cond;
+    fn op_lt(&self, rhs: &Val<Date>) -> Cond {
+        cmp_cond(Expr::Lit(Value::Int(self.0)), CmpOp::Lt, rhs.to_expr())
+    }
+    fn op_le(&self, rhs: &Val<Date>) -> Cond {
+        cmp_cond(Expr::Lit(Value::Int(self.0)), CmpOp::Le, rhs.to_expr())
+    }
+    fn op_gt(&self, rhs: &Val<Date>) -> Cond {
+        cmp_cond(Expr::Lit(Value::Int(self.0)), CmpOp::Gt, rhs.to_expr())
+    }
+    fn op_ge(&self, rhs: &Val<Date>) -> Cond {
         cmp_cond(Expr::Lit(Value::Int(self.0)), CmpOp::Ge, rhs.to_expr())
     }
 }

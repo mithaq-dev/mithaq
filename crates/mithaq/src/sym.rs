@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use crate::model::{Expr, Value};
 use crate::values::Ty;
 
-use crate::stored::{Instant, Stored};
+use crate::stored::{Date, Instant, Stored};
 use crate::val::{Cond, Val};
 
 /// Symbolic twin of an optional composite request field (`Option<NestedRequest>`,
@@ -259,7 +259,7 @@ macro_rules! scalar_request {
     )*};
 }
 
-scalar_request!(i64, bool, String, Instant);
+scalar_request!(i64, bool, String, Instant, Date);
 #[cfg(feature = "uuid")]
 scalar_request!(uuid::Uuid);
 
@@ -386,7 +386,9 @@ impl<I: HasSym> List<I> {
     pub fn len(&self) -> crate::val::Val<i64> {
         let list = self.list_expr();
         match &list {
-            Expr::Lit(Value::List(rows)) if rows.iter().all(|r| matches!(r, Value::List(_))) => {
+            Expr::Lit(Value::List(rows)) | Expr::Call { val: Some(Value::List(rows)), .. }
+                if rows.iter().all(|r| matches!(r, Value::List(_))) =>
+            {
                 crate::val::Val::from_expr(Expr::Lit(Value::Int(rows.len() as i64)))
             }
             _ => crate::val::Val::from_expr(Expr::Call {
@@ -405,16 +407,36 @@ impl<I: HasSym> List<I> {
 }
 
 impl<I: Item> List<I> {
+    /// Builds a computed `List<I>` from an expression (e.g., `Folded::into_list`), using `name`
+    /// for its symbolic stand-in item slots during tracing.
+    pub(crate) fn from_computed(name: &str, expr: Expr) -> Self {
+        let mut shape = Vec::new();
+        I::slots(&format!("{name}[*]"), &mut shape);
+        let mut inputs = shape.into_iter().map(|s| Expr::Input(s.name));
+        let (slot, _scope) = crate::table::alloc(expr);
+        List {
+            each: I::build(&mut inputs),
+            slot,
+            #[cfg(debug_assertions)]
+            scope: _scope,
+            _p: PhantomData,
+        }
+    }
+
     fn concrete_rows(&self) -> Option<Vec<I::Sym>> {
         match self.list_expr() {
-            Expr::Lit(Value::List(rows)) if rows.iter().all(|r| matches!(r, Value::List(_))) => Some(
-                rows.into_iter()
-                    .map(|r| {
-                        let Value::List(vs) = r else { unreachable!() };
-                        I::build(&mut vs.into_iter().map(Expr::Lit))
-                    })
-                    .collect(),
-            ),
+            Expr::Lit(Value::List(rows)) | Expr::Call { val: Some(Value::List(rows)), .. }
+                if rows.iter().all(|r| matches!(r, Value::List(_))) =>
+            {
+                Some(
+                    rows.into_iter()
+                        .map(|r| {
+                            let Value::List(vs) = r else { unreachable!() };
+                            I::build(&mut vs.into_iter().map(Expr::Lit))
+                        })
+                        .collect(),
+                )
+            }
             _ => None,
         }
     }

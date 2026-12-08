@@ -214,16 +214,16 @@ fn read_pool_queries_pipeline_injection_and_bulkhead() {
     pg.psql(
         "read_pool_db",
         "
-        CREATE ROLE almfkr_ro LOGIN;
-        GRANT CONNECT ON DATABASE read_pool_db TO almfkr_ro;
-        GRANT USAGE ON SCHEMA public TO almfkr_ro;
-        GRANT SELECT ON items TO almfkr_ro;
-        REVOKE INSERT, UPDATE, DELETE ON items FROM almfkr_ro;
+        CREATE ROLE app_ro LOGIN;
+        GRANT CONNECT ON DATABASE read_pool_db TO app_ro;
+        GRANT USAGE ON SCHEMA public TO app_ro;
+        GRANT SELECT ON items TO app_ro;
+        REVOKE INSERT, UPDATE, DELETE ON items FROM app_ro;
         ",
     );
 
     let url = pg.url("read_pool_db");
-    let ro_url = url.replace("user=mithaq", "user=almfkr_ro");
+    let ro_url = url.replace("user=mithaq", "user=app_ro");
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

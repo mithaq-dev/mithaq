@@ -160,7 +160,7 @@ fn cast_of_expr(e: &Expr) -> Option<String> {
 /// model stores; every other column is read in its own type (decoded in its own binary form).
 pub fn read_col(kind: &str, field: &str, col: &str) -> String {
     match ty_of(kind, field) {
-        Ty::Text | Ty::Enum if cast_of(kind, field).is_some() => format!("({col})::text"),
+        Ty::Text | Ty::Enum | Ty::Raw if cast_of(kind, field).is_some() => format!("({col})::text"),
         _ => col.to_string(),
     }
 }
@@ -968,7 +968,13 @@ impl Pg<'_> {
                 let ty = ty_of(&sel.kind, f);
                 let cell = format!("({ar_alias}.j ->> {})", quote(f));
                 // a duration's as-read text is its microseconds (`as_read_text`), not an interval
-                let typed = if ty == Ty::Duration { format!("(interval '1 microsecond' * {cell}::int8)") } else { as_read_cell(ty, &cell) };
+                let typed = if ty == Ty::Duration {
+                    format!("(interval '1 microsecond' * {cell}::int8)")
+                } else if let Some(c) = cast_of(&sel.kind, f) {
+                    format!("({cell})::{c}")
+                } else {
+                    as_read_cell(ty, &cell)
+                };
                 format!("{typed} AS {}", q(f))
             })
             .collect();

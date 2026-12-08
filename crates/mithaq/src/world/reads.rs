@@ -223,6 +223,16 @@ fn trace_pred<K: Kind>(depth: u32, site: String, pred: &dyn Fn(&K::Rec) -> bool,
     // a record of another kind at the selection's own depth (a loop's over `records`): told from
     // its own by kind only
     if mode() == Mode::Trace {
+        // Propagate `ReadRef::Records` recorded inside the predicate closure (e.g., an outer
+        // selection scanned via `.any(...)` inside `.filter(...)`) so the read planner fetches its
+        // rows instead of figures-only.
+        for r in &ex.runs {
+            for rd in &r.reads {
+                if matches!(rd, ReadRef::Records(_)) {
+                    note_read(rd.clone());
+                }
+            }
+        }
         let other = std::cell::RefCell::new(None);
         for r in ex.runs.iter().filter(|r| r.out == Ok(true)) {
             for q in r.asked.iter().filter(|a| !a.real) {

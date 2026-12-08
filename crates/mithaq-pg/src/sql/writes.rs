@@ -279,7 +279,7 @@ pub(crate) fn arr_lit(kind: &str, c: &str, v: &Value) -> Option<String> {
     let ty = ty_of(kind, c);
     let elems: Option<Vec<String>> = items.iter().map(|x| array_elem(ty, x)).collect();
     let cast = match cast_of(kind, c) {
-        Some(t) if t.ends_with("[]") => return None,
+        Some(t) if t.ends_with("[]") => String::new(),
         Some(t) => format!("::text[]::{t}[]"),
         None => String::new(),
     };
@@ -310,13 +310,26 @@ pub(super) fn group_sql(pg: &Pg, w: &Write) -> Result<String, String> {
     let arr = |c: &str, e: &Expr| -> Result<String, String> { arr_lit(kind, c, &wval(e).ok_or(format!("{kind}.{c}: no value"))?).ok_or(format!("{kind}.{c}: no array of its values")) };
     let arrs = |fs: &[(String, Expr)]| -> Result<Vec<String>, String> { fs.iter().map(|(c, e)| arr(c, e)).collect() };
     let names = |fs: &[(String, Expr)]| fs.iter().map(|(c, _)| q(c)).collect::<Vec<_>>();
+    let u_col = |c: &str| match cast_of(kind, c) {
+        Some(t) if t.ends_with("[]") => format!("u.{}::{t}", q(c)),
+        _ => format!("u.{}", q(c)),
+    };
+    let select_unnest = |fs: &[(String, Expr)]| -> Result<String, String> {
+        let has_arr_cast = fs.iter().any(|(c, _)| cast_of(kind, c).is_some_and(|t| t.ends_with("[]")));
+        if has_arr_cast {
+            let proj: Vec<String> = fs.iter().map(|(c, _)| u_col(c)).collect();
+            Ok(format!("SELECT {} FROM unnest({}) u({})", proj.join(", "), arrs(fs)?.join(", "), names(fs).join(", ")))
+        } else {
+            Ok(format!("SELECT * FROM unnest({})", arrs(fs)?.join(", ")))
+        }
+    };
     let missing = |key: &[(String, Expr)]| -> Result<String, String> {
-        let m: Vec<String> = key.iter().map(|(c, _)| format!("x.{} = u.{}", q(c), q(c))).collect();
+        let m: Vec<String> = key.iter().map(|(c, _)| format!("x.{} = {}", q(c), u_col(c))).collect();
         Ok(format!("IF EXISTS (SELECT 1 FROM unnest({}) u({}) WHERE NOT EXISTS (SELECT 1 FROM {t} x WHERE {})) THEN RAISE EXCEPTION 'unappliable:{kind}'; END IF;", arrs(key)?.join(", "), names(key).join(", "), m.join(" AND ")))
     };
     Ok(match w {
         Write::Insert { fields, same, on, .. } => {
-            let ins = format!("INSERT INTO {t} ({}) SELECT * FROM unnest({})", names(fields).join(", "), arrs(fields)?.join(", "));
+            let ins = format!("INSERT INTO {t} ({}) {}", names(fields).join(", "), select_unnest(fields)?);
             let info = kind_info(kind).ok_or("a kind with no fields")?;
             if !*same {
                 format!("{ins};")
@@ -325,7 +338,7 @@ pub(super) fn group_sql(pg: &Pg, w: &Write) -> Result<String, String> {
                 format!("{ins} ON CONFLICT ({}) DO NOTHING;", on.iter().map(|f| q(f)).collect::<Vec<_>>().join(", "))
             } else {
                 let key = info.key.iter().map(|k| q(k)).collect::<Vec<_>>().join(", ");
-                let same: Vec<String> = fields.iter().map(|(c, _)| if info.key.contains(&c.as_str()) { format!("x.{} = u.{}", q(c), q(c)) } else { format!("x.{} IS NOT DISTINCT FROM u.{}", q(c), q(c)) }).collect();
+                let same: Vec<String> = fields.iter().map(|(c, _)| if info.key.contains(&c.as_str()) { format!("x.{} = {}", q(c), u_col(c)) } else { format!("x.{} IS NOT DISTINCT FROM {}", q(c), u_col(c)) }).collect();
                 let rest = fields.iter().any(|(f, _)| !info.key.contains(&f.as_str()));
                 let check = format!(" IF EXISTS (SELECT 1 FROM unnest({}) u({}) WHERE NOT EXISTS (SELECT 1 FROM {t} x WHERE {})) THEN RAISE EXCEPTION 'unappliable:{kind}'; END IF;", arrs(fields)?.join(", "), names(fields).join(", "), same.join(" AND "));
                 format!("{ins} ON CONFLICT ({key}) DO NOTHING;{}", if rest { check } else { String::new() })
@@ -339,15 +352,15 @@ pub(super) fn group_sql(pg: &Pg, w: &Write) -> Result<String, String> {
                     return Err("a group setting its key".into());
                 }
                 let (r, form) = match e {
-                    Expr::Bin { op: BinOp::Add, l, r } if **l == Expr::Old => (&**r, format!("{} = {t}.{} + u.{}", q(c), q(c), q(c))),
-                    Expr::Bin { op: BinOp::Max, l, r } if **l == Expr::Old => (&**r, format!("{} = GREATEST({t}.{}, u.{})", q(c), q(c), q(c))),
-                    Expr::Bin { op: BinOp::Min, l, r } if **l == Expr::Old => (&**r, format!("{} = LEAST({t}.{}, u.{})", q(c), q(c), q(c))),
-                    other => (other, format!("{} = u.{}", q(c), q(c))),
+                    Expr::Bin { op: BinOp::Add, l, r } if **l == Expr::Old => (&**r, format!("{} = {t}.{} + {}", q(c), q(c), u_col(c))),
+                    Expr::Bin { op: BinOp::Max, l, r } if **l == Expr::Old => (&**r, format!("{} = GREATEST({t}.{}, {})", q(c), q(c), u_col(c))),
+                    Expr::Bin { op: BinOp::Min, l, r } if **l == Expr::Old => (&**r, format!("{} = LEAST({t}.{}, {})", q(c), q(c), u_col(c))),
+                    other => (other, format!("{} = {}", q(c), u_col(c))),
                 };
                 cols.push((c.clone(), r.clone()));
                 parts.push(form);
             }
-            let on: Vec<String> = key.iter().map(|(c, _)| format!("{t}.{} = u.{}", q(c), q(c))).collect();
+            let on: Vec<String> = key.iter().map(|(c, _)| format!("{t}.{} = {}", q(c), u_col(c))).collect();
             format!("{} UPDATE {t} SET {} FROM unnest({}) u({}) WHERE {};", missing(key)?, parts.join(", "), arrs(&cols)?.join(", "), names(&cols).join(", "), on.join(" AND "))
         }
         Write::Set { key, sets, if_absent: Some(rec), .. } => {
@@ -366,7 +379,7 @@ pub(super) fn group_sql(pg: &Pg, w: &Write) -> Result<String, String> {
                     }
                 })
                 .collect();
-            format!("INSERT INTO {t} ({}) SELECT * FROM unnest({}) ON CONFLICT ({keys}) DO UPDATE SET {};", names(rec).join(", "), arrs(rec)?.join(", "), parts?.join(", "))
+            format!("INSERT INTO {t} ({}) {} ON CONFLICT ({keys}) DO UPDATE SET {};", names(rec).join(", "), select_unnest(rec)?, parts?.join(", "))
         }
         Write::Delete { key, if_present, .. } => {
             let d = format!("DELETE FROM {t} WHERE {};", group_key(kind, key, "").ok_or("delete key")?);

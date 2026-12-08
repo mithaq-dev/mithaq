@@ -9,8 +9,10 @@ error[E0277]: can't compare `Val<i64>` with `Val<i64>`
             `Val<T>` implements `OrdOp<Val<T>>`
             `Val<T>` implements `OrdOp<mithaq::hooks::Int>`
             `Val<i64>` implements `OrdOp<i64>`
+            `Val<mithaq::Date>` implements `OrdOp<mithaq::Date>`
             `Val<mithaq::Instant>` implements `OrdOp<mithaq::Instant>`
             `i64` implements `OrdOp<Val<i64>>`
+            `mithaq::Date` implements `OrdOp<Val<mithaq::Date>>`
             `mithaq::Instant` implements `OrdOp<Val<mithaq::Instant>>`
             `mithaq::hooks::Int` implements `OrdOp<Val<T>>`
   = note: required for `(Val<i64>, Val<i64>)` to implement `PartialOrd`
@@ -32,8 +34,10 @@ error[E0277]: can't compare `Val<i64>` with `Val<i64>`
              `Val<T>` implements `OrdOp<Val<T>>`
              `Val<T>` implements `OrdOp<mithaq::hooks::Int>`
              `Val<i64>` implements `OrdOp<i64>`
+             `Val<mithaq::Date>` implements `OrdOp<mithaq::Date>`
              `Val<mithaq::Instant>` implements `OrdOp<mithaq::Instant>`
              `i64` implements `OrdOp<Val<i64>>`
+             `mithaq::Date` implements `OrdOp<Val<mithaq::Date>>`
              `mithaq::Instant` implements `OrdOp<Val<mithaq::Instant>>`
              `mithaq::hooks::Int` implements `OrdOp<Val<T>>`
    = note: required for `Option<Val<i64>>` to implement `PartialOrd`

@@ -786,6 +786,79 @@ where
         let loc = Location::caller();
         self.0.each_at(loc, |r| f(Rec::from_rec(r)));
     }
+    /// Views this selection with this deed's own writes overlaid so far, for `.fold(..)`.
+    pub fn as_written(&self) -> Sel<K> {
+        Sel(self.0.as_written())
+    }
+    /// Folds this selection's records in pure Rust; finish with `.into_val(..)` or `.into_list(..)`.
+    #[track_caller]
+    pub fn fold<A>(&self, init: A, f: impl Fn(A, &crate::world::Record<K>) -> A) -> crate::world::Folded<A> {
+        self.0.fold(init, f)
+    }
+}
+
+/// Bridge trait allowing Mithaq 0.2 selection/group handles to be chained into [`crate::Folded::and_fold`].
+pub trait AsSel<K: Kind> {
+    #[doc(hidden)]
+    fn with_raw_sel<R>(self, f: impl FnOnce(&Sel1<K>) -> R) -> R;
+}
+
+impl<K: KindView> AsSel<K> for &Sel<K>
+where
+    K::Rec: Deref<Target = K::Fields>,
+{
+    fn with_raw_sel<R>(self, f: impl FnOnce(&Sel1<K>) -> R) -> R {
+        f(&self.0)
+    }
+}
+
+impl<K: KindView> AsSel<K> for Sel<K>
+where
+    K::Rec: Deref<Target = K::Fields>,
+{
+    fn with_raw_sel<R>(self, f: impl FnOnce(&Sel1<K>) -> R) -> R {
+        f(&self.0)
+    }
+}
+
+impl<C: KindView, M> AsSel<C> for &OwnedSel<C, M>
+where
+    C::Rec: Deref<Target = C::Fields>,
+{
+    fn with_raw_sel<R>(self, f: impl FnOnce(&Sel1<C>) -> R) -> R {
+        f(&self.0)
+    }
+}
+
+impl<C: KindView, M> AsSel<C> for OwnedSel<C, M>
+where
+    C::Rec: Deref<Target = C::Fields>,
+{
+    fn with_raw_sel<R>(self, f: impl FnOnce(&Sel1<C>) -> R) -> R {
+        f(&self.0)
+    }
+}
+
+impl<C: KindView, M: LockMode, A> AsSel<C> for &Group<C, M, A>
+where
+    C::Rec: Deref<Target = C::Fields>,
+{
+    #[track_caller]
+    fn with_raw_sel<R>(self, f: impl FnOnce(&Sel1<C>) -> R) -> R {
+        let all = self.all();
+        f(&all.0)
+    }
+}
+
+impl<K: KindView, M, A> AsSel<K> for &Whole<K, M, A>
+where
+    K::Rec: Deref<Target = K::Fields>,
+{
+    #[track_caller]
+    fn with_raw_sel<R>(self, f: impl FnOnce(&Sel1<K>) -> R) -> R {
+        let all = self.all();
+        f(&all.0)
+    }
 }
 
 /// A selection narrowed from a held [`Group<C>`] (`notes.filter(..)` or `notes.all()`).
@@ -904,6 +977,15 @@ where
         let loc = Location::caller();
         self.0.each_at(loc, |r| f(Rec::from_rec(r)));
     }
+    /// Views this owned/grouped selection with this deed's own writes overlaid so far, for `.fold(..)`.
+    pub fn as_written(&self) -> OwnedSel<C, M> {
+        OwnedSel(self.0.as_written(), PhantomData)
+    }
+    /// Folds this selection's records in pure Rust; finish with `.into_val(..)` or `.into_list(..)`.
+    #[track_caller]
+    pub fn fold<A>(&self, init: A, f: impl Fn(A, &crate::world::Record<C>) -> A) -> crate::world::Folded<A> {
+        self.0.fold(init, f)
+    }
 }
 
 // ---------------------------------------------------------------- owners and groups
@@ -993,6 +1075,16 @@ where
     pub fn for_each(&self, mut f: impl FnMut(Rec<K, Direct>)) {
         let loc = Location::caller();
         self.all().0.each_at(loc, |r| f(Rec::from_rec(r)));
+    }
+    /// Views every record of `K` with this deed's own writes overlaid so far, for `.fold(..)`.
+    #[track_caller]
+    pub fn as_written(&self) -> Sel<K> {
+        self.all().as_written()
+    }
+    /// Folds every record of `K` in pure Rust; finish with `.into_val(..)` or `.into_list(..)`.
+    #[track_caller]
+    pub fn fold<Acc>(&self, init: Acc, f: impl Fn(Acc, &crate::world::Record<K>) -> Acc) -> crate::world::Folded<Acc> {
+        self.all().0.fold(init, f)
     }
     /// The record of `K` at `key`, if any, under the whole kind's lock (as [`Group::get`] reads one
     /// of its group): `let all = world.lock(K::all()); if let Some(r) = all.get(K::key(id)) { .. }`.
@@ -1208,6 +1300,16 @@ where
     pub fn for_each(&self, mut f: impl FnMut(Rec<C, M::Pin>)) {
         let loc = Location::caller();
         self.all().0.each_at(loc, |r| f(Rec::from_rec(r)));
+    }
+    /// Views this group's records with this deed's own writes overlaid so far, for `.fold(..)`.
+    #[track_caller]
+    pub fn as_written(&self) -> OwnedSel<C, M> {
+        self.all().as_written()
+    }
+    /// Folds this group's records in pure Rust; finish with `.into_val(..)` or `.into_list(..)`.
+    #[track_caller]
+    pub fn fold<Acc>(&self, init: Acc, f: impl Fn(Acc, &crate::world::Record<C>) -> Acc) -> crate::world::Folded<Acc> {
+        self.all().0.fold(init, f)
     }
     /// The record at `key`, if it belongs to the group.
     #[track_caller]
@@ -1666,5 +1768,19 @@ impl<D: Deed> World<D> {
         C::Rec: Deref<Target = C::Fields>,
     {
         group.insert_checked_arena(new);
+    }
+
+    /// Queues a fire-and-forget post-commit message (e.g., PostgreSQL `NOTIFY` rung after
+    /// `COMMIT` in its own `synchronous_commit = off` transaction, holding no `NotifyQueueLock`
+    /// during the business commit). Only delivered if the deed commits.
+    #[track_caller]
+    pub fn notify<M: crate::schema::MessageKind + CommitsIn<D::In>>(&self, msg: impl IntoRecord<M>) {
+        let loc = Location::caller();
+        crate::world::register(M::INFO);
+        let ws = vec![crate::model::Write::Message {
+            kind: M::INFO.name.into(),
+            fields: msg.into_values(),
+        }];
+        crate::world::write_v2(&V2_SITE, Spec { ws }, loc);
     }
 }

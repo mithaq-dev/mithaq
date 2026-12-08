@@ -1285,6 +1285,15 @@ pub fn stored(item: TokenStream) -> TokenStream {
         "Instant" | "mithaq :: Instant" | ":: mithaq :: Instant" => {
             return syn::Error::new_spanned(&inner, "an `Instant` newtype is `ordered`, not `arithmetic`").to_compile_error().into()
         }
+        "Date" | "mithaq :: Date" | ":: mithaq :: Date" if is_key => {
+            return syn::Error::new_spanned(&inner, "`key` and `uuid` are for `String` or `uuid::Uuid` newtypes, not `Date`").to_compile_error().into()
+        }
+        "Date" | "mithaq :: Date" | ":: mithaq :: Date" if !flags.iter().any(|f| f == "arithmetic") => {
+            quote!(::mithaq::stored_newtype!(#name(Date));)
+        }
+        "Date" | "mithaq :: Date" | ":: mithaq :: Date" => {
+            return syn::Error::new_spanned(&inner, "a `Date` newtype is `ordered`, not `arithmetic`").to_compile_error().into()
+        }
         "Uuid" | "uuid :: Uuid" | ":: uuid :: Uuid" if order.is_empty() => {
             quote!(::mithaq::stored_newtype!(#name(uuid: #inner));)
         }

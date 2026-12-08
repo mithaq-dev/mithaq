@@ -90,6 +90,9 @@ pub async fn record_column_casts(dep: &Deployment, client: &tokio_postgres::Clie
     let mut by_table: std::collections::BTreeMap<&'static str, &'static str> = Default::default();
     for keeper in dep.keepers.values().filter(|k| k.name == "postgres") {
         for (kind, table) in &keeper.tables {
+            if kind_info(kind).is_some_and(|i| i.message) {
+                continue;
+            }
             by_table.entry(*table).or_insert(*kind);
         }
     }
@@ -104,13 +107,13 @@ pub async fn record_column_casts(dep: &Deployment, client: &tokio_postgres::Clie
     let mut casts = Vec::new();
     for row in rows {
         let (tbl, col, ty, name, is_array): (String, String, String, String, bool) = (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
-        if is_array || NATIVE_COLUMN_TYPES.contains(&name.as_str()) {
+        if !is_array && NATIVE_COLUMN_TYPES.contains(&name.as_str()) {
             continue;
         }
         let Some(&kind) = by_table.get(tbl.as_str()) else { continue };
-        // only a field the model holds as text or a finite enum: a `Ty::Key` or `Ty::Instant`
-        // field's own type is written already (`UUID_COLUMNS`, `typed_lit`)
-        if kind_info(kind).is_none_or(|i| !matches!(i.ty(&col), mithaq::inspect::Ty::Text | mithaq::inspect::Ty::Enum)) {
+        // only a field the model holds as text, raw, or a finite enum: a `Ty::Key`, `Ty::Date`, or
+        // `Ty::Instant` field's own type is written already (`UUID_COLUMNS`, `typed_lit`)
+        if kind_info(kind).is_none_or(|i| !matches!(i.ty(&col), mithaq::inspect::Ty::Text | mithaq::inspect::Ty::Enum | mithaq::inspect::Ty::Raw)) {
             continue;
         }
         casts.push((kind.to_string(), col, ty));
@@ -198,20 +201,33 @@ impl fmt::Display for SchemaError {
 impl std::error::Error for SchemaError {}
 
 /// Normalizes a SQL expression/predicate for comparison against `pg_get_expr` output:
-/// trims outer balanced parentheses, collapses whitespace, converts Rust `==` to SQL `=`,
-/// and lowercases ASCII identifiers/keywords.
+/// strips Postgres type casts (`::text`, `::character varying`, `::enum_type`), trims redundant
+/// parentheses around simple clauses/atoms, collapses whitespace, converts Rust `==`/`!=` to SQL
+/// `=`/`<>`, and lowercases ASCII identifiers/keywords (preserving string literal case).
 fn normalize_expr(s: &str) -> String {
-    let mut t = s.replace("==", "=").trim().to_string();
-    loop {
-        if t.starts_with('(') && t.ends_with(')') && balanced_outer(&t) {
-            t = t[1..t.len() - 1].trim().to_string();
-        } else {
-            break;
-        }
-    }
+    let t = s.replace("==", "=").replace("!=", "<>");
+    let t = strip_sql_casts(&t);
+    let t = strip_redundant_parens(t.trim());
     let mut out = String::with_capacity(t.len());
     let mut prev_space = false;
-    for ch in t.chars() {
+    let mut in_str = false;
+    let chars: Vec<char> = t.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\'' {
+            in_str = !in_str;
+            out.push(ch);
+            prev_space = false;
+            i += 1;
+            continue;
+        }
+        if in_str {
+            out.push(ch);
+            prev_space = false;
+            i += 1;
+            continue;
+        }
         if ch.is_whitespace() {
             if !prev_space {
                 out.push(' ');
@@ -221,6 +237,7 @@ fn normalize_expr(s: &str) -> String {
             out.push(ch.to_ascii_lowercase());
             prev_space = false;
         }
+        i += 1;
     }
     out.replace(" (", "(")
         .replace("( ", "(")
@@ -228,8 +245,177 @@ fn normalize_expr(s: &str) -> String {
         .replace(" ,", ",")
         .replace(" =", "=")
         .replace("= ", "=")
+        .replace(" <>", "<>")
+        .replace("<> ", "<>")
         .trim()
         .to_string()
+}
+
+/// Strips Postgres `::type` casts outside string literals (including `::character varying` and
+/// schema-qualified / array casts like `::public.status` or `::text[]`).
+fn strip_sql_casts(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    let mut in_str = false;
+    while i < b.len() {
+        if b[i] == b'\'' {
+            in_str = !in_str;
+            out.push('\'');
+            i += 1;
+            continue;
+        }
+        if !in_str && i + 1 < b.len() && b[i] == b':' && b[i + 1] == b':' {
+            i += 2;
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            // Type identifier (possibly schema-qualified or quoted)
+            while i < b.len()
+                && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'_' | b'.' | b'"' | b'[' | b']'))
+            {
+                i += 1;
+            }
+            // Handle two-word SQL types like `character varying` / `double precision`
+            let rest = &s[i..];
+            for extra in [" varying", " precision", " without time zone", " with time zone"] {
+                if rest.len() >= extra.len() && rest[..extra.len()].eq_ignore_ascii_case(extra) {
+                    i += extra.len();
+                    if s[i..].starts_with("[]") {
+                        i += 2;
+                    }
+                    break;
+                }
+            }
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Strips outer balanced parentheses AND inner redundant parentheses around single atoms/comparisons
+/// (preserving parentheses around `OR` sub-expressions when inside a wider expression).
+fn strip_redundant_parens(s: &str) -> String {
+    let mut t = s.trim().to_string();
+    while t.starts_with('(') && t.ends_with(')') && balanced_outer(&t) {
+        t = t[1..t.len() - 1].trim().to_string();
+    }
+    let b = t.as_bytes();
+    let mut out = String::with_capacity(t.len());
+    let mut i = 0;
+    let mut in_str = false;
+    while i < b.len() {
+        if b[i] == b'\'' {
+            in_str = !in_str;
+            out.push('\'');
+            i += 1;
+            continue;
+        }
+        if !in_str && b[i] == b'(' {
+            // Do not strip function-call parens (`lower(...)`), but do unwrap after SQL keywords
+            // like `AND (...)`, `OR (...)`, `NOT (...)`.
+            let trimmed_out = out.trim_end();
+            let prev_word = trimmed_out
+                .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '"'))
+                .next()
+                .unwrap_or("");
+            let prev_is_fn = !prev_word.is_empty()
+                && !matches!(
+                    prev_word.to_ascii_lowercase().as_str(),
+                    "and" | "or" | "not" | "where" | "in" | "is" | "when" | "then" | "else"
+                );
+            if let Some(close) = find_matching_paren(&t, i) {
+                let inner = strip_redundant_parens(&t[i + 1..close]);
+                if prev_is_fn {
+                    out.push('(');
+                    out.push_str(&inner);
+                    out.push(')');
+                } else if !contains_top_level_kw(&inner, "or") && !contains_top_level_kw(&inner, "and") {
+                    out.push_str(&inner);
+                } else if !contains_top_level_kw(&inner, "or") {
+                    // `(a AND b)` inside `AND` is associative; safe to unwrap when no `OR`.
+                    out.push_str(&inner);
+                } else {
+                    out.push('(');
+                    out.push_str(&inner);
+                    out.push(')');
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        let ch = t[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn find_matching_paren(s: &str, open: usize) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    for i in open..b.len() {
+        if b[i] == b'\'' {
+            in_str = !in_str;
+            continue;
+        }
+        if in_str {
+            continue;
+        }
+        match b[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn contains_top_level_kw(s: &str, kw: &str) -> bool {
+    let b = s.as_bytes();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let kw_len = kw.len();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\'' {
+            in_str = !in_str;
+            i += 1;
+            continue;
+        }
+        if !in_str {
+            if b[i] == b'(' {
+                depth += 1;
+            } else if b[i] == b')' {
+                depth -= 1;
+            } else if depth == 0 && i + kw_len <= b.len() && s[i..i + kw_len].eq_ignore_ascii_case(kw) {
+                let left_ok = i == 0 || !b[i - 1].is_ascii_alphanumeric() && b[i - 1] != b'_';
+                let right_ok =
+                    i + kw_len == b.len() || !b[i + kw_len].is_ascii_alphanumeric() && b[i + kw_len] != b'_';
+                if left_ok && right_ok {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// True for a Postgres constant singleton index expression such as `((true))`, `(1)`, or `('x')`
+/// used to enforce at-most-one matching row via a partial unique index (`WHERE <pred>`).
+fn is_singleton_expr(expr: &str) -> bool {
+    let n = normalize_expr(expr);
+    n == "true" || n == "1" || (n.starts_with('\'') && n.ends_with('\'') && n.len() >= 2)
 }
 
 fn balanced_outer(s: &str) -> bool {
@@ -297,6 +483,9 @@ pub fn match_schema(dep: &Deployment, observed: &ObservedSchema) -> Result<(), S
                         let cols_match = u.cols == plain_cols;
                         let expr_match = match (&expr_decl, &u.exprs) {
                             (None, None) => true,
+                            (None, Some(o)) if plain_cols.is_empty() && pred_decl.is_some() => {
+                                is_singleton_expr(o)
+                            }
                             (Some(d), Some(o)) => normalize_expr(d) == normalize_expr(o),
                             _ => false,
                         };
@@ -1504,6 +1693,9 @@ pub async fn emit_ddl_pool(pool: &Pool, cat: &Catalog, dep: &Deployment) -> Resu
     let mut by_table: BTreeMap<&'static str, &'static str> = BTreeMap::new();
     for keeper in dep.keepers.values().filter(|k| k.name == "postgres") {
         for (kind, table) in &keeper.tables {
+            if kind_info(kind).is_some_and(|i| i.message) {
+                continue;
+            }
             by_table.entry(*table).or_insert(*kind);
         }
     }
@@ -1514,11 +1706,11 @@ pub async fn emit_ddl_pool(pool: &Pool, cat: &Catalog, dep: &Deployment) -> Resu
         for row in rows {
             let (tbl, col, ty, name, is_array): (String, String, String, String, bool) =
                 (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
-            if is_array || NATIVE_COLUMN_TYPES.contains(&name.as_str()) {
+            if !is_array && NATIVE_COLUMN_TYPES.contains(&name.as_str()) {
                 continue;
             }
             let Some(&kind) = by_table.get(tbl.as_str()) else { continue };
-            if kind_info(kind).is_none_or(|i| !matches!(i.ty(&col), Ty::Text | Ty::Enum)) {
+            if kind_info(kind).is_none_or(|i| !matches!(i.ty(&col), Ty::Text | Ty::Enum | Ty::Raw)) {
                 continue;
             }
             casts.push((kind.to_string(), col, ty));

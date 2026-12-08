@@ -151,6 +151,27 @@ impl<K: Kind> Record<K> {
         <T::Held as FoldPlain>::fold_get(self.value(f))
     }
 
+    /// Reads a Mithaq 0.2 `#[kind]` field's plain Rust value inside a `.fold(..)` closure,
+    /// recording the field dependency while tracing and returning `T::Owned::default()` during
+    /// trace dry runs.
+    pub fn field<T: crate::stored::Stored>(&self, f: crate::schema::Field<K, T>) -> T::Owned
+    where
+        T::Owned: Default,
+    {
+        self.field_opt(f).unwrap_or_default()
+    }
+
+    /// Reads a Mithaq 0.2 `#[kind]` field's plain Rust value inside a `.fold(..)` closure,
+    /// returning `None` if null or during `Mode::Trace`'s dry run (while recording the field read).
+    pub fn field_opt<T: crate::stored::Stored>(&self, f: crate::schema::Field<K, T>) -> Option<T::Owned> {
+        FOLD_READS.with(|r| {
+            if let Some(s) = r.borrow_mut().as_mut() {
+                s.insert(f.name.to_string());
+            }
+        });
+        T::from_value(self.vals.get(f.name).unwrap_or(&Value::Null))
+    }
+
     /// Reads the value of field `f` from the folded record.
     pub fn value<T>(&self, f: Field<K, T>) -> &Value {
         FOLD_READS.with(|r| {
@@ -248,6 +269,81 @@ impl<A> Folded<A> {
         self.parts.push(part);
         self.written.push(sel.written);
         self
+    }
+
+    /// Chains another Mithaq 0.2 selection (`Sel`, `OwnedSel`, `Group`, or `Whole`) into this fold.
+    #[track_caller]
+    pub fn and_fold<K: Kind>(self, sel: impl crate::handles::AsSel<K>, f: impl Fn(A, &Record<K>) -> A) -> Folded<A> {
+        sel.with_raw_sel(|raw| self.fold(raw, f))
+    }
+
+    /// Finishes this fold as a typed Mithaq 0.2 [`Val<T>`](crate::Val).
+    pub fn into_val<T: crate::stored::Stored<Owned = T> + 'static>(
+        self,
+        name: &str,
+        args: &[Expr],
+        f: impl FnOnce(A, &[Value]) -> T,
+    ) -> crate::val::Val<T> {
+        if cc::concrete() {
+            let vals: Vec<Value> = args.iter().map(cc::lit_of).collect();
+            let v = cc::quietly(|| T::to_value(&f(self.acc.expect("a fold's value at request time"), &vals)));
+            cc::named(name, &v);
+            return crate::val::Val::from_expr(Expr::Lit(v));
+        }
+        let vals: Option<Vec<Value>> = args.iter().map(|a| a.val()).collect();
+        let val = match (self.acc, vals) {
+            (Some(a), Some(v)) => Some(T::to_value(&f(a, &v))),
+            _ => None,
+        };
+        crate::trace::note_fold(name, &self.written);
+        log_fold_rows(name, &self.rows, args, val.as_ref());
+        let mut all = self.parts;
+        all.extend(args.iter().cloned());
+        crate::val::Val::from_expr(Expr::Call { name: name.into(), args: all, val, f: None })
+    }
+
+    /// Finishes this fold as a computed Mithaq 0.2 [`List<I>`](crate::List) ready for
+    /// [`Group::replace_with`](crate::Group::replace_with) or [`World::insert_each`](crate::World::insert_each).
+    pub fn into_list<I: crate::sym::Item>(
+        self,
+        name: &str,
+        args: &[Expr],
+        f: impl FnOnce(A, &[Value]) -> Vec<I>,
+    ) -> crate::sym::List<I> {
+        let encode = |items: Vec<I>| -> Vec<Value> {
+            items
+                .into_iter()
+                .map(|item| {
+                    let mut row = Vec::new();
+                    item.flatten(&mut row);
+                    Value::List(row)
+                })
+                .collect()
+        };
+        if cc::concrete() {
+            let vals: Vec<Value> = args.iter().map(cc::lit_of).collect();
+            let items = cc::quietly(|| encode(f(self.acc.expect("a fold's value at request time"), &vals)));
+            let v = Value::List(items);
+            cc::named(name, &v);
+            return crate::sym::List::from_computed(name, Expr::Lit(v));
+        }
+        let vals: Option<Vec<Value>> = args.iter().map(|a| a.val()).collect();
+        crate::trace::note_fold(name, &self.written);
+        let mut all = self.parts;
+        all.extend(args.iter().cloned());
+        match (self.acc, vals) {
+            (Some(a), Some(v)) if mode() == Mode::Real => {
+                let items = encode(f(a, &v));
+                let list_val = Value::List(items);
+                log_fold_rows(name, &self.rows, args, Some(&list_val));
+                let expr = Expr::Call { name: name.into(), args: all, val: Some(list_val), f: None };
+                crate::sym::List::from_computed(name, expr)
+            }
+            _ => {
+                let expr = Expr::Call { name: name.into(), args: all, val: None, f: None };
+                crate::sym::List::from_computed(name, expr)
+            }
+        }
     }
 
     /// The fold's value, named: `f` maps the accumulated value and the values of `args` (request

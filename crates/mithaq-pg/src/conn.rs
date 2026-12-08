@@ -1746,7 +1746,7 @@ impl Conn {
                                 waits.extend(bells.drain(i..).skip(1).filter_map(|w| mithaq_runtime::observe::lock_wait(&w)));
                             }
                         }
-                        ring(client, bells);
+                        ring(client, bells).await;
                     }
                     self.waits.extend(waits);
                     return Ok(());
@@ -1830,16 +1830,15 @@ impl Conn {
 pub const BEGIN_LANDING: &str = "BEGIN";
 
 /// The bells a landing answered, rung once its commit succeeded: on the same connection, in a
-/// transaction of their own, `synchronous_commit` off, sent and not waited for (the request's
-/// answer does not wait on it; the connection answers it in order, and its answer is dropped).
-fn ring(client: &tokio_postgres::Client, bells: Vec<String>) {
+/// transaction of their own with `synchronous_commit = off` (no `NotifyQueueLock` held during the
+/// business commit; best-effort after commit so a transient transport error never fails an already
+/// committed deed).
+async fn ring(client: &tokio_postgres::Client, bells: Vec<String>) {
     let sql = ring_sql(&bells);
     if sql.is_empty() {
         return;
     }
-    // the first poll queues the batch on the connection; the future is then dropped
-    use futures_util::FutureExt;
-    let _ = client.batch_execute(&sql).now_or_never();
+    let _ = client.batch_execute(&sql).await;
 }
 
 /// The bell's transaction: `BEGIN; SET LOCAL synchronous_commit = off; SELECT pg_notify(..); .. COMMIT;`.

@@ -134,6 +134,9 @@ pub fn landing(
     for (qi, a) in questions.iter().enumerate().filter(|_| guarding) {
         let checks_before = checks.len();
         let label = a.label.clone().unwrap_or_else(|| format!("q@{}", a.at));
+        // Span-independent SQL label so formatting/moving lines never drifts `land_<hash>`
+        // (even when `world.ensure`/`world.require` sets `a.label` to `file.rs:line:col`).
+        let sql_label = format!("q#{qi}");
         // (a race test's switch) one named re-check dropped, to show it alone
         let skipping = skipped_recheck(deed, &label);
         if kinds_read(&a.atom).iter().any(|k| dep.arena_of(k) != decides_in) {
@@ -178,7 +181,7 @@ pub fn landing(
             }
             if let (Expr::Field { src: Src::Rec { kind, key }, .. }, Some(v)) = (l, l.val()) {
                 if let (Some(cur), Some(_)) = (pg.value_now(l, &v, ctx), pg.key_where(kind, key, "")) {
-                    checks.push(check(&cur, &label));
+                    checks.push(check(&cur, &sql_label));
                 }
             }
         }
@@ -194,15 +197,15 @@ pub fn landing(
                 if let Expr::Agg { sel, op: AggOp::Records, val, field } = l {
                     let same = pg.rows_as_read(sel, val.as_ref().ok_or("a fold's rows unread")?, field.as_deref(), &row_check(ix, sel), ctx).ok_or("no SQL for a fold's rows")?;
                     // one comparison per selection, however many premises fold it
-                    checks.push(check(&format!("({same}) IS NOT TRUE"), &label));
+                    checks.push(check(&format!("({same}) IS NOT TRUE"), &sql_label));
                     continue;
                 }
                 if let Some(cur) = l.val().and_then(|v| pg.value_now(l, &v, ctx)) {
-                    checks.push(check(&cur, &label));
+                    checks.push(check(&cur, &sql_label));
                 }
             }
         } else if let Some(s) = pg.atom(&a.atom, a.answer, ctx) {
-            checks.push(check(&format!("({s}) IS NOT TRUE"), &label));
+            checks.push(check(&format!("({s}) IS NOT TRUE"), &sql_label));
         } else if matches!(scope, Scope::Set { by_constraint: true, .. }) {
             // a hatch Postgres cannot run is in the question; the unique key decides the race
             left.push(format!("{label} (by the unique key)"));
@@ -234,6 +237,8 @@ pub fn landing(
             if !seen.insert(sig) {
                 continue;
             }
+            // Span-independent SQL label so formatting/moving lines never drifts `land_<hash>`.
+            let sql_label = format!("set:{}#{}", sel.kind, seen.len() - 1);
             let same = pg.set_as_read(sel, ctx).ok_or_else(|| format!("no SQL for the re-check of {label}"))?;
             // and the branch's kind arm, which names the deciding record's field (a row value, not
             // a request one): `r1."kind" = 'editions'`, the same record the scan keys
@@ -248,7 +253,7 @@ pub fn landing(
                 None => String::new(),
             };
             let failed = if kind.is_empty() { format!("({same}) IS NOT TRUE") } else { format!("({kind}) AND (({same}) IS NOT TRUE)") };
-            checks.push(check(&failed, &label));
+            checks.push(check(&failed, &sql_label));
             rechecks.push(label);
         }
     }
@@ -382,10 +387,10 @@ pub fn landing(
         let hits: Vec<usize> = stmts.iter().enumerate().filter(|(_, x)| x.starts_with(&format!("UPDATE {table} SET ")) && x.ends_with(&tail)).map(|(i, _)| i).collect();
         let [i] = hits.as_slice() else { continue };
         let conds: Vec<&str> = ms.iter().map(|m| m.2.as_str()).filter(|c| !c.is_empty()).collect();
-        let label = questions[ms[0].0].label.clone().unwrap_or_else(|| format!("q@{}", questions[ms[0].0].at));
+        let sql_label = format!("q#{}", ms[0].0);
         let head = &stmts[*i][..stmts[*i].len() - tail.len()];
         let more = if conds.is_empty() { String::new() } else { format!(" AND {}", conds.join(" AND ")) };
-        stmts[*i] = format!("{head} WHERE {kw}{more}; IF NOT FOUND THEN RAISE EXCEPTION 'recheck:{}'; END IF;", label.replace('\'', "''"));
+        stmts[*i] = format!("{head} WHERE {kw}{more}; IF NOT FOUND THEN RAISE EXCEPTION 'recheck:{}'; END IF;", sql_label.replace('\'', "''"));
         let gone: Vec<&String> = ms.iter().flat_map(|m| m.3.iter()).collect();
         checks.retain(|c| !gone.contains(&c));
         write_held.push((table, kw));

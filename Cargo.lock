@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "mithaq-macros",
  "serde",
@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-bench"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "mithaq-pg",
  "tokio",
@@ -935,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-classics"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "mithaq",
  "mithaq-cli",
@@ -949,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-cli"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "mithaq",
  "mithaq-ir",
@@ -962,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-features"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "mithaq",
  "mithaq-cli",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-ir"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-macros"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "mithaq",
  "proc-macro2",
@@ -993,7 +993,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-objects"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1012,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-pg"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "bytes",
  "deadpool-postgres",
@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-planner"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "mithaq",
  "mithaq-ir",
@@ -1050,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-races"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "mithaq-features",
  "mithaq-pg",
@@ -1063,7 +1063,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-runtime"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "metrics",
  "mithaq",
@@ -1076,7 +1076,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-sqlite"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "mithaq",
  "mithaq-cli",
@@ -2158,7 +2158,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "venue-desk"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "mithaq",
  "mithaq-cli",
@@ -2172,7 +2172,7 @@ dependencies = [
 
 [[package]]
 name = "venue-ref-sql"
-version = "0.2.0-alpha.4"
+version = "0.2.0-alpha.5"
 dependencies = [
  "mithaq-pg",
  "tokio",

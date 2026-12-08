@@ -6,6 +6,31 @@ All notable changes to Mithaq are recorded here. The project follows semantic ve
 Entries name files of the checker's Lean source (`lean/…`) for the record. That source is private
 during the alpha, so those paths are not in the public repository.
 
+## 0.2.0-alpha.5
+
+### Production PostgreSQL & Runtime
+
+- **Span-independent `land_<hash>` / `land_<hash>_t` names (`crates/mithaq-pg/src/sql/landing.rs`):**
+  - Replaced file/line-embedded SQL `RAISE EXCEPTION` labels (`q@file:line`, `set:Kind at file:line`) with deterministic span-free indices (`q#0`, `set:Kind#0`) while preserving diagnostic labels in `Landing.rechecks` and race-test filters. Formatting or moving deed code no longer drifts pre-deployed `land_<hash>` names under `Connect::no_ddl()`.
+- **Auto-detected PostgreSQL array column casts (`schema.rs`, `sql/mod.rs`, `sql/writes.rs`):**
+  - `record_column_casts` and `emit_ddl_pool` now detect PostgreSQL array columns (`integer[]`, `bigint[]`, `smallint[]`, `text[]`, `uuid[]`, etc.) mapped to `String` / `Raw` fields and cast them cleanly on `SELECT`, `INSERT`, `UPDATE`, re-checks (`set_as_read`), and grouped multi-row `unnest` writes (`u."col"::integer[]`) with zero manual `CAST_COLUMNS`.
+- **Nested predicate row propagation (`crates/mithaq/src/world/reads.rs`):**
+  - Fixed `trace_pred` to propagate `ReadRef::Records` emitted inside predicate closures (e.g., `group.filter(|e| other.any(...)).len()`), preventing the read planner from fetching figures-only and panicking at runtime.
+- **Post-commit `#[message]` bells in Mithaq 0.2 (`crates/mithaq-macros/src/records.rs`, `handles.rs`, `conn.rs`):**
+  - Extended `#[message(in = Store, channel = "...")]` with Mithaq 0.2 typestate builders, `KindSpec`, `MessageKind`, and `world.notify(Msg::new()..)` (re-exported in `mithaq::prelude`). Landing functions collect `(channel, payload)` into `_bells` and return them without taking `NotifyQueueLock` inside the business commit; `Conn::ring` fires `SELECT pg_notify(...)` after `COMMIT` in its own `synchronous_commit = off` transaction.
+  - Skipped `message: true` kinds in `record_column_casts` and `emit_ddl_pool` so a notification channel sharing a table name never shadows that table's column casts.
+
+### Mithaq 0.2 Authoring, Schema Verification & Planner
+
+- **v0.2 `.fold(..)`, `.as_written()`, and computed `Folded::into_list(..)` → `group.replace_with(..)`:**
+  - Exposed `.as_written()` and `.fold(..)` on `Sel`, `OwnedSel`, `Group`, and `Whole`, `FoldRecord::field` / `field_opt` for `#[kind]` field tokens, `Folded::and_fold`, `Folded::into_val`, and `Folded::into_list<I: Item>` returning `mithaq::List<I>` directly usable with `Group::replace_with` and `World::insert_each` under `.no_ddl()`.
+  - Fixed `mithaq_planner::regions::covers` to recognize `ReadRef::Sel` owner-pinned scans (not only boolean `p.asked` questions) so `#[owner]` region folds verify cleanly in `mithaq-check`.
+- **Native `mithaq::Date` (`Stored` + `Ordered`, `Ty::Date`):**
+  - Added `mithaq::Date` (UTC midnight microseconds, `from_ymd`, `from_unix_days`, `add_days`, `to_ymd`, `Display`, `#[derive(Stored)]` newtype support, `EqOp`/`OrdOp`, `Request`/`Answer`) backed directly by PostgreSQL `DATE`.
+- **Partial / singleton / expression `#[unique]` & composite `#[reference]` startup verification:**
+  - Allowed singleton partial `#[unique(when = cond)]` (matching Postgres `CREATE UNIQUE INDEX ... ((true)) WHERE ...`), lowered Rust `when` predicates (`&&`, `||`, `==`, `!=`, `.is_none()`, `.is_some()`, `Enum::Variant`) to SQL, and strengthened `schema::normalize_expr` to strip Postgres `::type` casts and redundant parentheses.
+  - Added struct-level composite `#[reference(cols = (a, b), to = Target, enforced)]` (with optional `to = Target(x, y)` and `deferred`) verified against `pg_constraint` at startup.
+
 ## 0.2.0-alpha.4
 
 ### Highlights & Production PostgreSQL

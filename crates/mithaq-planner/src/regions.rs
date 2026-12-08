@@ -149,6 +149,9 @@ fn covers(traces: &[DeedTrace], ix: &Index, parent: &str, child: &str, field: &s
             if p.asked
                 .iter()
                 .any(|a| crate::sels_of(&a.atom).iter().any(|s| s.kind == child && pinned(s, field).is_some_and(|v| held(&v))))
+                || p.reads.iter().any(|r| {
+                    matches!(r, mithaq::inspect::ReadRef::Sel(s) if s.kind == child && pinned(s, field).is_some_and(|v| held(&v)))
+                })
             {
                 pinned_read = true;
             }
