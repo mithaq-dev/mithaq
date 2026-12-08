@@ -5,7 +5,7 @@ contact_links:
     about: Open-ended ideas, use cases and questions. Mithaq takes issues and ideas, not pull requests (CONTRIBUTING.md).
   - name: Onboarding guide (start here)
     url: https://github.com/mithaq-dev/mithaq/blob/main/docs/ONBOARDING.md
-    about: Mental model, lock ladder, lock-free playbook, and §7 "Write this, not that" idioms.
+    about: Mental model, lock ladder, lock-free playbook, and §4 "Write this, not that" idioms.
   - name: Porting & gap guide
     url: https://github.com/mithaq-dev/mithaq/blob/main/docs/PORTING-AND-GAP-REPORT.md
     about: Refusal recipes, known 0.2 gaps, the five-rung ladder, and miq scrub instructions.

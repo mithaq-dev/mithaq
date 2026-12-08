@@ -1548,7 +1548,7 @@ fn e6_a_mark_keeps_the_protection_of_the_readers_that_check_it() {
     protected("e6-ported", &e6::ported::Venue::catalog(), "book", "record Room shared, validation");
     protected("e6-redesigned", &e6::redesigned::Venue::catalog(), "book", "record Room shared, validation");
     // the contention `miq contention` predicts, before and after
-    assert_eq!(waits("e6-ported"), ["close_room <-> close_room: Room row, Room#row", "SAME Room row: close_room (id = request.room)", "SAME Room#row: close_room (id = request.room)"]);
+    assert_eq!(waits("e6-ported"), ["book <-> close_room: Room#row", "close_room <-> close_room: Room row, Room#row", "SAME Room row: close_room (id = request.room)", "SAME Room#row: close_room (id = request.room)"]);
     assert_eq!(waits("e6-redesigned"), ["book <-> close_room: Room#row", "close_room <-> close_room: Room row, Room#row", "SAME Room row: close_room (id = request.room)", "SAME Room#row: close_room (id = request.room)"]);
 }
 
@@ -1566,7 +1566,7 @@ fn e8_a_pinned_selection_holds_one_group() {
     protected("e8-ported", &e8::ported::Notes::catalog(), "add_note", "whole kind Note");
     protected("e8-redesigned", &e8::redesigned::Notes::catalog(), "add_note", "group Note");
     // the contention `miq contention` predicts, before and after
-    assert_eq!(waits("e8-ported"), ["add_note <-> add_note: Note row, Note(holder)", "HOT Note row: add_note (the kind (no value))", "SAME Note(holder): add_note (holder = request.holder)"]);
+    assert_eq!(waits("e8-ported"), ["add_note <-> add_note: Note", "HOT Note: add_note (the kind (no value))"]);
     assert_eq!(waits("e8-redesigned"), ["add_note <-> add_note: Note(holder)", "SAME Note(holder): add_note (holder = request.holder)"]);
 }
 
@@ -1596,7 +1596,7 @@ fn e12_a_soft_cap_holds_nothing() {
     protected("e12-redesigned", &e12::redesigned::Desk::catalog(), "redeem", "none");
     // the contention `miq contention` predicts, before and after
     assert_eq!(waits("e12-ported"), ["redeem <-> redeem: Coupon row, Order(coupon)", "redeem <-> set_cap: Coupon row", "set_cap <-> set_cap: Coupon row, Coupon#row", "SAME Coupon row: redeem (id = request.coupon)", "SAME Coupon row: set_cap (id = request.coupon)", "SAME Coupon#row: set_cap (id = request.coupon)", "SAME Order(coupon): redeem (coupon = request.coupon)"]);
-    assert_eq!(waits("e12-redesigned"), ["redeem <-> redeem: Order(coupon)", "set_cap <-> set_cap: Coupon row, Coupon#row", "SAME Coupon row: set_cap (id = request.coupon)", "SAME Coupon#row: set_cap (id = request.coupon)", "SAME Order(coupon): redeem (coupon = request.coupon)"]);
+    assert_eq!(waits("e12-redesigned"), ["set_cap <-> set_cap: Coupon row, Coupon#row", "SAME Coupon row: set_cap (id = request.coupon)", "SAME Coupon#row: set_cap (id = request.coupon)"]);
 }
 
 // ---------------------------------------------------------------------------------------------

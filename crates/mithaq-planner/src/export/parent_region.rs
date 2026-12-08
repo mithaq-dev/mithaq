@@ -54,22 +54,33 @@ fn slot(f: FieldId) -> Val {
 }
 
 /// The record `key` of `c`, if its field `f` is `v`.
-fn owned(c: KindId, key_field: FieldId, f: FieldId, key: &Val, v: &Val) -> Query {
+fn owned(c: KindId, key_fields: &[FieldId], f: FieldId, key: &Val, v: &Val) -> Query {
+    let key_slot = crate::lockplan::ir::pack(key_fields.iter().map(|&kf| slot(kf)).collect());
     Query::Scan {
         kind: c,
         when: Some(Box::new(Pred::And {
-            ps: vec![eq(slot(key_field), key.clone()), eq(slot(f), v.clone())],
+            ps: vec![eq(key_slot, key.clone()), eq(slot(f), v.clone())],
         })),
     }
 }
 
 struct Kept {
     c: KindId,
-    key_field: FieldId,
+    key_fields: Vec<FieldId>,
     f: FieldId,
 }
 
 impl Kept {
+    fn from_kind_info(c: KindId, field: &str, info: &mithaq::inspect::KindInfo) -> Option<Self> {
+        if info.key.is_empty() {
+            return None;
+        }
+        let pos = |n: &str| info.fields.iter().position(|(x, _)| *x == n).map(|i| i as FieldId);
+        let f = pos(field)?;
+        let key_fields: Vec<FieldId> = info.key.iter().map(|k| pos(k)).collect::<Option<_>>()?;
+        Some(Kept { c, key_fields, f })
+    }
+
     /// A write by key of a record of `c` restated as a write of the record if it is `v`'s.
     fn restate(&self, w: &mut Write, v: &dyn Fn(&Val) -> Option<Val>) {
         let new = match w {
@@ -80,7 +91,7 @@ impl Kept {
                 mode: UpdateMode::Fixed { op, val },
                 if_absent: None,
             } if *kind == self.c && *field != self.f => v(key).map(|o| Write::WhereOp {
-                query: owned(self.c, self.key_field, self.f, key, &o),
+                query: owned(self.c, &self.key_fields, self.f, key, &o),
                 action: WhereAction::Set {
                     field: *field,
                     op: op.clone(),
@@ -88,7 +99,7 @@ impl Kept {
                 },
             }),
             Write::Delete { kind, key, .. } if *kind == self.c => v(key).map(|o| Write::WhereOp {
-                query: owned(self.c, self.key_field, self.f, key, &o),
+                query: owned(self.c, &self.key_fields, self.f, key, &o),
                 action: WhereAction::Delete,
             }),
             Write::When { body, .. } => {
@@ -117,7 +128,21 @@ impl Kept {
 /// `world.update(notes.filter(..), |n| n.title.set(req.to))`) into owner-pinned `Write::WhereOp`
 /// writes (`where (scan c where ..) set .f = v`).
 fn restate_each_writes(k: &Kept, reads: &[mithaq_ir::Read], vs: &[Val], ws: &mut Vec<Write>) {
-    let mentions_slot = |v: &Val| format!("{v:?}").contains("Slot");
+    let mentions_slot = |v: &Val| {
+        use mithaq_ir::{visit::walk_atom, Atom, Visit};
+        struct HasSlot(bool);
+        impl Visit for HasSlot {
+            fn visit_atom(&mut self, atom: &Atom) {
+                if matches!(atom, Atom::Slot { .. }) {
+                    self.0 = true;
+                }
+                walk_atom(self, atom);
+            }
+        }
+        let mut h = HasSlot(false);
+        h.visit_val(v);
+        h.0
+    };
     let mut out = Vec::with_capacity(ws.len());
     for w in ws.drain(..) {
         match w {
@@ -152,8 +177,8 @@ fn restate_each_writes(k: &Kept, reads: &[mithaq_ir::Read], vs: &[Val], ws: &mut
                             let own_key = matches!(
                                 key,
                                 Val::Atom { a: Atom::Slot { depth: 0, field: kf } }
-                                    if *kf == -1 || *kf == k.key_field
-                            );
+                                    if *kf == -1 || (k.key_fields.len() == 1 && *kf == k.key_fields[0])
+                            ) || *key == crate::lockplan::ir::pack(k.key_fields.iter().map(|&kf| slot(kf)).collect());
                             *kind == k.c && *field != k.f && own_key && !mentions_slot(val)
                         }
                         _ => false,
@@ -216,12 +241,28 @@ fn restate_deed(k: &Kept, d: &mut Deed, vs: &[Val]) {
             source: ReadSource::Top { read: r as u64 },
         };
         e.reads[r].spec = ReadKind::Select {
-            q: owned(k.c, k.key_field, k.f, &key, &v),
+            q: owned(k.c, &k.key_fields, k.f, &key, &v),
         };
         // the read is asked nothing else: its presence only
-        let text = format!("{e:?}");
-        if text.contains(&format!("Fact {{ read: {r},")) || text.contains(&format!("KeyOf {{ read: {r} }}")) {
-            continue;
+        {
+            use mithaq_ir::{visit::walk_atom, Atom, Visit};
+            struct UsesReadFactOrKey {
+                target: u64,
+                found: bool,
+            }
+            impl Visit for UsesReadFactOrKey {
+                fn visit_atom(&mut self, atom: &Atom) {
+                    if matches!(atom, Atom::Fact { read, .. } | Atom::KeyOf { read } if *read == self.target) {
+                        self.found = true;
+                    }
+                    walk_atom(self, atom);
+                }
+            }
+            let mut u = UsesReadFactOrKey { target: r as u64, found: false };
+            u.visit_deed(&e);
+            if u.found {
+                continue;
+            }
         }
         let of = |x: &Val| (*x == key).then(|| v.clone());
         e.writes.iter_mut().for_each(|w| k.restate(w, &of));
@@ -240,9 +281,8 @@ pub fn apply(design: &mut Design, shared: &SharedIds, ix: &Index) {
             continue;
         };
         let Some(info) = kind_info(&r.child) else { continue };
-        let pos = |n: &str| info.fields.iter().position(|(x, _)| *x == n).map(|i| i as FieldId);
-        let (Some(f), Some(key_field)) = (pos(&r.field), pos(info.key[0])) else { continue };
-        let k = Kept { c, key_field, f };
+        let Some(k) = Kept::from_kind_info(c, &r.field, info) else { continue };
+        let f = k.f;
         let mut d = design.clone();
         for dd in &mut d.deeds {
             let vs = owners(&dd.protections.pessimistic, p);
@@ -276,5 +316,58 @@ pub fn apply(design: &mut Design, shared: &SharedIds, ix: &Index) {
             d.pessimistic.regions.push(decl);
         }
         *design = d;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression test for R2-P1-13: empty `info.key` returns `None` instead of panicking, and
+    /// composite keys pack all key fields (`Pair(slot(k0), slot(k1))`) in `owned()`.
+    #[test]
+    fn empty_key_does_not_panic_and_composite_key_packs_all_fields() {
+        use mithaq::inspect::Ty;
+        let empty = mithaq::inspect::KindInfo {
+            name: "NoKey",
+            arena: "A",
+            fields: &[("owner", Ty::Int), ("v", Ty::Int)],
+            key: &[],
+            optional: &[],
+            refs: &[],
+            outbox: false,
+            message: false,
+            outside: None,
+        };
+        assert!(Kept::from_kind_info(1, "owner", &empty).is_none());
+
+        let composite = mithaq::inspect::KindInfo {
+            name: "Item",
+            arena: "A",
+            fields: &[("tenant", Ty::Int), ("seq", Ty::Int), ("owner", Ty::Int), ("val", Ty::Int)],
+            key: &["tenant", "seq"],
+            optional: &[],
+            refs: &[],
+            outbox: false,
+            message: false,
+            outside: None,
+        };
+        let k = Kept::from_kind_info(2, "owner", &composite).expect("composite key");
+        assert_eq!(k.key_fields, vec![0, 1]);
+        assert_eq!(k.f, 2);
+
+        let packed_key = Val::bin(mithaq_ir::BinOp::Pair, Val::input(0), Val::input(1));
+        let owner_val = Val::input(2);
+        let q = owned(k.c, &k.key_fields, k.f, &packed_key, &owner_val);
+        let expected_slot_pair = Val::bin(mithaq_ir::BinOp::Pair, slot(0), slot(1));
+        assert_eq!(
+            q,
+            Query::Scan {
+                kind: 2,
+                when: Some(Box::new(Pred::And {
+                    ps: vec![eq(expected_slot_pair, packed_key), eq(slot(2), owner_val)],
+                })),
+            }
+        );
     }
 }

@@ -51,9 +51,10 @@ mod reads;
 
 use std::collections::{BTreeMap, HashMap};
 use std::marker::PhantomData;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use mithaq::inspect::{check_constraint, kind_info, run_real, trace_constraint, with_registry, Expr, Guarantee, IsolationError, Lit, RawRequest, RecRef, Registry, RunAnswer, Snapshot, Src, Step, Value, W};
 use mithaq::{Answer as DeedAnswer, AppSchema, AppSpec, Deed, Kind, Out, Req, Request as DeedRequest};
@@ -160,12 +161,42 @@ struct Inner {
     path: Option<PathBuf>,
     /// Idle connections (a file database), or the one connection (in memory).
     conns: Mutex<Vec<Connection>>,
+    /// Wakes threads waiting for the in-memory connection to return to `conns`.
+    conn_ready: Condvar,
     schema: AppSchema,
     registry: Registry,
     dep: Deployment,
     ix: Index,
     guarantees: Vec<(Guarantee, Vec<Vec<Lit>>, u32)>,
     isolation_error: Option<IsolationError>,
+}
+
+/// RAII checkout guard ensuring a connection is always returned to the pool (and waiters woken)
+/// even on early return or panic.
+struct ConnGuard<'a> {
+    inner: &'a Inner,
+    conn: Option<Connection>,
+}
+
+impl Deref for ConnGuard<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().expect("connection checked out")
+    }
+}
+
+impl DerefMut for ConnGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.conn.as_mut().expect("connection checked out")
+    }
+}
+
+impl Drop for ConnGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(c) = self.conn.take() {
+            self.inner.give(c);
+        }
+    }
 }
 
 fn db(e: rusqlite::Error) -> Fault {
@@ -225,7 +256,17 @@ impl<S: AppSpec> SqliteApp<S> {
         });
         let ddl = with_registry(&registry, || create_tables(&schema))?;
         c.execute_batch(&ddl).map_err(db)?;
-        let inner = Inner { path, conns: Mutex::new(vec![c]), schema, registry, dep, ix, guarantees, isolation_error };
+        let inner = Inner {
+            path,
+            conns: Mutex::new(vec![c]),
+            conn_ready: Condvar::new(),
+            schema,
+            registry,
+            dep,
+            ix,
+            guarantees,
+            isolation_error,
+        };
         Ok(Self { inner: Arc::new(inner), _store: PhantomData })
     }
 
@@ -303,11 +344,9 @@ impl<S: AppSpec> SqliteApp<S> {
                     std::thread::yield_now();
                 }
                 Err(Landing::Fault(f)) => {
-                    me.give(c);
                     return Err(f);
                 }
                 Ok(answer) => {
-                    me.give(c);
                     return match answer {
                         RunAnswer::Done(out) | RunAnswer::Pending(out, _) => {
                             stats.outcome = "done".into();
@@ -323,7 +362,6 @@ impl<S: AppSpec> SqliteApp<S> {
                 }
             }
         }
-        me.give(c);
         Err(Fault::Runtime(format!("sqlite: busy after {BUSY_TRIES} tries: {}", last.map(|e| e.to_string()).unwrap_or_default())))
     }
 
@@ -335,7 +373,6 @@ impl<S: AppSpec> SqliteApp<S> {
             let mut cache = Cache::new(&c, &me.schema);
             cache.whole(K::INFO.name).map(|_| cache.mem)
         });
-        me.give(c);
         Ok(got.map_err(db)?.recs.remove(K::INFO.name).unwrap_or_default().into_iter().map(|r| (*r).clone()).collect())
     }
 
@@ -357,31 +394,36 @@ impl<S: AppSpec> SqliteApp<S> {
             }
             tx.commit()
         });
-        me.give(c);
         r.map_err(db)
     }
 }
 
 impl Inner {
-    fn take(&self) -> Result<Connection, Fault> {
+    fn take(&self) -> Result<ConnGuard<'_>, Fault> {
+        let mut guard = self.conns.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if let Some(c) = self.conns.lock().unwrap().pop() {
-                return Ok(c);
+            if let Some(c) = guard.pop() {
+                return Ok(ConnGuard { inner: self, conn: Some(c) });
             }
             match &self.path {
                 Some(p) => {
+                    drop(guard);
                     let c = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(db)?;
                     configure(&c, true).map_err(db)?;
-                    return Ok(c);
+                    return Ok(ConnGuard { inner: self, conn: Some(c) });
                 }
-                // the in-memory database's one connection is in use
-                None => std::thread::yield_now(),
+                // the in-memory database's one connection is in use: park on the Condvar until
+                // `give` returns it rather than spinning the CPU
+                None => {
+                    guard = self.conn_ready.wait(guard).unwrap_or_else(|e| e.into_inner());
+                }
             }
         }
     }
 
     fn give(&self, c: Connection) {
-        self.conns.lock().unwrap().push(c);
+        self.conns.lock().unwrap_or_else(|e| e.into_inner()).push(c);
+        self.conn_ready.notify_one();
     }
 
     /// One try: `BEGIN IMMEDIATE`; decide, reading what the deed asks for; read what its writes
@@ -546,9 +588,17 @@ fn insert(c: &Connection, table: &str, kind: &str, r: &HashMap<String, Value>) -
     Ok(())
 }
 
-/// Writes what the landing changed: deletes, then updates, then inserts, by key.
-// ponytail: one statement per changed record, each applied as it comes; two records swapping a
-// unique value between them would conflict mid-way. Order the updates when a deed does that.
+/// Writes what the landing changed: deletes, updates, and inserts, by key.
+///
+/// For normal updates (including single-row updates to `UNIQUE` columns and non-cyclic handoffs
+/// ordered topologically), rows are updated in-place via `UPDATE ... WHERE pk` so `ON DELETE
+/// CASCADE`/`SET NULL`, `DELETE` triggers, `rowid`, and extra unmapped columns on pre-existing
+/// databases are preserved.
+///
+/// SQLite enforces `UNIQUE` constraints immediately per statement (they cannot be `DEFERRABLE`).
+/// Only rows participating in an actual intra-batch unique swap/rotation cycle fall back to
+/// delete-then-reinsert inside the same `BEGIN IMMEDIATE` transaction (with
+/// `PRAGMA defer_foreign_keys = ON` deferring foreign key checks to commit).
 fn write_back(c: &Connection, schema: &AppSchema, before: &Memory, after: &Memory) -> rusqlite::Result<()> {
     // references are checked at the commit, once every write is in: the landing is one write
     c.pragma_update(None, "defer_foreign_keys", "ON")?;
@@ -560,26 +610,110 @@ fn write_back(c: &Connection, schema: &AppSchema, before: &Memory, after: &Memor
         let (old, new) = (by_key(before), by_key(after));
         let key_where = k.key.iter().map(|f| format!("{} = ?", quote(f))).collect::<Vec<_>>().join(" AND ");
         let key_vals = |r: &HashMap<String, Value>| k.key.iter().map(|f| to_sql(r.get(*f).unwrap_or(&Value::Null))).collect::<rusqlite::Result<Vec<_>>>();
+        let delete_sql = format!("DELETE FROM {} WHERE {key_where}", quote(k.stored_as));
+
+        // 1. Delete removed rows.
         for (key, r) in &old {
             if !new.contains_key(key) {
-                c.prepare_cached(&format!("DELETE FROM {} WHERE {key_where}", quote(k.stored_as)))?.execute(params_from_iter(key_vals(r)?))?;
+                c.prepare_cached(&delete_sql)?.execute(params_from_iter(key_vals(r)?))?;
             }
         }
+
+        // Collect modified rows and brand-new inserts.
+        let mut modified: Vec<(&Rc<HashMap<String, Value>>, &Rc<HashMap<String, Value>>)> = Vec::new();
+        let mut inserts: Vec<&Rc<HashMap<String, Value>>> = Vec::new();
         for (key, r) in &new {
             match old.get(key) {
                 Some(o) if o == r => {}
-                Some(_) => {
-                    let rest: Vec<&str> = info.fields.iter().map(|(f, _)| *f).filter(|f| !k.key.contains(f)).collect();
-                    if rest.is_empty() {
-                        continue;
-                    }
-                    let set = rest.iter().map(|f| format!("{} = ?", quote(f))).collect::<Vec<_>>().join(", ");
-                    let mut vals = rest.iter().map(|f| to_sql(r.get(*f).unwrap_or(&Value::Null))).collect::<rusqlite::Result<Vec<_>>>()?;
-                    vals.extend(key_vals(r)?);
-                    c.prepare_cached(&format!("UPDATE {} SET {set} WHERE {key_where}", quote(k.stored_as)))?.execute(params_from_iter(vals))?;
-                }
-                None => insert(c, k.stored_as, k.name, r)?,
+                Some(o) => modified.push((o, r)),
+                None => inserts.push(r),
             }
+        }
+
+        // Partition modified rows into topologically ordered in-place `UPDATE`s vs. genuine
+        // intra-batch unique-collision cycles requiring delete-then-reinsert.
+        let mut unique_replaces: Vec<&Rc<HashMap<String, Value>>> = Vec::new();
+        let mut in_place_updates: Vec<&Rc<HashMap<String, Value>>> = Vec::new();
+        if modified.len() <= 1 || k.uniques.is_empty() {
+            in_place_updates.extend(modified.iter().map(|(_, r)| *r));
+        } else {
+            let unique_tuple = |row: &HashMap<String, Value>, fields: &[&str]| -> Option<Vec<Value>> {
+                let mut vals = Vec::with_capacity(fields.len());
+                for f in fields {
+                    let v = row.get(*f).unwrap_or(&Value::Null);
+                    // In SQLite UNIQUE constraints, NULL values are distinct and never collide.
+                    if matches!(v, Value::Null) {
+                        return None;
+                    }
+                    vals.push(v.clone());
+                }
+                Some(vals)
+            };
+            // `deps[i]` lists every other updated row `j` holding a unique value that row `i`
+            // wants to take (`j` must vacate its old unique value before `i` updates in-place).
+            let m = modified.len();
+            let mut deps: Vec<Vec<usize>> = vec![Vec::new(); m];
+            for u in k.uniques {
+                if u.fields.is_empty() {
+                    continue;
+                }
+                let mut old_holder: HashMap<Vec<Value>, usize> = HashMap::with_capacity(m);
+                for (j, (o, _)) in modified.iter().enumerate() {
+                    if let Some(t) = unique_tuple(o, u.fields) {
+                        old_holder.insert(t, j);
+                    }
+                }
+                for (i, (_, r)) in modified.iter().enumerate() {
+                    if let Some(t) = unique_tuple(r, u.fields) {
+                        if let Some(&j) = old_holder.get(&t) {
+                            if j != i && !deps[i].contains(&j) {
+                                deps[i].push(j);
+                            }
+                        }
+                    }
+                }
+            }
+            let mut scheduled = vec![false; m];
+            loop {
+                let mut progressed = false;
+                for i in 0..m {
+                    if !scheduled[i] && deps[i].iter().all(|&j| scheduled[j]) {
+                        scheduled[i] = true;
+                        in_place_updates.push(modified[i].1);
+                        progressed = true;
+                    }
+                }
+                if !progressed {
+                    break;
+                }
+            }
+            for i in 0..m {
+                if !scheduled[i] {
+                    unique_replaces.push(modified[i].1);
+                }
+            }
+        }
+
+        // 2. Delete only rows participating in an intra-batch unique swap/rotation cycle.
+        for r in &unique_replaces {
+            c.prepare_cached(&delete_sql)?.execute(params_from_iter(key_vals(r)?))?;
+        }
+
+        // 3. Apply in-place updates (preserving ON DELETE CASCADE, triggers, rowid, unmapped cols).
+        let rest: Vec<&str> = info.fields.iter().map(|(f, _)| *f).filter(|f| !k.key.contains(f)).collect();
+        if !rest.is_empty() && !in_place_updates.is_empty() {
+            let set = rest.iter().map(|f| format!("{} = ?", quote(f))).collect::<Vec<_>>().join(", ");
+            let update_sql = format!("UPDATE {} SET {set} WHERE {key_where}", quote(k.stored_as));
+            for r in in_place_updates {
+                let mut vals = rest.iter().map(|f| to_sql(r.get(*f).unwrap_or(&Value::Null))).collect::<rusqlite::Result<Vec<_>>>()?;
+                vals.extend(key_vals(r)?);
+                c.prepare_cached(&update_sql)?.execute(params_from_iter(vals))?;
+            }
+        }
+
+        // 4. Re-insert cycle rows, then insert brand-new rows.
+        for r in unique_replaces.into_iter().chain(inserts) {
+            insert(c, k.stored_as, k.name, r)?;
         }
     }
     Ok(())

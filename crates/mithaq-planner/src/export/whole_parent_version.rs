@@ -14,20 +14,28 @@ use crate::export::env::SharedIds;
 /// Whether a `when` guard of `ws` compares input `f` with a constant (`cmp eq`/`ne`, either side),
 /// at any depth (`when`/`each` bodies and their conditions, a `whereOp`'s query).
 fn writes_test_input(ws: &[Write], f: FieldId) -> bool {
-    fn walk(j: &serde_json::Value, f: i64) -> bool {
-        match j {
-            serde_json::Value::Object(m) => {
-                let input = |v: &serde_json::Value| v["tag"] == "atom" && v["a"]["tag"] == "input" && v["a"]["field"].as_i64() == Some(f);
-                if m.get("tag").and_then(|t| t.as_str()) == Some("cmp") && matches!(m.get("op").and_then(|o| o["tag"].as_str()), Some("eq" | "ne")) && (input(&m["l"]) || input(&m["r"])) {
-                    return true;
+    use mithaq_ir::{visit::walk_pred, Atom, Visit};
+    struct InputCmp {
+        target: FieldId,
+        found: bool,
+    }
+    impl Visit for InputCmp {
+        fn visit_pred(&mut self, pred: &Pred) {
+            if let Pred::Cmp { l, op: CmpOp::Eq | CmpOp::Ne, r } = pred {
+                let is_input = |v: &Val| matches!(v, Val::Atom { a: Atom::Input { field } } if *field == self.target);
+                if is_input(l) || is_input(r) {
+                    self.found = true;
+                    return;
                 }
-                m.values().any(|v| walk(v, f))
             }
-            serde_json::Value::Array(a) => a.iter().any(|x| walk(x, f)),
-            _ => false,
+            walk_pred(self, pred);
         }
     }
-    walk(&serde_json::to_value(ws).unwrap_or_default(), f as i64)
+    let mut v = InputCmp { target: f, found: false };
+    for w in ws {
+        v.visit_write(w);
+    }
+    v.found
 }
 
 /// The precondition `in_f` is one of its type's values, for every few-valued enum request input a

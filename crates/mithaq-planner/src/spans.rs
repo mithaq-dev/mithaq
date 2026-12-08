@@ -12,9 +12,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use mithaq::inspect::{brief_atom, DeedTrace, Outcome, W};
+use mithaq::inspect::{brief_atom, Atom, DeedTrace, Expr, Outcome, SelRef, Src, Write as TraceWrite, W};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::export::env::SharedIds;
 use crate::{Index, WKind};
@@ -229,8 +228,8 @@ impl SourceMap {
 }
 
 /// The paths of a deed kept in `spans.json`.
-// ponytail: a fixed cap, the rest counted in `more`; make it a flag of `miq show` if a deed's
-// later paths are ever the ones wanted.
+// Note: fixed cap (remaining paths are counted in `more`); expose as a `miq show` flag if later
+// paths are ever needed.
 const MAX_PATHS: usize = 64;
 
 /// The source files of the deeds, each read once.
@@ -303,9 +302,8 @@ pub fn parse_at(at: &str) -> Option<(String, u32, Option<u32>)> {
 }
 
 /// `rel` (relative to a crate's `src/`) as a path beside `deed_file`, a file of that crate.
-// ponytail: a deed's positions are taken to be in the deed's own crate; a deed that calls a helper
-// of another crate gets that helper's lines looked up in the wrong `src/` (no snippet, or a wrong
-// one). Record `Location::file()` whole in the trace if that is ever met.
+// Note: assumes a deed's positions live in the deed's own crate; a helper defined in another crate
+// will look up lines in the wrong `src/`. Record full `Location::file()` in the trace if needed.
 fn in_crate_of(deed_file: &str, rel: &str) -> String {
     match deed_file.rfind("src/") {
         Some(i) => format!("{}{rel}", &deed_file[..i + 4]),
@@ -325,31 +323,146 @@ fn deed_at(t: &DeedTrace, src: &mut Sources) -> Option<Span> {
 /// What a traced question reads: the records by key and the selections it names.
 #[derive(Default)]
 struct Mentions {
-    /// (kind, the key as text, a field read of it).
+    /// (kind, key identity, a field read of it).
     keyed: Vec<(String, String, Option<String>)>,
     /// (kind, site).
     selected: Vec<(String, String)>,
 }
 
-/// Walks a traced atom as JSON, so a new form of expression needs no new arm here.
-fn mentions(v: &Value, out: &mut Mentions) {
-    match v {
-        Value::Object(o) => {
-            for (tag, inner) in o {
-                if let (true, Some(kind)) = (tag == "Rec" || tag == "Exists", inner["kind"].as_str()) {
-                    out.keyed.push((kind.to_string(), inner["key"].to_string(), None));
-                }
-                if let (true, Some(kind), Some(field)) = (tag == "Field", inner["src"]["Rec"]["kind"].as_str(), inner["field"].as_str()) {
-                    out.keyed.push((kind.to_string(), inner["src"]["Rec"]["key"].to_string(), Some(field.to_string())));
-                }
+fn key_identity(key: &[(String, Expr)]) -> String {
+    format!("{key:?}")
+}
+
+fn mentions_src(src: &Src, out: &mut Mentions) {
+    match src {
+        Src::Rec { kind, key } => {
+            out.keyed.push((kind.clone(), key_identity(key), None));
+            for (_, e) in key {
+                mentions_expr(e, out);
             }
-            if let (Some(kind), Some(site), true) = (o.get("kind").and_then(Value::as_str), o.get("site").and_then(Value::as_str), o.contains_key("pred")) {
-                out.selected.push((kind.to_string(), site.to_string()));
-            }
-            o.values().for_each(|x| mentions(x, out));
         }
-        Value::Array(a) => a.iter().for_each(|x| mentions(x, out)),
-        _ => {}
+        Src::Aggregate { sel, .. } => mentions_sel(sel, out),
+        Src::Elem { .. } => {}
+    }
+}
+
+fn mentions_sel(sel: &SelRef, out: &mut Mentions) {
+    out.selected.push((sel.kind.clone(), sel.site.clone()));
+    for disj in &sel.pred {
+        for lit in disj {
+            mentions_atom(&lit.atom, out);
+        }
+    }
+    if let Some(w) = &sel.within {
+        mentions_sel(w, out);
+    }
+    if let Some(lim) = &sel.limit {
+        mentions_expr(lim, out);
+    }
+}
+
+fn mentions_expr(e: &Expr, out: &mut Mentions) {
+    match e {
+        Expr::Field { src, field, .. } => {
+            if let Src::Rec { kind, key } = src {
+                out.keyed.push((kind.clone(), key_identity(key), Some(field.clone())));
+            }
+            mentions_src(src, out);
+        }
+        Expr::Agg { sel, .. } => mentions_sel(sel, out),
+        Expr::Bin { l, r, .. } => {
+            mentions_expr(l, out);
+            mentions_expr(r, out);
+        }
+        Expr::If { test, then, els } => {
+            mentions_atom(test, out);
+            mentions_expr(then, out);
+            mentions_expr(els, out);
+        }
+        Expr::Call { args, .. } => {
+            for a in args {
+                mentions_expr(a, out);
+            }
+        }
+        Expr::Input(_) | Expr::Lit(_) | Expr::Old => {}
+    }
+}
+
+fn mentions_atom(a: &Atom, out: &mut Mentions) {
+    match a {
+        Atom::Exists { kind, key } => {
+            out.keyed.push((kind.clone(), key_identity(key), None));
+            for (_, e) in key {
+                mentions_expr(e, out);
+            }
+        }
+        Atom::NonEmpty(sel) => mentions_sel(sel, out),
+        Atom::Cmp { l, r, .. } => {
+            mentions_expr(l, out);
+            mentions_expr(r, out);
+        }
+        Atom::Truth(e) | Atom::Null(e) | Atom::Variant { e, .. } => mentions_expr(e, out),
+        Atom::In { e, list } => {
+            mentions_expr(e, out);
+            mentions_expr(list, out);
+        }
+    }
+}
+
+fn mentions_over(over: &mithaq::inspect::Over, out: &mut Mentions) {
+    match over {
+        mithaq::inspect::Over::List(e) => mentions_expr(e, out),
+        mithaq::inspect::Over::Sel(sel) => mentions_sel(sel, out),
+    }
+}
+
+fn mentions_write(w: &TraceWrite, out: &mut Mentions) {
+    match w {
+        TraceWrite::Insert { fields, .. } | TraceWrite::Message { fields, .. } => {
+            for (_, e) in fields {
+                mentions_expr(e, out);
+            }
+        }
+        TraceWrite::InsertAll { over, fields, .. } => {
+            mentions_over(over, out);
+            for (_, e) in fields {
+                mentions_expr(e, out);
+            }
+        }
+        TraceWrite::ReplaceAll { sel, over, fields, .. } => {
+            mentions_sel(sel, out);
+            mentions_over(over, out);
+            for (_, e) in fields {
+                mentions_expr(e, out);
+            }
+        }
+        TraceWrite::Set { key, sets, if_absent, .. } => {
+            for (_, e) in key.iter().chain(sets.iter()).chain(if_absent.iter().flatten()) {
+                mentions_expr(e, out);
+            }
+        }
+        TraceWrite::Delete { key, .. } => {
+            for (_, e) in key {
+                mentions_expr(e, out);
+            }
+        }
+        TraceWrite::DeleteWhere { sel } => mentions_sel(sel, out),
+        TraceWrite::Take { among, fields, .. } => {
+            for (_, e) in among.iter().chain(fields.iter()) {
+                mentions_expr(e, out);
+            }
+        }
+        TraceWrite::Each { sel, branches } => {
+            mentions_sel(sel, out);
+            for b in branches {
+                for a in &b.asked {
+                    mentions_atom(&a.atom, out);
+                }
+                for w in &b.writes {
+                    mentions_write(&w.write, out);
+                }
+            }
+        }
     }
 }
 
@@ -364,9 +477,14 @@ struct Traced {
 }
 
 fn write_item(t: &DeedTrace, w: &W, src: &mut Sources) -> Item {
-    let fields = match serde_json::to_value(&w.write) {
-        Ok(Value::Object(o)) => o.values().flat_map(|v| ["sets", "fields"].into_iter().filter_map(|k| v[k].as_array().cloned())).flatten().filter_map(|pair| pair[0].as_str().map(str::to_string)).collect(),
-        _ => Vec::new(),
+    let fields: Vec<String> = match &w.write {
+        TraceWrite::Insert { fields, .. }
+        | TraceWrite::InsertAll { fields, .. }
+        | TraceWrite::ReplaceAll { fields, .. }
+        | TraceWrite::Take { fields, .. }
+        | TraceWrite::Message { fields, .. } => fields.iter().map(|(f, _)| f.clone()).collect(),
+        TraceWrite::Set { sets, .. } => sets.iter().map(|(f, _)| f.clone()).collect(),
+        TraceWrite::Delete { .. } | TraceWrite::DeleteWhere { .. } | TraceWrite::Each { .. } => Vec::new(),
     };
     Item { kind: w.write.kind().to_string(), what: w.write.op().to_string(), fields, derived: false, idle: false, on: String::new(), span: src.span(t.file, &w.at) }
 }
@@ -384,17 +502,19 @@ impl Traced {
                         out.labels.push((label.to_string(), src.span(t.file, &a.at)));
                     }
                 }
-                // ponytail: every distinct question is turned to JSON once per deed; walk `Atom`
-                // by hand if a deed of thousands of questions makes the export slow
                 if !asked_seen.insert(format!("{:?}", a.atom)) {
                     continue;
                 }
-                out.note_reads(t, &serde_json::to_value(&a.atom).unwrap_or_default(), &a.at, &mut seen, src);
+                let mut m = Mentions::default();
+                mentions_atom(&a.atom, &mut m);
+                out.record_mentions(t, m, &a.at, &mut seen, src);
             }
             // a selection the decision asks nothing about (its records only written from)
             for r in &p.reads {
                 if let mithaq::inspect::ReadRef::Sel(sel) = r {
-                    out.note_reads(t, &serde_json::to_value(sel).unwrap_or_default(), &sel.site, &mut seen, src);
+                    let mut m = Mentions::default();
+                    mentions_sel(sel, &mut m);
+                    out.record_mentions(t, m, &sel.site, &mut seen, src);
                 }
             }
             for l in &p.locks {
@@ -409,7 +529,9 @@ impl Traced {
                     if !out.writes.contains(&item) {
                         out.writes.push(item);
                         // a record read only for the value a write stores: found at that write
-                        out.note_reads(t, &serde_json::to_value(&w.write).unwrap_or_default(), &w.at, &mut seen, src);
+                        let mut m = Mentions::default();
+                        mentions_write(&w.write, &mut m);
+                        out.record_mentions(t, m, &w.at, &mut seen, src);
                     }
                 }
             }
@@ -417,10 +539,8 @@ impl Traced {
         out
     }
 
-    /// Adds the reads `v` (a question, a selection, a write) names that are not known yet, at `at`.
-    fn note_reads(&mut self, t: &DeedTrace, v: &Value, at: &str, seen: &mut BTreeMap<(String, String), usize>, src: &mut Sources) {
-        let mut m = Mentions::default();
-        mentions(v, &mut m);
+    /// Adds the reads `m` (from a question, a selection, or a write) names that are not known yet, at `at`.
+    fn record_mentions(&mut self, t: &DeedTrace, m: Mentions, at: &str, seen: &mut BTreeMap<(String, String), usize>, src: &mut Sources) {
         for (kind, key, field) in m.keyed {
             let i = *seen.entry((kind.clone(), key)).or_insert_with(|| {
                 self.reads.push((true, Item { kind, what: "read by key".into(), span: src.span(t.file, at), ..Default::default() }));
@@ -444,21 +564,42 @@ impl Traced {
     }
 }
 
-/// The first number under the key `kind` in an item of the design.
-fn kind_of(v: &Value) -> Option<i64> {
-    match v {
-        Value::Object(o) => o.get("kind").and_then(Value::as_i64).or_else(|| o.values().find_map(kind_of)),
-        Value::Array(a) => a.iter().find_map(kind_of),
-        _ => None,
+/// The first `KindId` inside a write.
+fn write_first_kind(w: &mithaq_ir::Write) -> Option<mithaq_ir::KindId> {
+    use mithaq_ir::{KindId, Visit};
+    struct FirstKind(Option<KindId>);
+    impl Visit for FirstKind {
+        fn visit_kind_id(&mut self, kind: KindId) {
+            if self.0.is_none() {
+                self.0 = Some(kind);
+            }
+        }
+    }
+    let mut f = FirstKind(None);
+    f.visit_write(w);
+    f.0
+}
+
+fn write_tag(w: &mithaq_ir::Write) -> &'static str {
+    match w {
+        mithaq_ir::Write::Insert { .. } => "insert",
+        mithaq_ir::Write::Set { .. } => "set",
+        mithaq_ir::Write::Delete { .. } => "delete",
+        mithaq_ir::Write::Unset { .. } => "unset",
+        mithaq_ir::Write::Fill { .. } => "fill",
+        mithaq_ir::Write::WhereOp { .. } => "whereOp",
+        mithaq_ir::Write::When { .. } => "when",
+        mithaq_ir::Write::Each { .. } => "each",
+        mithaq_ir::Write::Message { .. } => "message",
+        mithaq_ir::Write::SetOneOf { .. } => "setOneOf",
     }
 }
 
-/// What the lock `l` (a claim of the design, as JSON) of `kind` is on ([`Item::on`]): its grouping
-/// in the kind's fields' names.
-fn lock_on(kind: &str, l: &Value, shared: &SharedIds) -> String {
+/// What the lock `l` of `kind` is on ([`Item::on`]): its grouping in the kind's fields' names.
+fn lock_on(kind: &str, l: &mithaq_ir::Claim, shared: &SharedIds) -> String {
     use mithaq_ir::GroupingSpec as G;
     let field = |f: &mithaq_ir::FieldId| mithaq::inspect::kind_info(kind).and_then(|i| i.fields.get(*f as usize).map(|(n, _)| n.to_string())).unwrap_or_else(|| format!("field {f}"));
-    let spec = l["granularity"].as_u64().and_then(|g| shared.kind_groupings.get(kind)?.get(g as usize));
+    let spec = shared.kind_groupings.get(kind).and_then(|gs| gs.get(l.grouping as usize));
     let on = match spec {
         Some(G::ByKey) => "key".to_string(),
         Some(G::WholeKind) => "whole kind".to_string(),
@@ -466,14 +607,14 @@ fn lock_on(kind: &str, l: &Value, shared: &SharedIds) -> String {
         Some(G::ByJoin { field: f, .. }) => format!("group joined by {}", field(f)),
         None => return String::new(),
     };
-    if l["granule"]["tag"] == "perItem" { format!("{on}, per item") } else { on }
+    if matches!(l.owner, mithaq_ir::ClaimOwner::PerItem { .. }) { format!("{on}, per item") } else { on }
 }
 
 /// The spans of one deed of a finished design: `deed` as exported, `t` its trace, `shared` the
 /// numbering the design was exported with.
 pub fn deed_spans(deed: &mithaq_ir::Deed, shared: &SharedIds, t: &DeedTrace, src: &mut Sources) -> DeedSpans {
     let traced = Traced::of(t, src);
-    let kind_name = |v: &Value| kind_of(v).and_then(|k| shared.kinds.iter().find(|(_, id)| **id == k as mithaq_ir::KindId)).map(|(n, _)| n.clone()).unwrap_or_default();
+    let kind_name_id = |k: mithaq_ir::KindId| shared.kinds.iter().find(|(_, id)| **id == k).map(|(n, _)| n.clone()).unwrap_or_default();
     // the `n`th item of its kind (and form) in the design is the `n`th of them in the trace
     let mut nth: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut next = |kind: &str, form: &str| {
@@ -481,12 +622,11 @@ pub fn deed_spans(deed: &mithaq_ir::Deed, shared: &SharedIds, t: &DeedTrace, src
         *n += 1;
         *n - 1
     };
-    let v = serde_json::to_value(deed).unwrap_or_default();
-    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
-    let reads = list(&v["reads"])
+    let reads = deed
+        .reads
         .iter()
         .map(|r| {
-            let (kind, by_key) = (kind_name(r), r["spec"]["tag"] == "byKey");
+            let (kind, by_key) = (kind_name_id(r.kind), matches!(r.spec, mithaq_ir::ReadKind::ByKey { .. }));
             let n = next(&kind, if by_key { "key" } else { "select" });
             traced.read(&kind, by_key, n).cloned().unwrap_or(Item { kind, what: if by_key { "read by key" } else { "selection" }.into(), ..Default::default() })
         })
@@ -505,12 +645,14 @@ pub fn deed_spans(deed: &mithaq_ir::Deed, shared: &SharedIds, t: &DeedTrace, src
         u
     };
     let read_kinds: Vec<mithaq_ir::KindId> = deed.reads.iter().enumerate().filter(|(z, _)| used.contains(&(*z as mithaq_ir::ReadId))).map(|(_, r)| r.kind).collect();
-    let locks = list(&v["protections"]["pessimistic"])
+    let locks = deed
+        .protections
+        .pessimistic
         .iter()
         .map(|l| {
-            let idle = kind_of(l).is_some_and(|k| !read_kinds.contains(&(k as mithaq_ir::KindId)));
-            let kind = kind_name(l);
-            let what = if l["shared"] == true { "shared lock" } else { "lock" };
+            let idle = !read_kinds.contains(&l.kind);
+            let kind = kind_name_id(l.kind);
+            let what = if l.shared { "shared lock" } else { "lock" };
             let on = lock_on(&kind, l, shared);
             let n = next(&kind, "lock");
             let own: Vec<&Item> = traced.locks.iter().filter(|i| i.kind == kind).collect();
@@ -525,32 +667,32 @@ pub fn deed_spans(deed: &mithaq_ir::Deed, shared: &SharedIds, t: &DeedTrace, src
             }
         })
         .collect();
-    let preconditions = list(&v["preconditions"])
+    let preconditions = deed
+        .premises
         .iter()
         .map(|p| {
-            let label = p["code"].as_i64().and_then(|c| shared.texts.iter().find(|(_, id)| **id == c)).map(|(l, _)| l.as_str());
+            let label = shared.texts.iter().find(|(_, id)| **id == p.code).map(|(l, _)| l.as_str());
             match label.and_then(|l| traced.labels.iter().find(|(name, _)| name == l)) {
                 Some((name, span)) => Item { what: name.clone(), span: span.clone(), ..Default::default() },
                 None => Item::default(),
             }
         })
         .collect();
-    let writes_of = |ws: &Value| -> Vec<Item> {
+    let writes_of = |ws: &[mithaq_ir::Write]| -> Vec<Item> {
         // each list of writes (the deed's own, a case's) counts its kinds from the first
         let mut nth: BTreeMap<String, usize> = BTreeMap::new();
-        list(ws)
-            .iter()
+        ws.iter()
             .map(|w| {
-                let kind = kind_name(w);
+                let kind = write_first_kind(w).map(&kind_name_id).unwrap_or_default();
                 let n = nth.entry(kind.clone()).or_default();
                 *n += 1;
                 let of_kind: Vec<&Item> = traced.writes.iter().filter(|i| i.kind == kind).collect();
-                of_kind.get(*n - 1).or(of_kind.last()).map(|i| (*i).clone()).unwrap_or(Item { kind, what: w["tag"].as_str().unwrap_or("write").to_string(), ..Default::default() })
+                of_kind.get(*n - 1).or(of_kind.last()).map(|i| (*i).clone()).unwrap_or(Item { kind, what: write_tag(w).to_string(), ..Default::default() })
             })
             .collect()
     };
-    let writes = writes_of(&v["writes"]);
-    let cases = list(&v["cases"]).iter().map(|c| writes_of(&c["writes"])).collect();
+    let writes = writes_of(&deed.writes);
+    let cases = deed.cases.iter().map(|c| writes_of(&c.writes)).collect();
     // a step conditioned on a read's version: the eventual part of the deed, named
     let versioned_steps = deed
         .sagas
@@ -731,11 +873,20 @@ mod tests {
 
     #[test]
     fn a_question_names_the_records_and_selections_it_reads() {
-        let atom = serde_json::json!({"Cmp": {"l": {"Field": {"src": {"Rec": {"kind": "Room", "key": [["id", {"Input": "room"}]]}}, "field": "open", "val": null}}, "op": "Eq",
-            "r": {"Agg": {"sel": {"kind": "Booking", "depth": 1, "site": "lib.rs:193", "pred": []}, "op": "Count"}}}});
+        let key = vec![("id".into(), Expr::Input("room".into()))];
+        let atom = Atom::Cmp {
+            l: Expr::Field { src: Src::Rec { kind: "Room".into(), key: key.clone() }, field: "open".into(), val: None },
+            op: mithaq::inspect::CmpOp::Eq,
+            r: Expr::Agg {
+                sel: Box::new(SelRef { kind: "Booking".into(), depth: 1, site: "lib.rs:193".into(), pred: vec![], order: vec![], limit: None, within: None, lock_by: vec![] }),
+                op: mithaq::inspect::AggOp::Count,
+                field: None,
+                val: None,
+            },
+        };
         let mut m = Mentions::default();
-        mentions(&atom, &mut m);
-        assert!(m.keyed.contains(&("Room".into(), "[[\"id\",{\"Input\":\"room\"}]]".into(), Some("open".into()))), "{:?}", m.keyed);
+        mentions_atom(&atom, &mut m);
+        assert!(m.keyed.contains(&("Room".into(), key_identity(&key), Some("open".into()))), "{:?}", m.keyed);
         assert_eq!(m.selected, [("Booking".to_string(), "lib.rs:193".to_string())]);
     }
 

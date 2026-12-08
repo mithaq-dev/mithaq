@@ -403,7 +403,7 @@ mod on_postgres {
     use std::time::Duration;
 
     use mithaq::{Out, Req};
-    use mithaq_pg::pg::{execute, Conn, Cx, Pg, Strategy};
+    use mithaq_pg::pg::{execute, Conn, Cx, Strategy, TempPg};
     use mithaq_pg::PostgresStore;
 
     use super::accounts::*;
@@ -489,123 +489,103 @@ CREATE TABLE orders (id uuid PRIMARY KEY, payer uuid NOT NULL, beneficiary uuid 
     #[test]
     fn snapshot_selections_read_the_records_get_reads() {
         use super::sweeps::*;
-        if std::process::Command::new("initdb").arg("--version").output().is_err() {
-            eprintln!("skipped: initdb is not on PATH");
+        let Some(pg) = TempPg::try_start("wf-sweeps") else {
             return;
-        }
-        let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("sweeps-pg");
-        std::fs::create_dir_all(&root).unwrap();
-        let pg = Pg::start(&root.canonicalize().unwrap(), 55472, false);
+        };
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let cx: Arc<Cx> = Arc::new(mithaq_pg::context(&Yard::catalog(), Yard::deployment()));
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pg.fresh_db(
-                "sweeps",
-                &format!(
-                    "CREATE TABLE cleanups (id uuid PRIMARY KEY, tag text NOT NULL, rank int8 NOT NULL, done_at int8);
+        pg.fresh_db(
+            "sweeps",
+            &format!(
+                "CREATE TABLE cleanups (id uuid PRIMARY KEY, tag text NOT NULL, rank int8 NOT NULL, done_at int8);
 CREATE TABLE members (id uuid PRIMARY KEY, level int8 NOT NULL);
 CREATE TABLE badges (member uuid PRIMARY KEY, level int8 NOT NULL);
 CREATE TABLE listings (id uuid PRIMARY KEY, tag text NOT NULL, rank int8 NOT NULL);
 INSERT INTO cleanups VALUES ('{}', 'x', 5, NULL), ('{}', 'y', 2, NULL), ('{}', 'z', 1, 7);
 INSERT INTO members VALUES ('{}', 1), ('{}', 2), ('{}', 3), ('{}', 4), ('{}', 5);",
-                    id(1),
-                    id(2),
-                    id(3),
-                    id(11),
-                    id(12),
-                    id(13),
-                    id(14),
-                    id(15)
-                ),
-            );
-            let url = pg.url("sweeps");
-            let count = |sql: &str| -> i64 {
-                rt.block_on(async {
-                    let (db, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.expect("connect");
-                    tokio::spawn(conn);
-                    db.query_one(sql, &[]).await.expect("the query").get(0)
-                })
-            };
-            let list = |n: u128, tag: &str| List { id: ListingId(id(n)), tag: tag.into() };
-            let cx = cx.clone();
-            let url2 = url.clone();
-            tokio::task::LocalSet::new().block_on(&rt, async move {
-                let mut k = Conn::connect(&url2, Duration::ZERO).await;
-                // two cleanups are owed (x and y); z is done
-                assert_eq!(run!(list_when_clear, cx, k, list(20, "q")), Some(Err(Refuse::Busy)));
-                assert_eq!(run!(list_unless_owed, cx, k, list(21, "x")), Some(Err(Refuse::Owed)));
-                assert_eq!(run!(list_unless_owed, cx, k, list(22, "z")), Some(Ok(())));
-                assert_eq!(run!(list_under_three, cx, k, list(23, "q")), Some(Ok(())));
-                // the first owed by rank is y, rank 2 (z, rank 1, is done)
-                assert_eq!(run!(list_at_first, cx, k, list(24, "q")), Some(Ok(())));
-                assert_eq!(run!(list_at_top, cx, k, list(25, "q")), Some(Ok(())));
-                // members above level 1, two of them in level order: levels 2 and 3; again, nothing new
-                assert_eq!(run!(backfill, cx, k, Backfill { after: 1, limit: 2 }), Some(Ok(())));
-                assert_eq!(run!(backfill, cx, k, Backfill { after: 1, limit: 2 }), Some(Ok(())));
-            });
-            assert_eq!(count("SELECT count(*) FROM listings"), 4);
-            assert_eq!(count(&format!("SELECT rank FROM listings WHERE id = '{}'", id(24))), 2);
-            assert_eq!(count(&format!("SELECT rank FROM listings WHERE id = '{}'", id(25))), 2);
-            assert_eq!(count("SELECT count(*) FROM badges"), 2);
-            assert_eq!(count(&format!("SELECT count(*) FROM badges WHERE member IN ('{}', '{}')", id(12), id(13))), 2);
-        }));
-        pg.stop();
-        if let Err(e) = result {
-            std::panic::resume_unwind(e);
-        }
+                id(1),
+                id(2),
+                id(3),
+                id(11),
+                id(12),
+                id(13),
+                id(14),
+                id(15)
+            ),
+        );
+        let url = pg.url("sweeps");
+        let count = |sql: &str| -> i64 {
+            rt.block_on(async {
+                let (db, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.expect("connect");
+                tokio::spawn(conn);
+                db.query_one(sql, &[]).await.expect("the query").get(0)
+            })
+        };
+        let list = |n: u128, tag: &str| List { id: ListingId(id(n)), tag: tag.into() };
+        let cx = cx.clone();
+        let url2 = url.clone();
+        tokio::task::LocalSet::new().block_on(&rt, async move {
+            let mut k = Conn::connect(&url2, Duration::ZERO).await;
+            // two cleanups are owed (x and y); z is done
+            assert_eq!(run!(list_when_clear, cx, k, list(20, "q")), Some(Err(Refuse::Busy)));
+            assert_eq!(run!(list_unless_owed, cx, k, list(21, "x")), Some(Err(Refuse::Owed)));
+            assert_eq!(run!(list_unless_owed, cx, k, list(22, "z")), Some(Ok(())));
+            assert_eq!(run!(list_under_three, cx, k, list(23, "q")), Some(Ok(())));
+            // the first owed by rank is y, rank 2 (z, rank 1, is done)
+            assert_eq!(run!(list_at_first, cx, k, list(24, "q")), Some(Ok(())));
+            assert_eq!(run!(list_at_top, cx, k, list(25, "q")), Some(Ok(())));
+            // members above level 1, two of them in level order: levels 2 and 3; again, nothing new
+            assert_eq!(run!(backfill, cx, k, Backfill { after: 1, limit: 2 }), Some(Ok(())));
+            assert_eq!(run!(backfill, cx, k, Backfill { after: 1, limit: 2 }), Some(Ok(())));
+        });
+        assert_eq!(count("SELECT count(*) FROM listings"), 4);
+        assert_eq!(count(&format!("SELECT rank FROM listings WHERE id = '{}'", id(24))), 2);
+        assert_eq!(count(&format!("SELECT rank FROM listings WHERE id = '{}'", id(25))), 2);
+        assert_eq!(count("SELECT count(*) FROM badges"), 2);
+        assert_eq!(count(&format!("SELECT count(*) FROM badges WHERE member IN ('{}', '{}')", id(12), id(13))), 2);
     }
 
     #[test]
     fn the_writers_of_the_looked_up_handle_wait_for_its_lock() {
-        if std::process::Command::new("initdb").arg("--version").output().is_err() {
-            eprintln!("skipped: initdb is not on PATH");
+        let Some(pg) = TempPg::try_start("wf-lookup") else {
             return;
-        }
-        let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("unique-lookup-pg");
-        std::fs::create_dir_all(&root).unwrap();
-        let pg = Pg::start(&root.canonicalize().unwrap(), 55471, false);
+        };
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let cx: Arc<Cx> = Arc::new(mithaq_pg::context(&Desk::catalog(), Desk::deployment()));
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            for (w, blocked) in [
-                (Writer::CreateBob, true),
-                (Writer::MoveToBob, true),
-                (Writer::MoveBobAway, true),
-                (Writer::ScopeOfBob, true),
-                (Writer::BioOfBob, false),
-                (Writer::ScopeOfAnn, false),
-            ] {
-                let seed = format!("INSERT INTO accounts VALUES ('{}', 'bob', 1, ''), ('{}', 'ann', 1, '');", id(1), id(2));
-                pg.fresh_db("lookup", &format!("{SCHEMA}\n{seed}"));
-                let url = pg.url("lookup");
-                let (c1, c2) = (cx.clone(), cx.clone());
-                let place = move |mut k: Conn| async move {
-                    run!(place_order, c1, k, PlaceOrder { payer: AccountId(id(9)), order: OrderId(id(50)), gift_to: Some("bob".to_string()) })
-                };
-                let other = move |mut k: Conn| async move {
-                    let bob = || Some("bob".to_string());
-                    match w {
-                        Writer::CreateBob => run!(create_account, c2, k, CreateAccount { id: AccountId(id(3)), handle: bob() }),
-                        Writer::MoveToBob => run!(change_handle, c2, k, ChangeHandle { account: AccountId(id(2)), handle: bob() }),
-                        Writer::MoveBobAway => run!(change_handle, c2, k, ChangeHandle { account: AccountId(id(1)), handle: Some("cy".to_string()) }),
-                        Writer::ScopeOfBob => run!(set_scope, c2, k, SetScope { account: AccountId(id(1)), scope: 0 }),
-                        Writer::BioOfBob => run!(edit_bio, c2, k, EditBio { account: AccountId(id(1)), bio: "hi".into() }),
-                        Writer::ScopeOfAnn => run!(set_scope, c2, k, SetScope { account: AccountId(id(2)), scope: 0 }),
-                    }
-                };
-                let (a, b) = tokio::task::LocalSet::new().block_on(&rt, held(&url, blocked, place, other));
-                // the order lands for the account it found; the writer after it, except a second
-                // `bob`, which the handle's unique key refuses
-                assert_eq!(a, Some(Ok(())), "{w:?}");
+        for (w, blocked) in [
+            (Writer::CreateBob, true),
+            (Writer::MoveToBob, true),
+            (Writer::MoveBobAway, true),
+            (Writer::ScopeOfBob, true),
+            (Writer::BioOfBob, false),
+            (Writer::ScopeOfAnn, false),
+        ] {
+            let seed = format!("INSERT INTO accounts VALUES ('{}', 'bob', 1, ''), ('{}', 'ann', 1, '');", id(1), id(2));
+            pg.fresh_db("lookup", &format!("{SCHEMA}\n{seed}"));
+            let url = pg.url("lookup");
+            let (c1, c2) = (cx.clone(), cx.clone());
+            let place = move |mut k: Conn| async move {
+                run!(place_order, c1, k, PlaceOrder { payer: AccountId(id(9)), order: OrderId(id(50)), gift_to: Some("bob".to_string()) })
+            };
+            let other = move |mut k: Conn| async move {
+                let bob = || Some("bob".to_string());
                 match w {
-                    Writer::CreateBob | Writer::MoveToBob => assert!(!matches!(b, Some(Ok(()))), "{w:?}: a second `bob` is refused: {b:?}"),
-                    _ => assert_eq!(b, Some(Ok(())), "{w:?}"),
+                    Writer::CreateBob => run!(create_account, c2, k, CreateAccount { id: AccountId(id(3)), handle: bob() }),
+                    Writer::MoveToBob => run!(change_handle, c2, k, ChangeHandle { account: AccountId(id(2)), handle: bob() }),
+                    Writer::MoveBobAway => run!(change_handle, c2, k, ChangeHandle { account: AccountId(id(1)), handle: Some("cy".to_string()) }),
+                    Writer::ScopeOfBob => run!(set_scope, c2, k, SetScope { account: AccountId(id(1)), scope: 0 }),
+                    Writer::BioOfBob => run!(edit_bio, c2, k, EditBio { account: AccountId(id(1)), bio: "hi".into() }),
+                    Writer::ScopeOfAnn => run!(set_scope, c2, k, SetScope { account: AccountId(id(2)), scope: 0 }),
                 }
+            };
+            let (a, b) = tokio::task::LocalSet::new().block_on(&rt, held(&url, blocked, place, other));
+            // the order lands for the account it found; the writer after it, except a second
+            // `bob`, which the handle's unique key refuses
+            assert_eq!(a, Some(Ok(())), "{w:?}");
+            match w {
+                Writer::CreateBob | Writer::MoveToBob => assert!(!matches!(b, Some(Ok(()))), "{w:?}: a second `bob` is refused: {b:?}"),
+                _ => assert_eq!(b, Some(Ok(())), "{w:?}"),
             }
-        }));
-        pg.stop();
-        if let Err(e) = result {
-            std::panic::resume_unwind(e);
         }
     }
 }

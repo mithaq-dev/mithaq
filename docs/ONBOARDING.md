@@ -8,9 +8,11 @@ This guide takes you from an empty crate to idiomatic, proved deeds in about 30 
 | Declarations, handles, verbs, read semantics | [§2. The authoring surface](#2-the-authoring-surface) |
 | Lock ladder, phantoms, lock-free playbook, capped counters | [§3. Thinking in Mithaq: locks, phantoms & monotonicity](#3-thinking-in-mithaq-locks-phantoms--monotonicity) |
 | Sharp idioms, escape hatches, honest 0.2 boundaries | [§4. Write this, not that](#4-write-this-not-that) |
+| Errors (`Fault`), subtle semantics, & 0.2 idempotency status | [Error handling & `Fault` taxonomy](#error-handling--fault-taxonomy) · [Subtle semantics callouts](#subtle-semantics-callouts) |
 | `miq` workflow, refusals, contention, production logs | [§5. Daily workflow & production visibility](#5-daily-workflow--production-visibility) |
 | Payment gateways, object stores, outbox relay | [MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md) |
 | SQLite keeper or implementing a new store adapter | [KEEPERS-AND-ADAPTERS.md](KEEPERS-AND-ADAPTERS.md) |
+| Production Postgres (PgBouncer, TLS, `no_ddl`, relay ops, deploys) | [PRODUCTION-POSTGRES.md](PRODUCTION-POSTGRES.md) |
 
 A **deed** is a state-changing Rust command; a **kind** is a table of records kept in one atomic store (an **arena**) managed by a **keeper** (`mithaq-pg` or `mithaq-sqlite`). See [GLOSSARY.md](GLOSSARY.md) for every term and [ARCHITECTURE.md](ARCHITECTURE.md) for the Lean 4 checker internals.
 
@@ -135,7 +137,7 @@ CREATE TABLE coupons (id int8 PRIMARY KEY, cap int8 NOT NULL, used int8 NOT NULL
 ```rust
 use mithaq_pg::{Pool, PostgresStore as _};
 
-let app = Shop::connect(Pool::new(&url, std::time::Duration::ZERO)).await?;
+let app = Shop::connect(Pool::connect(&url)?).await?;
 let out: Result<(), Refuse> = app.run(use_coupon, UseCoupon { coupon: CouponId(7) }).await?;
 ```
 
@@ -155,8 +157,10 @@ For embedded SQLite, switch to `#[store(keeper = sqlite)]`, depend on `mithaq-sq
 | `#[group]` | field | Grouping field generating `K::group(v)` over all matching records, present or future |
 | `#[owner]` | field | Immutable parent key; children are written through `held.owned::<Child>()` |
 | `#[unique]`, `#[unique(f1, f2)]`, `#[unique(by = f(field))]` | field / struct | Store-enforced unique index generating `K::by_<field>(v)` |
+| `#[index(f1, ..)]` | struct | Secondary index declaration; created by SQLite (`<table>_<cols>_idx`) and expected for pinned filter lookups |
 | `#[reference(to = T)]` | field | Foreign key (`enforced`, `enforced, deferred`, or `may_be_gone`) |
 | `#[check(expr, refuses = E::V)]` | struct | Store-enforced per-record bound, e.g. `#[check(used <= cap, refuses = Refuse::BelowUsed)]` |
+| `app! { pub Store { .. } }` | module | Registers `kinds`, `deeds`, and optional `constraints` / `arena_predicates` on the catalog |
 | `#[deed]`, `#[deed(isolation = serializable)]` | fn | Traced command: `fn(&World<Store>, Req) -> Result<Ans, Refuse>` |
 | `#[deed_fn]` | fn / method | Shared helper traced inline with its caller |
 | `#[opaque]` | pure fn | Untraced pure logic (pricing, hashing); inputs are protected as read, result is opaque |
@@ -364,6 +368,42 @@ Every deliberate bypass is surfaced in the exported design or `miq check` output
 | `#[deed(isolation = serializable)]` | Runs under store SSI; export refuses unsafe mixes | Must tag every writer of every read kind |
 | `K::key(req.a, item.b)` composite key | Falls back to commit re-checks; `unnamed locks` | Lock `K::group(req.a)` and read through it |
 | Range locks, unbounded walks, field×field products | Refused in 0.2 | Coarsen via [the five-rung ladder](PORTING-AND-GAP-REPORT.md#while-a-gap-is-open-the-five-rung-ladder) · [known gaps](PORTING-AND-GAP-REPORT.md#known-gaps-02-alpha) · [ROADMAP-0.3.md](ROADMAP-0.3.md) |
+| Keyed idempotency (`PgApp::run_keyed`) | Shipped in `mithaq-pg` (`PgApp::run_keyed`, `KeyedRequest`, `StoredResponse`, `KeyedOutcome`, atomic TTL upsert + business-`23505` replay); `#[deed(idempotency_key)]` macro attr planned for 0.3 | Call [`PgApp::run_keyed`](ERROR-HANDLING.md#5-error--replay-semantics-in-pgapprun_keyed) directly for HTTP `Idempotency-Key` |
+
+---
+
+## Error handling & `Fault` taxonomy
+
+Every `app.run(deed, req)` call returns `Result<Result<Ans, Refuse>, Fault>` (`crates/mithaq-runtime/src/app.rs`):
+- **`Ok(Ok(ans))`:** committed with answer `ans`.
+- **`Ok(Err(refuse))`:** clean business refusal (`#[derive(Rejection)]`); zero writes applied.
+- **`Err(fault)`:** infrastructure, domain, startup, or isolation fault:
+
+| Variant | Cause |
+|---|---|
+| `Fault::Store(FaultDetail)` | Structured Postgres/store failure carrying `FaultKind` (`Capacity` / `Dependency` / `Constraint` / `Defect`), `sqlstate`, `constraint`, and `during_commit` |
+| `Fault::OutsideType(String)` | A request field held a value outside its declared domain; no decision ran |
+| `Fault::Runtime(String)` | A non-store runtime defect or exhausted retry budget prevented commit |
+| `Fault::Isolation(IsolationError)` | The catalog mixed a `#[deed(isolation = serializable)]` deed with a `planned` writer of a kind it reads |
+| `Fault::Schema(String)` | Startup schema validation found a missing/invalid table, unique index (`NULLS [NOT] DISTINCT`), enforced FK, missing `no_ddl` function, or unmapped required column |
+| `Fault::Outside(String)` | Startup missing/under-offering outside-store adapter, or running a deed deciding in an outside store without `.with(adapter)` |
+
+See **[ERROR-HANDLING.md](ERROR-HANDLING.md)** for the full deep dive: why domain refusals stay exhaustive inside `#[deed]` (including `#[unique]` races), SQLSTATE → `FaultKind` mapping, `is_during_commit()`, `PgApp::run_keyed`, RFC 9457 HTTP mapping, and zero-PII `DETAIL` sanitization.
+
+---
+
+## Subtle semantics callouts
+
+Keep these eight sharp edges in mind once you move beyond your first deed:
+
+1. **`&&` / `||` and `unwrap_or_else` evaluate the RHS eagerly on `Cond` / `Val`:** inside `#[deed]` and `#[deed_fn]`, `a && b` and `a || b` rewrite to `ops::and(a, || b)` / `ops::or(a, || b)`, which evaluates `rhs()` immediately on `Cond` to build a lazy decision tree—unlike plain Rust short-circuiting. Likewise, `Val<Option<T>>::unwrap_or_else(f)` runs `f()` unconditionally to build a traced `ite`. Never put `world.get`, writes, or side effects on the RHS of `&&`/`||` over `Cond` or inside `unwrap_or_else`; branch with `if a { ... }` instead.
+2. **Shared-`Refuse`-enum exhaustive-tracing trap:** in `Tracing::Cover` mode, the tracer aims to reach every variant in `D::Rejection::VARIANTS`. If ten deeds share one large `pub enum Refuse`, each deed has unreachable variants, forcing the tracer into exhaustive search across skipped branches up to `MAX_RUNS` (4,096 paths). Give each deed (or tight group of deeds) a small `#[derive(Rejection)]` enum containing only the variants it can return.
+3. **`world.snapshot` silent full-validation fallback:** `world.snapshot` tolerates copied scalar fields and snapshot selection predicates, **except** copying an `Option<T>` snapshot field or returning any snapshot field in `Ok(rec!(Answer { .. }))` falls back to commit-time validation of the *entire read* (`readSetValidation`, `crates/mithaq/src/snapshot.rs`), retrying on any concurrent change to that record.
+4. **`#[opaque]` must be pure:** Postgres and SQLite cannot call Rust during commit-time re-checks, so they compare an `#[opaque]` helper's **inputs** and trust equal inputs give equal outputs. Never read clocks, env/config, randomness, or global state inside `#[opaque]`; pass them as explicit arguments (`req.at`, `req.rate`).
+5. **`#[derive(Stored)]` on `String` vs. `uuid::Uuid`:** plain `#[derive(Stored)] pub struct FolderName(pub String)` maps to `Ty::Text` (`text` column). For a Postgres `uuid` column, mark a `String` newtype with `#[stored(key)]` / `#[stored(uuid)]` / `#[stored(fresh)]` (`Ty::Key`, `$1::uuid`), or enable `mithaq`'s optional `uuid` feature and wrap `uuid::Uuid` directly (`pub struct UserId(pub uuid::Uuid)`).
+6. **Secondary indexes (`#[index]`):** declare `#[index(col1, col2)]` on `#[kind]` structs for filter columns; keepers like SQLite create them automatically so pinned queries avoid table scans.
+7. **Catalog-level `app!` sections:** beyond `kinds` and `deeds`, `app!` accepts optional `constraints: [...]` and `arena_predicates: [...]` lists.
+8. **Debugging races & generated SQL (`Conn::pause` + `LandingFn::replay()`):** use `Conn::pause` (via `miq repro`; requires `mithaq-pg = { ..., features = ["test-hooks"] }` in `[dev-dependencies]`, as test pause hooks are compiled out of default production builds) to deterministically freeze Connection A mid-commit while Connection B races it, and call `landing_fn.replay()` (`crates/mithaq-pg/src/conn.rs`) to emit the standalone `DO $c$ ... CREATE FUNCTION ...` + `SELECT land_<hash>(...);` block you can paste directly into `psql`.
 
 ---
 
@@ -422,7 +462,7 @@ Attach an `Observer` once at startup (zero code inside deeds):
 
 ```rust
 use mithaq_pg::observe::Log;
-let app = Shop::connect(Pool::new(&url, Duration::ZERO)).observed_by(Log).await?;
+let app = Shop::connect(Pool::connect(&url)?).observed_by(Log).await?;
 ```
 
 ```text
@@ -447,6 +487,7 @@ Observer panics are caught and dropped so telemetry can never alter a commit.
 
 ## Where to go next
 
+- **Production Postgres (PgBouncer, TLS, `no_ddl`, relay ops, rolling deploys):** [PRODUCTION-POSTGRES.md](PRODUCTION-POSTGRES.md)
 - **Cross-store effects (payment gateways, webhooks, `mithaq-objects`, outbox relay):** [MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md)
 - **SQLite keeper & building custom store adapters:** [KEEPERS-AND-ADAPTERS.md](KEEPERS-AND-ADAPTERS.md)
 - **Porting an existing app & refusal-to-fix table:** [PORTING-AND-GAP-REPORT.md](PORTING-AND-GAP-REPORT.md)

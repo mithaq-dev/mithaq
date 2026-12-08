@@ -161,7 +161,7 @@ pub const PAGES: &[Page] = &[
         fixes: &[
             "guard the write with the matching precondition (`world.ensure(wallet.balance >= amount, Refuse::Insufficient)?`)",
             "declare the bound on the kind with `#[check(used <= cap, refuses = Refuse::BelowUsed)]`",
-            "for a capped counter under contention: `hooks::Pool::take` and `hooks::Pool::give_back`",
+            "for a capped counter under contention: `hooks::Pool::parts` (`take` and `give_back`)",
         ],
     },
     Page {
@@ -609,6 +609,9 @@ pub struct Ctx<'a> {
     pub kind: &'a dyn Fn(u64) -> Option<String>,
     /// A field's name in this item, by its kind's name and its number (`names.txt`).
     pub field: &'a dyn Fn(&str, u64) -> Option<String>,
+    /// The keeper's display name for a kind (e.g., `"Postgres"`, `"SQLite"`), from the design's
+    /// arena offers; `None` falls back to `"the store"`.
+    pub keeper: &'a dyn Fn(&str) -> Option<String>,
     pub since: Option<&'a Since>,
     /// The refusal as one line of numbers, for an item with no source map.
     pub raw: &'a dyn Fn(&Value) -> String,
@@ -825,7 +828,7 @@ fn item_words(i: &Item) -> String {
     }
 }
 
-/// Postgres's reason for a lock the IR omits, on one line: a value the planner describes by its
+/// The store's reason for a lock the IR omits, on one line: a value the planner describes by its
 /// own structure (`Field { src: Aggregate { .. } }`) is said by its kind, function and site.
 fn tidy_why(why: &str) -> String {
     let quoted = |s: &str, key: &str| -> Option<String> {
@@ -1069,7 +1072,8 @@ fn render_group(group: &[&Value], ctx: &Ctx, said: &mut Said) -> String {
     if let (Some(d), "writerNotLocked" | "readNotLocked") = (place, lack) {
         let mut seen = BTreeSet::new();
         for u in d.unnamed_locks.iter().filter(|u| u.kind == kind && seen.insert((&u.what, &u.why))) {
-            notes.push(format!("note: Postgres takes a lock on `{kind}` here that the IR omits ({}): {}", u.what, tidy_why(&u.why)));
+            let store = (ctx.keeper)(&kind).unwrap_or_else(|| "the store".to_string());
+            notes.push(format!("note: {store} takes a lock on `{kind}` here that the IR omits ({}): {}", u.what, tidy_why(&u.why)));
         }
     }
     // a nested read: what it is read inside of, which says the fix
@@ -1333,16 +1337,68 @@ pub fn repro(code: &str, a: Option<&str>, b: Option<&str>) -> Result<String, Str
     for l in timeline(p, a, b, "record", "//   ").lines() {
         let _ = writeln!(out, "{l}");
     }
+    let self_race = paused == whole;
+    let deed_decls = if self_race {
+        format!(
+            "//   #[deed]\n\
+             //   fn {paused}(world: &World<App>, req: PausedReq) -> Result<(), Refuse> {{ /* ... */ }}\n\
+             //\n\
+             //   app! {{\n\
+             //       App {{\n\
+             //           kinds: [Record],\n\
+             //           deeds: [{paused}],\n\
+             //       }}\n\
+             //   }}\n\
+             //\n\
+             // The `#[deed]` function `{paused}` also generates a marker type of the same name for\n\
+             // `execute::<{paused}>`."
+        )
+    } else {
+        format!(
+            "//   #[deed]\n\
+             //   fn {paused}(world: &World<App>, req: PausedReq) -> Result<(), Refuse> {{ /* ... */ }}\n\
+             //\n\
+             //   #[deed]\n\
+             //   fn {whole}(world: &World<App>, req: WholeReq) -> Result<(), Refuse> {{ /* ... */ }}\n\
+             //\n\
+             //   app! {{\n\
+             //       App {{\n\
+             //           kinds: [Record],\n\
+             //           deeds: [{paused}, {whole}],\n\
+             //       }}\n\
+             //   }}\n\
+             //\n\
+             // Each `#[deed]` function `{paused}` / `{whole}` also generates a marker type of the same name for\n\
+             // `execute::<{paused}>` and `execute::<{whole}>`."
+        )
+    };
     let _ = write!(
         out,
         r#"//
-// `Conn::pause` of `mithaq-pg` holds one request between its decision and its commit while the
-// other runs whole. Under `Strategy::Unprotected` the order above happens and the invariant
-// breaks; under `Strategy::Planned` the paused request must answer as if it had run second.
-// Fill in every `todo!()`; `PausedDeed` and `WholeDeed` are the types `#[deed(name = {paused})]` and
-// `#[deed(name = {whole})]` are on.
+// `Conn::pause` of `mithaq-pg` (enable `mithaq-pg = {{ ..., features = ["test-hooks"] }}` in
+// `[dev-dependencies]`) holds one request between its decision and its commit while the other runs
+// whole. Under `Strategy::Unprotected` the order above happens and the invariant breaks; under
+// `Strategy::Planned` the paused request must answer as if it had run second.
+//
+// Fill in every `todo!()` below using your Mithaq 0.2 store, kinds, and deeds:
+//
+//   use mithaq::prelude::*;
+//
+//   #[store(keeper = postgres)]
+//   struct App;
+//
+//   #[kind(in = App, stored_as = "records", ids = natural)]
+//   struct Record {{
+//       #[key]
+//       id: RecordId,
+//       // ...
+//   }}
+//
+{deed_decls}
 
+use mithaq::Req;
 use mithaq_pg::pg::{{execute, Conn, Cx, Strategy}};
+use mithaq_pg::PostgresStore as _;
 
 const KEY: i64 = 4_242_424_242; // any advisory key of the test's own
 
@@ -1352,21 +1408,27 @@ async fn forced_order(url: &str, strategy: Strategy) -> Result<(), Box<dyn std::
     test.execute("SELECT pg_advisory_lock($1)", &[&KEY]).await?;
 
     // the two requests, each on its own connection
-    let (cx, mut paused, mut whole): (std::sync::Arc<Cx>, Conn, Conn) = todo!("the context and two `Conn`s on `url`");
+    // e.g. `let cx = std::sync::Arc::new(mithaq_pg::context(&App::catalog(), App::deployment()));`
+    let (cx, mut paused, mut whole): (std::sync::Arc<Cx>, Conn, Conn) = todo!("the context (`App::catalog()`, `App::deployment()`) and two `Conn`s on `url`");
     let req_paused = todo!("the request of `{paused}`");
     let req_whole = todo!("the request of `{whole}`, on the same record");
 
     // T1: `{paused}` reads and decides; its commit waits on the key
     paused.pause = Some((0, KEY));
     let cx1 = cx.clone();
-    let first = tokio::task::spawn_local(async move {{ execute::<PausedDeed>(&cx1, &mut paused, &req_paused, strategy).await }});
+    let first = tokio::task::spawn_local(async move {{ execute::<{paused}>(&cx1, &mut paused, &Req::new(req_paused), strategy).await }});
     let waiting = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted";
-    while test.query_one(waiting, &[]).await?.get::<_, i64>(0) == 0 {{
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-    }}
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {{
+        while test.query_one(waiting, &[]).await?.get::<_, i64>(0) == 0 {{
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }}
+        Ok::<_, tokio_postgres::Error>(())
+    }})
+    .await
+    .map_err(|_| "timed out waiting for `{paused}` to pause before commit")??;
 
     // T2: `{whole}` runs whole
-    let second = execute::<WholeDeed>(&cx, &mut whole, &req_whole, strategy).await;
+    let second = execute::<{whole}>(&cx, &mut whole, &Req::new(req_whole), strategy).await;
 
     // T3: `{paused}` commits
     test.execute("SELECT pg_advisory_unlock($1)", &[&KEY]).await?;
@@ -1380,11 +1442,16 @@ async fn forced_order(url: &str, strategy: Strategy) -> Result<(), Box<dyn std::
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_order_breaks_unprotected_and_holds_planned() {{
-    let url: String = todo!("a test database: `mithaq_pg::pg::Pg::start(..)`, then `pg.fresh_db(..)` and `pg.url(..)`");
+    let pg = mithaq_pg::pg::Pg::start_temp("repro", false);
+    let schema: &str = todo!("your CREATE TABLE statements and initial seed rows");
+    pg.fresh_db("unprotected", schema);
+    let url_unprotected = pg.url("unprotected");
+    pg.fresh_db("planned", schema);
+    let url_planned = pg.url("planned");
     tokio::task::LocalSet::new()
         .run_until(async {{
-            forced_order(&url, Strategy::Unprotected).await.unwrap();
-            forced_order(&url, Strategy::Planned).await.unwrap();
+            forced_order(&url_unprotected, Strategy::Unprotected).await.unwrap();
+            forced_order(&url_planned, Strategy::Planned).await.unwrap();
         }})
         .await;
 }}
@@ -1441,7 +1508,7 @@ mod tests {
     }
 
     fn ctx<'a>(map: Option<&'a SourceMap>, id: &'a str, since: Option<&'a Since>) -> Ctx<'a> {
-        Ctx { map, id, kind: &|k| (k == 4).then(|| "Coupon".to_string()), field: &|k, f| (k == "Booking" && f == 2).then(|| "coupon_id".to_string()), since, raw: &|r| format!("{} / {}", r["rule"].as_str().unwrap_or("?"), lack_name(r)), compact: false }
+        Ctx { map, id, kind: &|k| (k == 4).then(|| "Coupon".to_string()), field: &|k, f| (k == "Booking" && f == 2).then(|| "coupon_id".to_string()), keeper: &|_| Some("Postgres".to_string()), since, raw: &|r| format!("{} / {}", r["rule"].as_str().unwrap_or("?"), lack_name(r)), compact: false }
     }
 
     #[test]
@@ -1732,7 +1799,43 @@ error[M0301]: `cancel_booking` changes a `Coupon` while `set_coupon_cap` decides
         assert!(show(&m, "nope").unwrap_err().contains("its deeds: add_coupon, cancel_booking"));
         let test = repro("M0301", Some("cancel_booking"), Some("set_coupon_cap")).unwrap();
         assert!(test.contains("//   T1  set_coupon_cap  set_coupon_cap locks the record") && test.contains("paused.pause = Some((0, KEY));") && test.contains("todo!(\"the request of `set_coupon_cap`\")") && test.contains("Strategy::Unprotected"), "{test}");
+        // Mithaq 0.2 DSL (not 0.1 struct-deed syntax)
+        assert!(test.contains("#[store(keeper = postgres)]"), "{test}");
+        assert!(test.contains("#[kind(in = App,"), "{test}");
+        assert!(test.contains("#[deed]"), "{test}");
+        assert!(test.contains("app! {"), "{test}");
+        assert!(test.contains("execute::<set_coupon_cap>(&cx1, &mut paused, &Req::new(req_paused), strategy)"), "{test}");
+        assert!(test.contains("execute::<cancel_booking>(&cx, &mut whole, &Req::new(req_whole), strategy)"), "{test}");
+        assert!(!test.contains("#[deed(name =") && !test.contains("PausedDeed") && !test.contains("WholeDeed"), "must not emit 0.1 struct-deed syntax:\n{test}");
+        assert!(test.contains("pg.fresh_db(\"unprotected\", schema)") && test.contains("pg.fresh_db(\"planned\", schema)"), "must isolate unprotected vs planned DBs:\n{test}");
+        assert!(test.contains("tokio::time::timeout(std::time::Duration::from_secs(10)"), "must bound pg_locks wait loop with timeout:\n{test}");
         assert!(repro("M0007", None, None).unwrap_err().contains("needs no second request"));
+    }
+
+    #[test]
+    fn repro_handles_self_race_without_duplicate_deed_decl() {
+        let test = repro("M0401", Some("book_room"), Some("book_room")).unwrap();
+        assert_eq!(test.matches("fn book_room(").count(), 1, "self-race must emit fn book_room once:\n{test}");
+        assert!(test.contains("deeds: [book_room],"), "self-race must list book_room once in app!:\n{test}");
+        assert!(!test.contains("deeds: [book_room, book_room]"), "self-race must not duplicate deed in app!:\n{test}");
+        assert!(test.contains("pg.fresh_db(\"unprotected\", schema)"));
+        assert!(test.contains("pg.fresh_db(\"planned\", schema)"));
+        assert!(test.contains("tokio::time::timeout(std::time::Duration::from_secs(10)"));
+    }
+
+    #[test]
+    fn unnamed_lock_note_uses_keeper_name_or_falls_back_to_the_store() {
+        let mut m = map();
+        let r = json!({"rule": "LockingDiscipline", "closestStrategy": null, "place": {"tag": "deed", "idx": 0},
+            "item": {"tag": "other", "name": "dependentLock", "detail": "1.0"}, "lack": {"tag": "other", "name": "writerNotLocked", "detail": "4"}});
+        m.designs.get_mut("whole").unwrap()[0].unnamed_locks = vec![mithaq_planner::spans::UnnamedLock { kind: "Coupon".into(), what: "shared intent group lock".into(), why: "no scan to name".into() }];
+        let sqlite_ctx = Ctx { keeper: &|_| Some("SQLite".to_string()), ..ctx(Some(&m), "whole", None) };
+        let got_sqlite = render(&[r.clone()], &sqlite_ctx, &mut Said::default());
+        assert!(got_sqlite.contains("note: SQLite takes a lock on `Coupon` here that the IR omits"), "{got_sqlite}");
+        let unknown_ctx = Ctx { keeper: &|_| None, ..ctx(Some(&m), "whole", None) };
+        let got_unknown = render(&[r], &unknown_ctx, &mut Said::default());
+        assert!(got_unknown.contains("note: the store takes a lock on `Coupon` here that the IR omits"), "{got_unknown}");
+        assert!(!got_unknown.contains("Postgres"), "{got_unknown}");
     }
 
     /// A code's timeline and fixes are printed once; a second deed refused at a line already drawn

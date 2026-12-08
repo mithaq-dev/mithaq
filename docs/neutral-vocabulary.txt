@@ -1,7 +1,7 @@
 # The neutral vocabulary: the domain words a feature case, a documentation example or a gap
 # report may use in its identifiers. One word per line; an identifier is split at `_` and at
 # capital letters, and every part must be here or be a word of Rust or of the authoring crate.
-# `miq scrub` enforces it. Add a word by pull request; never add a word that names a
+# `miq scrub` enforces it. Suggest a word by opening an issue; never add a word that names a
 # real product, company, person or table of a private project.
 
 # people and accounts

@@ -336,17 +336,30 @@ pub fn template(cx: &Cx, deed: &str, m: &Model) -> Result<Option<Arc<Template>>,
         return Ok(None);
     }
     // (`&[]` values: no scan here reads one, or the check above would have returned)
-    let build = |x: &Model, w: HashMap<usize, Value>| sql::with_written_values(w, || sql::landing(&cx.ix, &cx.dep, deed, "Records", &cx.guarantees, &x.0, cx.sets.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), cx.value_reads.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), &[], &x.1, &x.2, Protect::Planned, &|_, _| false));
+    let pg_arena = crate::pg_arena(&cx.dep);
+    let build = |x: &Model, w: HashMap<usize, Value>| sql::with_written_values(w, || sql::landing(&cx.ix, &cx.dep, deed, pg_arena, &cx.guarantees, &x.0, cx.sets.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), cx.value_reads.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), &[], &x.1, &x.2, Protect::Planned, &|_, _| false));
     match Template::compile(&build, m, &owed_texts(m, &cx.dep)) {
         Ok(t) => {
             let g = if m.2.iter().any(|w| sql::is_group(&w.write)) { "grouped " } else { "" };
-            COMPILED.lock().unwrap().entry(deed.to_string()).or_default().insert(format!("{g}{}", t.name));
+            let mut compiled = COMPILED.lock().unwrap_or_else(|e| e.into_inner());
+            if compiled.len() >= MAX_COMPILED_DEEDS && !compiled.contains_key(deed) {
+                compiled.pop_first();
+            }
+            let set = compiled.entry(deed.to_string()).or_default();
+            let entry = format!("{g}{}", t.name);
+            if set.len() >= MAX_COMPILED_PER_DEED && !set.contains(&entry) {
+                set.pop_first();
+            }
+            set.insert(entry);
             Ok(Some(Arc::new(t)))
         }
         Err(e) if e.starts_with("landing:") => Err(format!("its {e}")),
         Err(_) => Ok(None),
     }
 }
+
+const MAX_COMPILED_DEEDS: usize = 1024;
+const MAX_COMPILED_PER_DEED: usize = 512;
 
 /// The landing functions compiled, per deed (distinct shapes), for the reports' count.
 pub static COMPILED: std::sync::Mutex<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());

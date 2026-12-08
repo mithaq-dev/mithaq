@@ -22,10 +22,13 @@ tokio.workspace = true
 # MIT OR Apache-2.0; 0.12.5 is the last line on Rust 1.64 (0.13 needs 1.85, above the workspace's 1.82)
 object_store = { version = "=0.12.5", default-features = false, features = ["fs"] }
 futures-util = "0.3"
+getrandom = "0.2"
 # the method a signed URL is for (`object_store` signs with `http::Method`)
 http = { version = "1", optional = true }
 
 [dev-dependencies]
+async-trait = "0.1"
+bytes = "1"
 mithaq-pg.workspace = true
 # tests/relay_pg.rs: the design's export, judged by the checker where it is built
 mithaq-cli.workspace = true

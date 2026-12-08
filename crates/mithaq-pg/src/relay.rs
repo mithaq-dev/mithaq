@@ -13,9 +13,9 @@
 //! thread.join().unwrap()?;      // Err: the relay may not start ([`Relay::check`])
 //! ```
 //!
-//! A deed's run is not `Send` (its records are shared by `Rc`), so neither is [`Relay::run`]: on a
-//! runtime of the application's own, run it with `tokio::task::spawn_local(relay.run())` inside a
-//! `LocalSet`, as `app.run(..)` is. A worker binary is the same call: connect, `relay()`, `run()`.
+//! [`Relay::run`] and [`Relay::step`] are `Send`, so on a multi-threaded Tokio runtime you can run
+//! the relay directly with `tokio::spawn(relay.run())` (or on a dedicated thread via
+//! [`Relay::spawn`]). A worker binary is the same call: connect, `relay()`, `run()`.
 //!
 //! The relay finds the ending deeds itself: an effect's plan names them, and of the deeds in
 //! `app!` it runs those whose request implements [`FromEnded`]. Any other ending
@@ -70,14 +70,15 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use futures_util::stream::{self, StreamExt};
 use mithaq::hooks::Ended;
 #[cfg(doc)]
 use mithaq::hooks::FromEnded;
 use mithaq::inspect::{kind_info, Isolation, Value};
-use mithaq::{AppSpec, Deed, EachDeed, Rejection as _};
+use mithaq::{AppSpec, Deed, EachDeed};
 use mithaq_runtime::outside::Answer;
 use mithaq_runtime::relay::{act, after, answered, bounds_fit, landing, left, next_bound, read_answer, reads_instead, send_timeout_us, Act, Row, SagaDecl, State, SEND_MARGIN_US};
 
@@ -85,13 +86,16 @@ use crate::app::PgApp;
 use crate::conn::Pool;
 use crate::pg::{Cx, Strategy};
 
-/// One claim: the rows due at `$3` (µs since the Unix epoch), not held by a live claim, taken for
-/// `$1` until `$2`. `SKIP LOCKED`: a row another relay is claiming at this moment is left to it.
+/// One claim: the rows due at `$3` (µs since the Unix epoch) belonging to this relay's known sagas
+/// (`$4`), not held by a live claim, taken for `$1` until `$2`. `SKIP LOCKED`: a row another relay
+/// is claiming at this moment is left to it.
 const CLAIM: &str = "UPDATE mithaq_outbox o SET claimed_by = $1, claimed_until = 'epoch'::timestamptz + $2::int8 * interval '1 microsecond'
 FROM (SELECT id FROM mithaq_outbox
-      WHERE state <> 'ended' AND next_at <= 'epoch'::timestamptz + $3::int8 * interval '1 microsecond'
+      WHERE state <> 'ended'
+        AND saga = ANY($4::text[])
+        AND next_at <= 'epoch'::timestamptz + $3::int8 * interval '1 microsecond'
         AND (claimed_until IS NULL OR claimed_until <= 'epoch'::timestamptz + $3::int8 * interval '1 microsecond')
-      ORDER BY next_at, id LIMIT $4 FOR UPDATE SKIP LOCKED) due
+      ORDER BY next_at, id LIMIT $5 FOR UPDATE SKIP LOCKED) due
 WHERE o.id = due.id
 RETURNING o.id, o.saga, o.kind, o.op, o.key, o.fields, o.mark_key, o.state, o.attempts, (extract(epoch FROM o.opened_at) * 1000000)::int8, o.last";
 
@@ -101,7 +105,7 @@ const RECORD: &str = "UPDATE mithaq_outbox SET state = $3, next_at = 'epoch'::ti
 WHERE id = $1 AND claimed_by = $2";
 
 /// An ending deed as the relay runs it: its request built from what the relay knows, or `None`.
-type Runner = Box<dyn for<'a> Fn(&'a Cx, &'a Pool, &'a Ended) -> Pin<Box<dyn Future<Output = Option<Result<String, String>>> + 'a>> + Send + Sync>;
+type Runner = Box<dyn for<'a> Fn(&'a Cx, &'a Pool, &'a Ended, bool) -> Pin<Box<dyn Future<Output = Option<Result<String, String>>> + Send + 'a>> + Send + Sync>;
 
 /// What one pass ([`Relay::step`]) did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -114,9 +118,129 @@ pub struct Stepped {
     pub ran: usize,
     /// Rows whose relay part is over.
     pub ended: usize,
-    /// What went wrong, one line per row (a missing adapter, a deed's fault); those rows are
-    /// looked at again a lease later.
+    /// Rows whose claim lease expired before this relay recorded their outcome (`RECORD` updated
+    /// 0 rows because another relay took over).
+    pub lost_leases: usize,
+    /// What went wrong, one line per row (a missing adapter, a deed's fault, a lost lease); those
+    /// rows are looked at again a lease later.
     pub faults: Vec<String>,
+}
+
+/// Receives notifications from a [`Relay`] about every pass, error, and lost claim lease.
+///
+/// Attach an observer with [`Relay::observed_by`] so database outages, per-row faults, and lost
+/// leases are surfaced instead of being silently discarded inside [`Relay::run`].
+pub trait RelayObserver: Send + Sync + 'static {
+    /// Called after each completed [`Relay::step`] pass (including when `stepped.faults` is
+    /// non-empty or `stepped.lost_leases > 0`).
+    fn on_step(&self, _stepped: &Stepped) {}
+
+    /// Called when a [`Relay::step`] pass fails with an error (for example, database unreachable
+    /// or a claim/record query failure).
+    fn on_error(&self, _error: &str) {}
+
+    /// Called when a claimed row's lease was lost before its outcome could be recorded (`RECORD`
+    /// matched 0 rows because another relay took over).
+    fn on_lost_lease(&self, _row_id: i64) {}
+}
+
+#[cfg(any(feature = "tracing", feature = "metrics"))]
+impl RelayObserver for mithaq_runtime::observe::TelemetryObserver {
+    fn on_step(&self, stepped: &Stepped) {
+        #[cfg(feature = "tracing")]
+        {
+            let faults = stepped.faults.len() as u64;
+            let lost_leases = stepped.lost_leases as u64;
+            if faults > 0 || lost_leases > 0 {
+                tracing::warn!(
+                    target: "mithaq::relay",
+                    claimed = stepped.claimed as u64,
+                    sent = stepped.sent as u64,
+                    ran = stepped.ran as u64,
+                    ended = stepped.ended as u64,
+                    faults = faults,
+                    lost_leases = lost_leases,
+                    "relay step completed with faults or lost leases"
+                );
+            } else {
+                tracing::debug!(
+                    target: "mithaq::relay",
+                    claimed = stepped.claimed as u64,
+                    sent = stepped.sent as u64,
+                    ran = stepped.ran as u64,
+                    ended = stepped.ended as u64,
+                    faults = faults,
+                    lost_leases = lost_leases,
+                    "relay step completed"
+                );
+            }
+        }
+
+        #[cfg(feature = "metrics")]
+        {
+            if stepped.claimed > 0 {
+                metrics::counter!("mithaq_relay_rows_total", "stage" => "claimed")
+                    .increment(stepped.claimed as u64);
+            }
+            if stepped.sent > 0 {
+                metrics::counter!("mithaq_relay_rows_total", "stage" => "sent")
+                    .increment(stepped.sent as u64);
+            }
+            if stepped.ran > 0 {
+                metrics::counter!("mithaq_relay_rows_total", "stage" => "ran")
+                    .increment(stepped.ran as u64);
+            }
+            if stepped.ended > 0 {
+                metrics::counter!("mithaq_relay_rows_total", "stage" => "ended")
+                    .increment(stepped.ended as u64);
+            }
+            if !stepped.faults.is_empty() {
+                metrics::counter!("mithaq_relay_rows_total", "stage" => "faulted")
+                    .increment(stepped.faults.len() as u64);
+            }
+            if stepped.lost_leases > 0 {
+                metrics::counter!("mithaq_relay_lost_leases_total")
+                    .increment(stepped.lost_leases as u64);
+            }
+        }
+    }
+
+    fn on_error(&self, error: &str) {
+        let stage: &'static str = if error.starts_with("claim:") {
+            "claim"
+        } else if error.starts_with("record ") {
+            "record"
+        } else {
+            "step"
+        };
+        #[cfg(feature = "tracing")]
+        {
+            tracing::warn!(
+                target: "mithaq::relay",
+                stage = stage,
+                "relay pass error"
+            );
+        }
+        #[cfg(feature = "metrics")]
+        {
+            metrics::counter!("mithaq_relay_rows_total", "stage" => "error").increment(1);
+        }
+        #[cfg(not(feature = "tracing"))]
+        let _ = stage;
+    }
+
+    fn on_lost_lease(&self, row_id: i64) {
+        #[cfg(feature = "tracing")]
+        {
+            tracing::warn!(
+                target: "mithaq::relay",
+                row_id = row_id,
+                "relay lost claim lease"
+            );
+        }
+        #[cfg(not(feature = "tracing"))]
+        let _ = row_id;
+    }
 }
 
 /// Stops a running [`Relay::run`] after its current pass.
@@ -131,32 +255,71 @@ impl Stop {
     }
 }
 
+/// Default number of claimed outbox rows processed concurrently per pass.
+const DEFAULT_CONCURRENCY: usize = 8;
+
 /// The relay of one application: [`PgApp::relay`].
 pub struct Relay {
     pool: Pool,
     cx: Arc<Cx>,
-    plans: BTreeMap<&'static str, SagaDecl>,
+    plans: Arc<BTreeMap<&'static str, SagaDecl>>,
     runners: BTreeMap<&'static str, Runner>,
     me: String,
     hold_us: i64,
     batch: i64,
+    concurrency: usize,
     every: std::time::Duration,
     stop: Stop,
+    observer: Option<Arc<dyn RelayObserver>>,
+    no_ddl: bool,
 }
 
-static RELAYS: AtomicU64 = AtomicU64::new(0);
+/// A globally unique relay identifier (`relay-<uuid-v4>`) generated from the OS CSPRNG so multiple
+/// containers/pods running as PID 1 never collide on `claimed_by`.
+fn fresh_relay_id() -> String {
+    let mut b = [0u8; 16];
+    getrandom::getrandom(&mut b).expect("OS CSPRNG unavailable");
+    // RFC 9562 version 4 (0100) and variant (10xx)
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let n = u128::from_be_bytes(b);
+    let x = format!("{n:032x}");
+    format!("relay-{}-{}-{}-{}-{}", &x[..8], &x[8..12], &x[12..16], &x[16..20], &x[20..])
+}
+
+fn wall_now_us() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros() as i64)
+        .unwrap_or(0)
+}
 
 impl<S: AppSpec> PgApp<S> {
     /// The application's relay: it runs every ending deed of `app!` whose request implements
-    /// [`FromEnded`]. Each call makes a relay with its own name: several may run at once, in one
-    /// process or several.
+    /// [`FromEnded`]. Each call makes a relay with its own globally unique name: several may run at
+    /// once, in one process or several (including containers where every pod is PID 1).
+    ///
+    /// Reuses the saga declarations extracted once when [`PgApp`] was constructed (no catalog
+    /// re-tracing) and propagates [`Connect::no_ddl`](crate::Connect::no_ddl) into ending deeds.
     pub fn relay(&self) -> Relay {
-        let traces: Vec<mithaq::inspect::DeedTrace> = S::catalog().deeds.iter().map(|d| (d.trace_paths)(20_000)).collect();
-        let plans = mithaq_planner::export::sagas::declarations(&traces).into_iter().map(|d| (d.name, d)).collect();
-        let me = format!("relay-{}-{}", std::process::id(), RELAYS.fetch_add(1, Ordering::SeqCst));
+        let plans = self.saga_plans().clone();
+        let me = fresh_relay_id();
         let mut runners = Runners(BTreeMap::new());
         S::each_deed(&mut runners);
-        Relay { pool: self.pool().clone(), cx: self.cx().clone(), plans, runners: runners.0, me, hold_us: 30_000_000, batch: 64, every: std::time::Duration::from_secs(1), stop: Stop(Default::default()) }
+        Relay {
+            pool: self.pool().clone(),
+            cx: self.cx().clone(),
+            plans,
+            runners: runners.0,
+            me,
+            hold_us: 30_000_000,
+            batch: 64,
+            concurrency: DEFAULT_CONCURRENCY,
+            every: std::time::Duration::from_secs(1),
+            stop: Stop(Default::default()),
+            observer: None,
+            no_ddl: self.is_no_ddl(),
+        }
     }
 }
 
@@ -166,18 +329,24 @@ struct Runners(BTreeMap<&'static str, Runner>);
 impl EachDeed for Runners {
     fn deed<D: Deed>(&mut self) {
         let Some(build) = D::from_ended() else { return };
-        let run: Runner = Box::new(move |cx, pool, e| {
+        let run: Runner = Box::new(move |cx, pool, e, no_ddl| {
+            if build(e).is_none() {
+                return Box::pin(async { None });
+            }
             Box::pin(async move {
-                let r = build(e)?;
                 let strat = match D::ISOLATION {
                     Isolation::Planned => Strategy::Planned,
                     Isolation::Serializable => Strategy::Serializable,
                 };
-                let mut conn = pool.take().await;
-                let (stats, out) = crate::pg::execute::<D>(cx, &mut conn, &r, strat).await;
+                let mut conn = match pool.take().await {
+                    Ok(c) => c,
+                    Err(e) => return Some(Err(format!("{}: {e}", D::NAME))),
+                };
+                conn.set_no_ddl(no_ddl);
+                let (stats, out) = crate::pg::execute_ended::<D>(cx, &mut conn, e, build, strat).await;
                 Some(match out {
                     Some(Ok(_)) => Ok(format!("{} ran", D::NAME)),
-                    Some(Err(rej)) => Ok(format!("{} refused {}", D::NAME, rej.code())),
+                    Some(Err(code)) => Ok(format!("{} refused {code}", D::NAME)),
                     None => Err(format!("{}: {}", D::NAME, stats.fault.unwrap_or_else(|| "no answer".into()))),
                 })
             })
@@ -198,6 +367,21 @@ impl Relay {
     /// How many rows one pass claims at most (default 64).
     pub fn claiming(mut self, rows: i64) -> Self {
         self.batch = rows;
+        self
+    }
+
+    /// Maximum number of claimed rows processed concurrently within one pass (default 8, minimum
+    /// 1). Bounded concurrency prevents a few slow external sends from starving the rest of a
+    /// claimed batch against its shared lease budget.
+    pub fn concurrency(mut self, concurrency: usize) -> Self {
+        self.concurrency = concurrency.max(1);
+        self
+    }
+
+    /// Attaches a [`RelayObserver`] notified of every completed pass (including per-row faults),
+    /// pass errors, and lost claim leases.
+    pub fn observed_by(mut self, observer: impl RelayObserver) -> Self {
+        self.observer = Some(Arc::new(observer));
         self
     }
 
@@ -251,14 +435,16 @@ impl Relay {
         self.stop.clone()
     }
 
-    /// Passes until stopped, each at the wall clock's time, [`Relay::every`] apart. A pass that
-    /// fails (the database is away) is tried again at the next. `Err` without a pass where the
-    /// relay may not start ([`Relay::check`]).
+    /// Passes until stopped, each at the wall clock's time, [`Relay::every`] apart. Every pass
+    /// result (including per-row faults) and every pass error (such as a database outage) is
+    /// reported to the attached [`RelayObserver`] ([`Relay::observed_by`]) before trying again on
+    /// the next pass. `Err` without a pass where the relay may not start ([`Relay::check`]).
     pub async fn run(self) -> Result<(), String> {
         self.check()?;
         while !self.stop.0 .0.load(Ordering::SeqCst) {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0);
-            let _ = self.step(now).await;
+            let now = wall_now_us();
+            // `step_with_clock` notifies `self.observer` on `Ok(stepped)` and `Err(error)`.
+            let _ = self.step_with_clock(now, true).await;
             tokio::select! {
                 _ = tokio::time::sleep(self.every) => {}
                 _ = self.stop.0 .1.notified() => {}
@@ -278,96 +464,227 @@ impl Relay {
     }
 
     /// One pass at `now` (µs since the Unix epoch; a test gives its own clock): claims the rows due,
-    /// and for each sends its step or runs its ending, and records what it did. `Err` without a
-    /// claim where the relay may not start ([`Relay::check`]).
+    /// processes them with bounded concurrency ([`Relay::concurrency`]), sends each step or runs
+    /// its ending, and records what it did. `Err` without a claim where the relay may not start
+    /// ([`Relay::check`]).
     pub async fn step(&self, now: i64) -> Result<Stepped, String> {
         self.check()?;
-        let db = self.pool.get_client().await?;
-        let rows = db.query(CLAIM, &[&self.me, &(now + self.hold_us), &now, &self.batch]).await.map_err(|e| format!("claim: {e}"))?;
+        self.step_with_clock(now, false).await
+    }
+
+    async fn step_with_clock(&self, now: i64, use_wall_clock: bool) -> Result<Stepped, String> {
+        match self.step_checked(now, use_wall_clock).await {
+            Ok((st, None)) => {
+                if let Some(obs) = &self.observer {
+                    obs.on_step(&st);
+                }
+                Ok(st)
+            }
+            Ok((st, Some(e))) => {
+                // Report partial progress, faults, and lost leases before surfacing the RECORD error.
+                if let Some(obs) = &self.observer {
+                    obs.on_step(&st);
+                    obs.on_error(&e);
+                }
+                Err(e)
+            }
+            Err(e) => {
+                if let Some(obs) = &self.observer {
+                    obs.on_error(&e);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    async fn step_checked(&self, now: i64, use_wall_clock: bool) -> Result<(Stepped, Option<String>), String> {
+        if self.plans.is_empty() {
+            return Ok((Stepped::default(), None));
+        }
+        let known_sagas: Vec<&str> = self.plans.keys().copied().collect();
+        // Release the claim connection immediately before external HTTP sends and ending deeds so
+        // the relay never holds a pool slot across I/O (preventing pool-exhaustion deadlock).
+        let rows = {
+            let db = self.pool.get_client().await?;
+            db.query(CLAIM, &[&self.me, &(now + self.hold_us), &now, &known_sagas, &self.batch])
+                .await
+                .map_err(|e| format!("claim: {e}"))?
+        };
         // the rows' claims began here: every send of this pass ends by `claimed + send_timeout`
         let claimed = std::time::Instant::now();
         let mut st = Stepped { claimed: rows.len(), ..Default::default() };
-        for r in rows {
-            let text = |i: usize| -> String { r.get::<_, Option<String>>(i).unwrap_or_default() };
-            let vals = |i: usize| -> Vec<(String, Value)> { serde_json::from_str(&text(i)).unwrap_or_default() };
-            let mut row = Row { id: r.get(0), saga: text(1), kind: text(2), op: text(3), key: vals(4), fields: vals(5), mark: vals(6), state: State::parse(&text(7)).unwrap_or(State::Owed), attempts: r.get(8), opened_at: r.get(9) };
-            let mut last = text(10);
-            let (state, next, sent) = match self.plans.get(row.saga.as_str()) {
-                // a step written without a declaration: nothing says how it ends
-                None => {
-                    st.faults.push(format!("row {}: no effect declares `{}`", row.id, row.saga));
-                    (row.state, None, 0)
-                }
-                Some(plan) => {
-                    let mut sent = 0;
-                    let mut todo = act(plan, &row, last.strip_prefix("rejected: ").unwrap_or(""), now);
-                    if todo == Act::Send {
-                        let answer = match self.send(plan, &row, now, claimed).await {
-                            Ok(Some(a)) => Ok(a),
-                            Err(e) => Err(e),
-                            // the pass's time ran out before this send: the row goes back as it
-                            // was, to the next pass
-                            Ok(None) => {
-                                db.execute(RECORD, &[&row.id, &self.me, &row.state.as_str(), &Some(now), &0i32, &last]).await.map_err(|e| format!("record row {}: {e}", row.id))?;
-                                continue;
-                            }
-                        };
-                        sent = 1;
-                        last = match &answer {
-                            Ok(Answer::Landed) => "landed".into(),
-                            Ok(Answer::Rejected(why)) => format!("rejected: {why}"),
-                            Ok(Answer::Silence) => "silence".into(),
-                            Err(e) => e.clone(),
-                        };
-                        let (s, next) = match &answer {
-                            Ok(a) => after(plan, &row, a, now, self.hold_us),
-                            Err(e) => {
-                                st.faults.push(format!("row {}: {e}", row.id));
-                                (State::Owed, Some(now + self.hold_us))
-                            }
-                        };
-                        row.state = s;
-                        todo = match s {
-                            State::Owed | State::Ended | State::Silent => Act::Wait(s, next),
-                            _ => act(plan, &row, last.strip_prefix("rejected: ").unwrap_or(""), now),
-                        };
+        let mut outcomes = stream::iter(rows)
+            .map(|r| self.process_row(r, now, claimed, use_wall_clock))
+            .buffer_unordered(self.concurrency);
+        let mut first_err: Option<String> = None;
+        while let Some(res) = outcomes.next().await {
+            match res {
+                Ok(out) => {
+                    st.sent += out.sent;
+                    st.ran += out.ran;
+                    st.ended += out.ended;
+                    if out.lost_lease {
+                        st.lost_leases += 1;
                     }
-                    let (s, next) = match todo {
-                        Act::Send => unreachable!("sent above"),
-                        Act::Wait(s, next) => (s, next),
-                        Act::End(deed, outcome) => {
-                            let e = Ended { outcome: outcome.clone(), mark: row.mark.clone(), at_us: now };
-                            let ran = match self.runners.get(deed.as_str()) {
-                                Some(run) => run(&self.cx, &self.pool, &e).await,
-                                None => None,
-                            };
-                            match ran {
-                                Some(Ok(what)) => {
-                                    st.ran += 1;
-                                    last = what;
-                                    (State::Ended, None)
-                                }
-                                // the database or the deed failed: the same ending, a lease later
-                                Some(Err(fault)) => {
-                                    st.faults.push(format!("row {}: {fault}", row.id));
-                                    (left(&row, &outcome), Some(now + self.hold_us))
-                                }
-                                // the application's to end; the next bound still runs
-                                None => {
-                                    let s = left(&row, &outcome);
-                                    (s, next_bound(plan, row.opened_at, s, now))
+                    st.faults.extend(out.faults);
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        Ok((st, first_err))
+    }
+
+    async fn record_row(
+        &self,
+        row_id: i64,
+        state: &str,
+        next: Option<i64>,
+        sent: i32,
+        last: &str,
+    ) -> Result<u64, String> {
+        let db = self
+            .pool
+            .get_client()
+            .await
+            .map_err(|e| format!("record row {row_id}: {e}"))?;
+        db.execute(RECORD, &[&row_id, &self.me, &state, &next, &sent, &last])
+            .await
+            .map_err(|e| format!("record row {row_id}: {e}"))
+    }
+
+    async fn process_row(
+        &self,
+        r: tokio_postgres::Row,
+        now: i64,
+        claimed: std::time::Instant,
+        use_wall_clock: bool,
+    ) -> Result<RowOutcome, String> {
+        let mut out = RowOutcome::default();
+        let text = |i: usize| -> String { r.get::<_, Option<String>>(i).unwrap_or_default() };
+        let vals = |i: usize| -> Vec<(String, Value)> { serde_json::from_str(&text(i)).unwrap_or_default() };
+        let mut row = Row {
+            id: r.get(0),
+            saga: text(1),
+            kind: text(2),
+            op: text(3),
+            key: vals(4),
+            fields: vals(5),
+            mark: vals(6),
+            state: State::parse(&text(7)).unwrap_or(State::Owed),
+            attempts: r.get(8),
+            opened_at: r.get(9),
+        };
+        let mut last = text(10);
+        let backoff_now = |claimed: std::time::Instant| -> i64 {
+            if use_wall_clock {
+                wall_now_us().max(now)
+            } else {
+                now.saturating_add(claimed.elapsed().as_micros() as i64)
+            }
+        };
+        let (state, next, sent) = match self.plans.get(row.saga.as_str()) {
+            // Defense-in-depth (CLAIM already filters by `saga = ANY($4)`): release the claim with
+            // a finite backoff `next_at` (never NULL) so a newer pod can claim it during rolling
+            // deploys instead of permanently orphaning the row.
+            None => {
+                out.faults.push(format!("row {}: no effect declares `{}`", row.id, row.saga));
+                (row.state, Some(backoff_now(claimed) + self.hold_us), 0)
+            }
+            Some(plan) => {
+                let mut sent = 0;
+                let mut todo = act(plan, &row, last.strip_prefix("rejected: ").unwrap_or(""), now);
+                if todo == Act::Send {
+                    let answer = match self.send(plan, &row, now, claimed).await {
+                        Ok(Some(a)) => Ok(a),
+                        Err(e) => Err(e),
+                        // the pass's time ran out before this send: the row goes back as it
+                        // was, to the next pass
+                        Ok(None) => {
+                            let release_at = backoff_now(claimed);
+                            let updated = self
+                                .record_row(row.id, row.state.as_str(), Some(release_at), 0, &last)
+                                .await?;
+                            if updated == 0 {
+                                out.lost_lease = true;
+                                out.faults.push(format!("row {}: lost lease before releasing claim", row.id));
+                                if let Some(obs) = &self.observer {
+                                    obs.on_lost_lease(row.id);
                                 }
                             }
+                            return Ok(out);
                         }
                     };
-                    (s, next, sent)
+                    sent = 1;
+                    last = match &answer {
+                        Ok(Answer::Landed) => "landed".into(),
+                        Ok(Answer::Rejected(why)) => format!("rejected: {why}"),
+                        Ok(Answer::Silence) => "silence".into(),
+                        Err(e) => e.clone(),
+                    };
+                    let after_now = if use_wall_clock { wall_now_us().max(now) } else { now };
+                    let (s, next) = match &answer {
+                        Ok(a) => after(plan, &row, a, after_now, self.hold_us),
+                        Err(e) => {
+                            out.faults.push(format!("row {}: {e}", row.id));
+                            (State::Owed, Some(backoff_now(claimed) + self.hold_us))
+                        }
+                    };
+                    row.state = s;
+                    todo = match s {
+                        State::Owed | State::Ended | State::Silent => Act::Wait(s, next),
+                        _ => act(plan, &row, last.strip_prefix("rejected: ").unwrap_or(""), after_now),
+                    };
                 }
-            };
-            st.sent += sent as usize;
-            st.ended += (state == State::Ended) as usize;
-            db.execute(RECORD, &[&row.id, &self.me, &state.as_str(), &next, &sent, &last]).await.map_err(|e| format!("record row {}: {e}", row.id))?;
+                let (s, next) = match todo {
+                    Act::Send => unreachable!("sent above"),
+                    Act::Wait(s, next) => (s, next),
+                    Act::End(deed, outcome) => {
+                        let end_now = if use_wall_clock { wall_now_us().max(now) } else { now };
+                        let e = Ended { outcome: outcome.clone(), mark: row.mark.clone(), at_us: end_now };
+                        let ran = match self.runners.get(deed.as_str()) {
+                            Some(run) => run(&self.cx, &self.pool, &e, self.no_ddl).await,
+                            None => None,
+                        };
+                        match ran {
+                            Some(Ok(what)) => {
+                                out.ran += 1;
+                                last = what;
+                                (State::Ended, None)
+                            }
+                            // the database or the deed failed: the same ending, a lease later
+                            Some(Err(fault)) => {
+                                out.faults.push(format!("row {}: {fault}", row.id));
+                                (left(&row, &outcome), Some(backoff_now(claimed) + self.hold_us))
+                            }
+                            // the application's to end; the next bound still runs
+                            None => {
+                                let s = left(&row, &outcome);
+                                (s, next_bound(plan, row.opened_at, s, end_now))
+                            }
+                        }
+                    }
+                };
+                (s, next, sent)
+            }
+        };
+        out.sent += sent as usize;
+        let updated = self
+            .record_row(row.id, state.as_str(), next, sent, &last)
+            .await?;
+        if updated == 0 {
+            out.lost_lease = true;
+            out.faults.push(format!("row {}: lost lease before recording outcome", row.id));
+            if let Some(obs) = &self.observer {
+                obs.on_lost_lease(row.id);
+            }
+        } else if state == State::Ended {
+            out.ended = 1;
         }
-        Ok(st)
+        Ok(out)
     }
 
     /// The row's step, as its adapter's landing (`mithaq_runtime::relay::landing`, naming the
@@ -395,5 +712,66 @@ impl Relay {
         }
         let answer = tokio::time::timeout(left, adapter.land(landing.clone(), now)).await.unwrap_or(Answer::Silence);
         Ok(Some(answered(&landing, answer)))
+    }
+
+    /// Raw pointer to the cached saga-plan map (for verifying plan reuse across [`PgApp::relay`] calls).
+    #[doc(hidden)]
+    pub fn cached_plans_ptr(&self) -> usize {
+        Arc::as_ptr(&self.plans) as usize
+    }
+
+    /// The relay's globally unique identifier (`relay-<uuid-v4>`), for tests.
+    #[doc(hidden)]
+    pub fn id(&self) -> &str {
+        &self.me
+    }
+}
+
+#[derive(Default)]
+struct RowOutcome {
+    sent: usize,
+    ran: usize,
+    ended: usize,
+    lost_lease: bool,
+    faults: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn assert_send<T: Send>(_: &T) {}
+
+    #[test]
+    fn relay_futures_are_send() {
+        fn check(r: Relay) {
+            let step_fut = r.step(0);
+            assert_send(&step_fut);
+            drop(step_fut);
+            let run_fut = r.run();
+            assert_send(&run_fut);
+        }
+        let _ = check;
+    }
+
+    #[test]
+    fn fresh_relay_id_generates_unique_uuid_v4_ids() {
+        let mut seen = HashSet::with_capacity(1_000);
+        for _ in 0..1_000 {
+            let id = fresh_relay_id();
+            let uuid = id.strip_prefix("relay-").expect("relay- prefix");
+            assert_eq!(uuid.len(), 36, "invalid UUID length: {id}");
+            let bytes = uuid.as_bytes();
+            for &hyphen in &[8usize, 13, 18, 23] {
+                assert_eq!(bytes[hyphen], b'-', "missing hyphen at {hyphen}: {id}");
+            }
+            assert_eq!(bytes[14], b'4', "UUID version nibble must be 4: {id}");
+            assert!(
+                matches!(bytes[19], b'8' | b'9' | b'a' | b'b'),
+                "UUID variant nibble must be 8/9/a/b: {id}"
+            );
+            assert!(seen.insert(id), "duplicate relay id generated");
+        }
     }
 }

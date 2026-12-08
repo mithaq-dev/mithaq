@@ -1,6 +1,6 @@
 //! The records a lock on their owner's record keeps (a *region*): the planner's half of the
-//! checker's `regionLocked` credit (`lean/Mithaq/Check/Isolation/Rules.lean`,
-//! `keyedRegionCoversReads`).
+//! checker's `regionLocked` credit (an exclusive lock on a record covers selections and writes of
+//! child records pinned to that owner via a fixed reference field).
 //!
 //! Kind `C` names its owner `P` by a reference field `f` (`#[reference(to = P)]`). Where every
 //! deed that writes a record of `C` first locks the record's owner exclusively

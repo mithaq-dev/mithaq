@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use mithaq::prelude::*;
 use mithaq::{Out, Req};
-use mithaq_pg::pg::{execute, Conn, Cx, Pg, Strategy};
+use mithaq_pg::pg::{execute, Conn, Cx, Strategy, TempPg};
 use mithaq_pg::prelude::*;
 
 mod desk {
@@ -207,6 +207,7 @@ mod notes {
     pub struct Shelf;
 
     #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+    #[stored(key)]
     pub struct HolderId(pub String);
 
     #[kind(in = Shelf, stored_as = "holders")]
@@ -465,13 +466,9 @@ macro_rules! run {
 #[test]
 fn every_lock_form_is_taken_and_waited_for_on_postgres() {
     use desk::*;
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
+    let Some(pg) = TempPg::try_start("lock-contract-desk") else {
         return;
-    }
-    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("lock-contract-pg");
-    std::fs::create_dir_all(&root).unwrap();
-    let pg = Pg::start(&root.canonicalize().unwrap(), 55491, false);
+    };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let cx: Arc<Cx> = Arc::new(mithaq_pg::context(&Desk::catalog(), Desk::deployment()));
     // article 1: owner 7, code "a", quantity 5; article 2: owner 8, code "b", quantity 5
@@ -629,46 +626,36 @@ fn row_lock(h: &str, row: &str) -> &'static str {
 #[test]
 fn a_region_owner_key_is_held_while_absent_on_postgres() {
     use notes::*;
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
+    let Some(pg) = TempPg::try_start("lock-contract-region") else {
         return;
-    }
-    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("lock-contract-region-pg");
-    std::fs::create_dir_all(&root).unwrap();
-    let pg = Pg::start(&root.canonicalize().unwrap(), 55492, false);
+    };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let cx: Arc<Cx> = Arc::new(mithaq_pg::context(&Shelf::catalog(), Shelf::deployment()));
     // holders 901 (`h1`) and 902 (`h2`); neither is stored
     let add = |h: u128, n: u128, title: &str| AddNote { holder: HolderId(id(h)), note: NoteId(id(n)), title: title.into() };
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        for (other, blocked) in [(901, true), (902, false)] {
-            pg.fresh_db("region", notes::SCHEMA);
-            let url = pg.url("region");
-            let (c1, c2) = (cx.clone(), cx.clone());
-            let (first, second) = (add(901, 1, "x"), add(other, 2, "x"));
-            let held = tokio::task::LocalSet::new().block_on(
-                &rt,
-                contract(&url, &[], blocked, move |mut k| async move { run!(add_note, c1, k, first) }, move |mut k| async move { run!(add_note, c2, k, second) }),
-            );
-            rt.block_on(async {
-                let (db, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
-                tokio::spawn(conn);
-                let h1 = id(901);
-                let owner = lock_id(&db, &["Holder", &h1]).await;
-                assert!(held.advisory.contains(&(owner, true)), "add_note holds Holder|h1 exclusively: {:?}", held.advisory);
-                for name in [vec!["Note"], vec!["Note", &h1, "x"], vec!["Note", "x"], vec!["Note#row", &id(1)]] {
-                    let k = lock_id(&db, &name).await;
-                    assert!(!held.advisory.iter().any(|(x, _)| *x == k), "the region keeps Note: no {} lock", name.join("|"));
-                }
-                if blocked {
-                    assert_eq!(held.waits, vec![("advisory".to_string(), "ExclusiveLock".to_string(), Some(owner))], "the second add_note waits on Holder|h1");
-                }
-            });
-        }
-    }));
-    pg.stop();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
+    for (other, blocked) in [(901, true), (902, false)] {
+        pg.fresh_db("region", notes::SCHEMA);
+        let url = pg.url("region");
+        let (c1, c2) = (cx.clone(), cx.clone());
+        let (first, second) = (add(901, 1, "x"), add(other, 2, "x"));
+        let held = tokio::task::LocalSet::new().block_on(
+            &rt,
+            contract(&url, &[], blocked, move |mut k| async move { run!(add_note, c1, k, first) }, move |mut k| async move { run!(add_note, c2, k, second) }),
+        );
+        rt.block_on(async {
+            let (db, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+            tokio::spawn(conn);
+            let h1 = id(901);
+            let owner = lock_id(&db, &["Holder", &h1]).await;
+            assert!(held.advisory.contains(&(owner, true)), "add_note holds Holder|h1 exclusively: {:?}", held.advisory);
+            for name in [vec!["Note"], vec!["Note", &h1, "x"], vec!["Note", "x"], vec!["Note#row", &id(1)]] {
+                let k = lock_id(&db, &name).await;
+                assert!(!held.advisory.iter().any(|(x, _)| *x == k), "the region keeps Note: no {} lock", name.join("|"));
+            }
+            if blocked {
+                assert_eq!(held.waits, vec![("advisory".to_string(), "ExclusiveLock".to_string(), Some(owner))], "the second add_note waits on Holder|h1");
+            }
+        });
     }
 }
 
@@ -857,13 +844,9 @@ async fn marked_id(db: &tokio_postgres::Client, label: &str, parts: &[Option<&st
 #[test]
 fn nullable_keys_shared_rows_and_per_item_locks_on_postgres() {
     use lot::*;
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
+    let Some(pg) = TempPg::try_start("lock-contract-lot") else {
         return;
-    }
-    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("lock-contract-lot-pg");
-    std::fs::create_dir_all(&root).unwrap();
-    let pg = Pg::start(&root.canonicalize().unwrap(), 55493, false);
+    };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let cx: Arc<Cx> = Arc::new(mithaq_pg::context(&Lot::catalog(), Lot::deployment()));
     let s = |x: &str| Some(x.to_string());
@@ -949,13 +932,9 @@ fn nullable_keys_shared_rows_and_per_item_locks_on_postgres() {
 /// cannot take `("a", NULL)` (before D3 all three were the key `Pair|a`).
 #[test]
 fn a_null_part_is_a_part_of_its_own_on_postgres() {
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
+    let Some(pg) = TempPg::try_start("lock-contract-null") else {
         return;
-    }
-    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("lock-contract-null-pg");
-    std::fs::create_dir_all(&root).unwrap();
-    let pg = Pg::start(&root.canonicalize().unwrap(), 55495, false);
+    };
     pg.fresh_db("nulls", "SELECT 1;");
     let url = pg.url("nulls");
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -990,42 +969,32 @@ fn a_null_part_is_a_part_of_its_own_on_postgres() {
 #[test]
 fn a_whole_kind_held_shared_makes_its_writers_wait_on_postgres() {
     use listings::*;
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
+    let Some(pg) = TempPg::try_start("lock-contract-whole-shared") else {
         return;
-    }
-    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("lock-contract-whole-shared-pg");
-    std::fs::create_dir_all(&root).unwrap();
-    let pg = Pg::start(&root.canonicalize().unwrap(), 55496, false);
+    };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let cx: Arc<Cx> = Arc::new(mithaq_pg::context(&Catalog::catalog(), Catalog::deployment()));
     let count = |n: u128| CountListings { tally: TallyId(id(n)), media: 1 };
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        for writer in [true, false] {
-            pg.fresh_db("whole_shared", listings::SCHEMA);
-            let url = pg.url("whole_shared");
-            let (c1, c2) = (cx.clone(), cx.clone());
-            let first = count(1);
-            let held = if writer {
-                let put = PutListing { listing: ListingId(id(2)), media: 9 };
-                tokio::task::LocalSet::new().block_on(&rt, contract(&url, &[], true, move |mut k| async move { run!(count_listings, c1, k, first) }, move |mut k| async move { run!(put_listing, c2, k, put) }))
-            } else {
-                let second = count(3);
-                tokio::task::LocalSet::new().block_on(&rt, contract(&url, &[], false, move |mut k| async move { run!(count_listings, c1, k, first) }, move |mut k| async move { run!(count_listings, c2, k, second) }))
-            };
-            rt.block_on(async {
-                let (db, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
-                tokio::spawn(conn);
-                let whole = lock_id(&db, &["Listing"]).await;
-                assert!(held.advisory.contains(&(whole, false)), "count_listings holds Listing shared: {:?}", held.advisory);
-                if writer {
-                    assert_eq!(held.waits, vec![("advisory".to_string(), "ExclusiveLock".to_string(), Some(whole))], "put_listing waits on Listing, exclusively");
-                }
-            });
-        }
-    }));
-    pg.stop();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
+    for writer in [true, false] {
+        pg.fresh_db("whole_shared", listings::SCHEMA);
+        let url = pg.url("whole_shared");
+        let (c1, c2) = (cx.clone(), cx.clone());
+        let first = count(1);
+        let held = if writer {
+            let put = PutListing { listing: ListingId(id(2)), media: 9 };
+            tokio::task::LocalSet::new().block_on(&rt, contract(&url, &[], true, move |mut k| async move { run!(count_listings, c1, k, first) }, move |mut k| async move { run!(put_listing, c2, k, put) }))
+        } else {
+            let second = count(3);
+            tokio::task::LocalSet::new().block_on(&rt, contract(&url, &[], false, move |mut k| async move { run!(count_listings, c1, k, first) }, move |mut k| async move { run!(count_listings, c2, k, second) }))
+        };
+        rt.block_on(async {
+            let (db, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+            tokio::spawn(conn);
+            let whole = lock_id(&db, &["Listing"]).await;
+            assert!(held.advisory.contains(&(whole, false)), "count_listings holds Listing shared: {:?}", held.advisory);
+            if writer {
+                assert_eq!(held.waits, vec![("advisory".to_string(), "ExclusiveLock".to_string(), Some(whole))], "put_listing waits on Listing, exclusively");
+            }
+        });
     }
 }

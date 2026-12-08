@@ -19,10 +19,10 @@ use mithaq::prelude::*;
 #[store(keeper = postgres)]
 pub struct Records;
 
-#[derive(Stored, Clone, Debug, PartialEq, Eq)]
+#[derive(Stored, Clone, Debug, PartialEq, Eq)] #[stored(key)]
 pub struct CourseId(pub String);
 
-#[derive(Stored, Clone, Debug, PartialEq, Eq)]
+#[derive(Stored, Clone, Debug, PartialEq, Eq)] #[stored(key)]
 pub struct SeatId(pub String);
 
 /// `courses`: `count` is the number of high seats the last request read.

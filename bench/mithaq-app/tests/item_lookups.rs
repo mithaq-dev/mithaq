@@ -90,8 +90,10 @@ pub mod entries {
     pub struct Desk;
 
     #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+    #[stored(key)]
     pub struct UploadId(pub String);
     #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+    #[stored(key)]
     pub struct EntryId(pub String);
 
     #[kind(in = Desk, stored_as = "uploads", ids = natural)]
@@ -361,10 +363,13 @@ pub mod runs {
     pub struct Desk;
 
     #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+    #[stored(key)]
     pub struct TemplateId(pub String);
     #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+    #[stored(key)]
     pub struct QuestionId(pub String);
     #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+    #[stored(key)]
     pub struct Id(pub String);
 
     #[kind(in = Desk, stored_as = "questions", ids = natural)]

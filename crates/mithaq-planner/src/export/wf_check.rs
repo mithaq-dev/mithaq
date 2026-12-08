@@ -202,7 +202,7 @@ mod tests {
     use super::*;
 
     fn lock(owner: ClaimOwner, shared: bool, intent: bool) -> Claim {
-        Claim { arena: 0, kind: 0, grouping: 1, owner, shared, fields: None, intent, row_on_found: false }
+        Claim { arena: 0, kind: 0, grouping: 1, owner, shared, fields: None, intent }
     }
 
     /// An intent `groupOf` stands beside an exclusive values lock only: beside an exclusive

@@ -6,31 +6,68 @@ All notable changes to Mithaq are recorded here. The project follows semantic ve
 Entries name files of the checker's Lean source (`lean/…`) for the record. That source is private
 during the alpha, so those paths are not in the public repository.
 
-## Unreleased
+## 0.2.0-alpha.4
 
-- **An application attaches its observer.** `Shop::connect(pool).observed_by(o)` (beside
-  `.with(adapter)`) and `Shop::for_test(pool, strategy).observed_by(o)`: one
-  `mithaq_runtime::observe::Outcome` per request (re-exported as `mithaq_pg::observe`). Before,
-  only `Cx::observed_by` existed, out of reach of the app API. `docs/ONBOARDING.md` §12.
-- **`#[logged]` is built.** On `#[derive(Request)]` fields (a struct's or an enum variant's), it
-  puts the field in `Outcome::logged`, by name and in order; an unmarked field (a card token) never
-  appears. Before, `logged` was always empty. `Slot` gains a `logged` flag.
-- **`miq contention [DIR | PACKAGE]`** prints the planner's predicted contention: each lock key and
-  its takers, the deeds that can wait on each other, `HOT` and `SAME` keys. Every export writes it
-  as `contention.txt`. A claim with no key (a whole-kind lock) is now reported `HOT`.
-- **Docs.** `docs/DESIGNING-FOR-MITHAQ.md` ranks deeds with `miq contention` and quotes each
-  catalogue entry's contention before and after (asserted in `tests/features/tests/designing.rs`);
-  `docs/ROADMAP-0.3.md` adds Pillar 7, observability and verified concurrency PGO.
-- **The never-built `#[tolerate]` paths are gone.** `world.snapshot` is the one way to accept
-  staleness: `Deed::ANOMALIES`, `Preconditions::anomalies()`, `RefAnomaly`, `reference_to` /
-  `RefTo`, `Constraint::rule` and the answer, reference and world-rule gaps they fed are removed;
-  no export or verdict changes.
+### Highlights & Production PostgreSQL
+
+- **Hardened `Connect::no_ddl()` & cast-aware `emit_sql_for_pool()`:**
+  - `emit_sql()` and live cast-aware `emit_sql_for_pool(&pool)` now emit both untimed `land_<hash>` and timed lock-wait observer twins (`land_<hash>_t`) across all Postgres arenas, and lower dynamic writes (`Write::Each`, `Write::InsertAll`, `Write::ReplaceAll`, and per-item request-list loops) into constant-shape `unnest(...)` landing functions so 0/1/N-row dynamic writes run under least-privilege roles with zero runtime DDL.
+  - Startup catalog checks (`CONSTRAINTS_SQL`, `RUNTIME_TABLES_SQL`, `LANDING_FUNCTIONS_SQL`) resolve tables and landing functions on the active `search_path` via `pg_table_is_visible` / `pg_function_is_visible`.
+  - `PgApp::relay()` propagates `no_ddl` into ending deeds.
+- **Programmatic `Pool::builder` / `PoolConfig` & Neon PgBouncer `SET LOCAL` timeouts:**
+  - Added `Pool::builder(url)` (`PoolConfig`) with `.max_size`, `.wait_timeout`, `.lock_timeout(Option<Duration>)` (pass `None` to omit startup `options` for Neon/managed PgBouncer), `.statement_timeout`, `.idle_in_transaction_session_timeout`, `.per_tx_timeouts(statement, lock, idle_in_tx)` (1-RTT `SET LOCAL` bounds on every deed and `ReadPool` tx), `.build()`, and `.build_with_tls(tls)`.
+- **Production HTTP Idempotency (`PgApp::run_keyed` / `run_keyed_with_stats`):**
+  - Added `KeyedRequest`, `StoredResponse` (nullable `response_body jsonb` + `response_bytes bytea` in `RUNTIME_TABLES`), and `KeyedOutcome::{Decided, Replayed, KeyReused}` with `expires_at > now` filtering, atomic expired-key upsert replacement, optional `None` skip for non-cacheable responses (`401`/`402`/`403`/`429`/`5xx`), and concurrent business-`23505` race replay.
+- **Cancellation safety & structured `Fault` / `PgError`:**
+  - Added `EvictGuard` on `Conn` and `CancelGuard` on `ReadPool` so mid-flight future cancellation evicts dirty sockets via `Object::take` instead of recycling `IDLE IN TRANSACTION` / `25P02` connections.
+  - Added `FaultKind::{Capacity, Dependency, Constraint, Defect}`, `FaultDetail`, `Fault::Store(FaultDetail)`, and `Fault::{kind, detail, sqlstate, constraint, is_during_commit, retry_after_secs}`; preserved `DbError::constraint()`, and sanitized `PgError::Display` so Postgres `DETAIL` payloads are never leaked.
+  - Fixed `Conn::land_in` to evict `FuncCache` / `statement_cache` only on dropped-function (`42883` / `XX000`) or uncommitted-tx errors, and fixed `Strategy::Serializable` to retry `COMMIT` `40001`/`40P01` on all paths.
+- **`Send` outbox relay & keeper hardening:**
+  - `Relay::run` and `Relay::step` are now `Send` (usable directly with `tokio::spawn(relay.run())`), use CSPRNG UUID v4 relay IDs (avoiding container PID-1 collisions), filter `CLAIM` by known sagas, and release DB connections before external HTTP calls.
+  - `mithaq-objects`: uses `landed/<blob>` (`pub const LANDED`) receipts in `replace()` instead of `gone()`, propagates real `LANDED` list/delete errors in `sweep_staged`, and streams `same_bytes` in O(1) memory.
+  - `mithaq-sqlite`: topological in-place `UPDATE` for non-cyclic unique updates (preserving `ON DELETE CASCADE`, triggers, `rowid`, and unmapped columns) with delete-reinsert fallback only for real swap cycles.
+
+### Observability, Read Queries & Native `LISTEN`/`NOTIFY`
+
+- **SQL-injection-proof `ReadPool` (`ReadPool::new(ro_pool)` / `app.reader()`):**
+  - Compile-time `&'static str` query name + SQL with strictly parameterized extended-protocol binds, `query*` / `query_*_as`, uncached custom-plan `query_unprepared*` (`.persistent(false)` equivalent), 1-RTT `REPEATABLE READ READ ONLY` `pipeline` / `pipeline2` / `pipeline3`, built-in `FromRow` for 1..=8-tuples, and `app_ro` bulkhead isolation.
+- **Native `LISTEN` / `NOTIFY` (`mithaq_pg::listen`):**
+  - Strict identifier validation (`validate_channel`), parameterized `notify(&pool, ch, payload)`, and direct-URL TLS `Listener` with exponential-backoff reconnect and `ListenEvent::{Notification, Reconnected}` for SSE/cache catch-up.
+- **Feature-flagged PII-free observability (`tracing`, `otel`, `metrics`; all OFF by default):**
+  - Added `TelemetryObserver` (implementing both `Observer` and `RelayObserver`), automatic `ReadPool` telemetry (`mithaq::query` + `mithaq_pool_acquire_seconds` / `mithaq_query_duration_seconds` / `mithaq_query_errors_total`), OTel semantic conventions, and `validate_traceparent` for SQL-injection-safe W3C `traceparent` SQL comments.
+- **Application observer & `#[logged]`:**
+  - `Shop::connect(pool).observed_by(o)` and `Shop::for_test(pool, strategy).observed_by(o)` attach any `Observer`; `#[logged]` on `#[derive(Request)]` fields populates `Outcome::logged` while redacting unmarked fields.
+
+### DSL, Planner & CLI
+
+- **`#[derive(Stored)]`, `uuid::Uuid`, and `#[derive(Finite)]` enum auto-casts:**
+  - Added optional `mithaq` feature `uuid` implementing `Stored` / `HasSym` / `Request` / `Item` / `Answer` / `EqOp` for `uuid::Uuid` and `uuid::Uuid` newtypes; `#[stored(key)]` / `#[stored(uuid)]` mark `String` newtypes as `Ty::Key`.
+  - `record_column_casts` and `emit_sql_for_pool` now automatically cast `#[derive(Finite)]` (`Ty::Enum`) columns against custom Postgres `ENUM` types.
+- **Planner, IR & CLI fixes:**
+  - Added `miq contention [DIR | PACKAGE]` (and `contention.txt` on every export) plus store-agnostic `miq emit --keeper postgres`.
+  - Fixed post-cutover planner pass ordering (`apply_lock_repins`, `dependent::store_keys_on_claims`, `value_reads::apply_design`), `reconcile` `Label::Call` matching, `proposal` / `scope` validation, `Keepers::from_miq` hoisted `%hash` parsing, `miq repro` isolation, and `miq scrub` coverage; migrated all parallel Postgres tests to RAII `TempPg`.
+  - Removed dead 0.1 shadow layer and never-built `#[tolerate]` paths (`world.snapshot` is the sole staleness mechanism).
+
+### Lean 4 Checker (`334` modules, `6,258` public theorems, `187` `mithaq-test` checks)
+
+- **Proved advisory-agreement & reliance-pruning consistency (`Mithaq/Check/Consistency.lean`):**
+  - Shared `advisoryWritersLocked` / `advisoryWritersLockedIdx` directly between the proof and `MithaqCli/Main.lean`, proving `checkFrom_ok_gives_advisory_writers_locked`, `checkFrom_ok_gives_lockersOnly_advisory_ok_and_locked`, and `checkFrom_ok_gives_reliance_writer_consistency` (catching and closing 4 `Reliance.lean` writer-credit gaps in the process).
+- **Unified v1/v2 lock-skip core & hardened incremental cache:**
+  - Aligned `advisoryOf`, `Reliance`, and `Assumptions` to cooperative v2 `checkFrom` semantics, unified duplicate v1/v2 lock-skip/compose logic (`-1,500+` LOC) with a mechanical legacy-v1 caller ban in `lean/check.sh`, hardened `Incremental.lean` cache loading/writing, and expanded `mithaq-test` to 187 checks (36 CLI checks).
+
+### Breaking / Migration Notes
+
+- **`#[derive(Stored)]` on `String` newtypes now defaults to `Ty::Text` (was `Ty::Key`):** any `String` newtype backed by a PostgreSQL `uuid` column must add `#[stored(key)]` or `#[stored(uuid)]` (or `#[stored(fresh)]`), or switch to `uuid::Uuid` with `mithaq = { features = ["uuid"] }`.
+- **Test-only pause hooks moved behind `feature = "test-hooks"`:** `Conn::pause` and `mithaq_runtime::fast::pause_before_landing` are compiled out of default production builds; enable `features = ["test-hooks"]` in `[dev-dependencies]` for forced-order race tests.
+- **Compile-time `SharedLock` read-only enforcement:** `Whole`, `Group`, `OwnedSel`, `Held`, and `Rec` are now parameterized by lock mode (`ExclusiveLock` / `SharedLock`) and deed arena; mutating through a handle acquired with `lock_shared(all/group)` or writing to a foreign arena is now a compile error.
+- **Structured `Fault::Store(FaultDetail)`:** backing-store faults returned by `PgApp` now surface as `Fault::Store(FaultDetail)` (instead of unstructured `Fault::Runtime(String)`). Match `fault.kind()` / `fault.sqlstate()` / `fault.constraint()`, or match `Fault::Store(_)` alongside `Fault::Runtime(_)`.
+- **`#[tolerate]` fossils removed:** removed unused `Deed::ANOMALIES`, `Preconditions::anomalies()`, `RefAnomaly`, `reference_to` / `RefTo`, and `Constraint::rule` (use `world.snapshot`).
 
 ## 0.2.0-alpha.3
 
 - **Effects in another store, end to end.** A deed can charge a payment gateway or put and delete
   files in an object store; the write is recorded in the deciding commit and sent after it.
-  `docs/ONBOARDING.md` §11 is the guide.
+  `docs/MULTI-STORE-AND-OUTBOX.md` is the guide.
   - **Outside stores are declared by type:** `#[store(keeper = gateway, once_per_key, readable)]
     pub struct Payments;`, with the properties `once_per_key`, `readable`, `written_once`,
     `honours_deadline`, `cancel_wins` and `version_match`. Each has an adapter
@@ -43,10 +80,10 @@ during the alpha, so those paths are not in the public repository.
     `opened_at + d`). Before, no request named a deadline, so a store declared
     `honours_deadline` could not honour it: a charge sent at 55 s whose answer was lost could be
     committed at 61 s, after the ending released the booking at 60 s. An adapter offering
-    `honours_deadline` passes the deadline to its service (ONBOARDING §11). The gateway fake
+    `honours_deadline` passes the deadline to its service (`docs/MULTI-STORE-AND-OUTBOX.md`, "Writing an adapter for your own payment gateway"). The gateway fake
     offers it and refuses a first commit from the deadline (`PastDeadline`); `mithaq-objects` does
     not offer it. Breaking: `Landing`'s variants gain the field `deadline`.
-  - **Silence is never an answer: the relay asks before it ends** (fx/14). Under `keep_asking`,
+  - **Silence is never an answer: the relay asks before it ends.** Under `keep_asking`,
     `give_up_after` and `cancel_first`, an ending at a bound no longer runs on a row whose step is
     unanswered; the relay asks the store and the ending runs on its answer (late where the store
     stays silent; `stuck_after` still runs at its bound). An ending at a bound on an answered row
@@ -111,7 +148,7 @@ during the alpha, so those paths are not in the public repository.
     and backend errors map to answers with `Generic` as silence. Feature `cloud` signs direct-upload
     URLs; feature `s3` enables S3-compatible stores and an environment-gated test (not run against
     a real server here). A deed confirming a direct upload reads it with `world.snapshot`.
-  - **`PgApp::run` takes a deed deciding in an outside store** (fx/17). It ran only deeds
+  - **`PgApp::run` takes a deed deciding in an outside store.** It ran only deeds
     deciding in the application's own store (`D: Deed<In = S>`), so `retouch(world:
     &World<Media>, ..)`, which replaces an object at the version it read, needed
     `mithaq_pg::pg::execute`. Now `app.run(retouch, req)` runs it: `run` and `run_with_stats` take
@@ -167,7 +204,7 @@ during the alpha, so those paths are not in the public repository.
     `version`) is gone; a replace names its version in `Landing::Replace::version`.
 
 - **First-hour fixes from a fresh-user audit.** The README's first `miq check` command now shows its
-  export step; ONBOARDING §2 holds the whole crate setup (`cargo new`, `Cargo.toml`, the export
+  export step; ONBOARDING §1 holds the whole crate setup (`cargo new`, `Cargo.toml`, the export
   binary), run beside a checkout; the README's comparisons moved to `docs/COMPARED.md`. `miq`: an
   `M0402` whose write only copies a key read back prints a tip naming the request value to write;
   `miq check` with no target accepts a comment after the export binary's name; `miq inspect` points

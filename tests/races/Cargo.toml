@@ -7,8 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
-mithaq-pg = { workspace = true }
-mithaq-runtime = { workspace = true }
+mithaq-pg = { workspace = true, features = ["test-hooks"] }
+mithaq-runtime = { workspace = true, features = ["test-hooks"] }
 tokio = { workspace = true }
 tokio-postgres = { workspace = true }
 

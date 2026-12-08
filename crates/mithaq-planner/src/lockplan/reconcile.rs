@@ -66,7 +66,7 @@ pub fn identity(l: &PlannedLock) -> String {
     let target = match (&l.target, &l.store) {
         (LockTarget::Values(ts), _) => values(ts),
         (LockTarget::Record { key }, _) => key.iter().map(|(_, e)| value_id(e)).collect::<Vec<_>>().join("|"),
-        (LockTarget::SelectionKey(sel), StoreForm::Advisory { label: Label::Kind }) => match selection_key_terms(sel) {
+        (LockTarget::SelectionKey(sel), StoreForm::Advisory { label: Label::Kind | Label::Call(_) }) => match selection_key_terms(sel) {
             Some(ts) => values(&ts),
             None => format!("{sel:?}"),
         },
@@ -217,7 +217,7 @@ fn values_form(l: &PlannedLock) -> bool {
 /// grouping. An intent values lock on the exclusive lock's own values adds nothing (the store takes
 /// that key once, exclusive): it is left to the store, as before.
 fn intent_beside_values(intent: &PlannedLock, other: &PlannedLock) -> bool {
-    (group_form(intent) || (values_form(intent) && intent.target != other.target)) && other.mode == LockMode::Exclusive && values_form(other)
+    (group_form(intent) || (values_form(intent) && identity(intent) != identity(other))) && other.mode == LockMode::Exclusive && values_form(other)
 }
 
 /// (I10, Lean `lockModesOverlap`) A deed's intent claim beside a non-intent claim of the same
@@ -272,7 +272,6 @@ mod tests {
             phase: LockPhase::Sorted,
             store: StoreForm::Advisory { label: Label::Kind },
             exported: Exported::Claim,
-            row_on_found: false,
             branches: BTreeSet::from([0]),
             role,
             origin: Origin::Region,
@@ -326,7 +325,6 @@ mod tests {
             phase: LockPhase::Sorted,
             store: StoreForm::Advisory { label: Label::Kind },
             exported: Exported::Claim,
-            row_on_found: false,
             branches: BTreeSet::from([0]),
             role,
             origin,
@@ -352,5 +350,83 @@ mod tests {
         assert_eq!(got.len(), 2, "Fields([owner]=1) drops Fields([id,owner]=[99,1]) but keeps owner=2");
         assert!(got.contains(&coarse));
         assert!(got.contains(&other_owner));
+    }
+
+    /// Regression test for R2-P1-7: expression-key (`Label::Call`) `SelectionKey` and `Values`
+    /// locks share an identity, and `intent_beside_values` compares `identity` so an `Intent`
+    /// `Values` lock on the same value as an `Exclusive` `SelectionKey` lock is deduplicated.
+    #[test]
+    fn call_label_selection_key_and_values_share_identity_and_deduplicate_intent() {
+        use mithaq::inspect::{CmpOp, Lit, SelRef};
+
+        let call_sel = SelRef {
+            kind: "Booking".into(),
+            site: "s:1".into(),
+            pred: vec![vec![Lit {
+                atom: Atom::Cmp {
+                    l: Expr::Call {
+                        name: "bucket".into(),
+                        args: vec![Expr::Field {
+                            src: Src::Elem { kind: "Booking".into(), depth: 0 },
+                            field: "day".into(),
+                            val: None,
+                        }],
+                        val: None,
+                        f: None,
+                    },
+                    op: CmpOp::Eq,
+                    r: Expr::Call {
+                        name: "bucket".into(),
+                        args: vec![Expr::Input("day".into())],
+                        val: None,
+                        f: None,
+                    },
+                },
+                answer: 0,
+            }]],
+            depth: 0,
+            limit: None,
+            order: vec![],
+            within: None,
+            lock_by: vec![],
+        };
+        let call_gran = Granularity::Fields { cols: vec!["day".into()], call: Some("bucket(day)".into()) };
+        let call_store = StoreForm::Advisory { label: Label::Call("bucket(day)".into()) };
+        let sel_excl = PlannedLock {
+            arena: "A".into(),
+            kind: "Booking".into(),
+            granularity: call_gran.clone(),
+            target: LockTarget::SelectionKey(call_sel),
+            mode: LockMode::Exclusive,
+            phase: LockPhase::Sorted,
+            store: call_store.clone(),
+            exported: Exported::Claim,
+            branches: BTreeSet::from([0]),
+            role: Role::Holder,
+            origin: Origin::Guard("g".into()),
+        };
+        let val_intent = PlannedLock {
+            arena: "A".into(),
+            kind: "Booking".into(),
+            granularity: call_gran,
+            target: LockTarget::Values(vec![Term::Call {
+                name: "bucket".into(),
+                args: vec![Expr::Input("day".into())],
+            }]),
+            mode: LockMode::Intent,
+            phase: LockPhase::Sorted,
+            store: call_store,
+            exported: Exported::Claim,
+            branches: BTreeSet::from([1]),
+            role: Role::Writer,
+            origin: Origin::Region,
+        };
+        assert_eq!(identity(&sel_excl), identity(&val_intent));
+
+        // Across different branches (`resolve_modes`), the `Intent` `Values` lock on the exact
+        // same key as the `Exclusive` `SelectionKey` lock must be demoted to StoreOnly.
+        let resolved = resolve_modes(vec![val_intent, sel_excl]);
+        assert!(resolved[0].exported != Exported::Claim, "duplicate intent should not stay Claim: {resolved:#?}");
+        assert_eq!(resolved[1].exported, Exported::Claim);
     }
 }

@@ -16,10 +16,11 @@ path = "src/main.rs"
 [dependencies]
 mithaq = { workspace = true }
 mithaq-ir = { workspace = true }
+mithaq-pg = { workspace = true }
 mithaq-planner = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-mithaq-pg = { workspace = true }   # the deployment of examples/use_coupon.rs
+mithaq-pg = { workspace = true, features = ["test-hooks"] } # examples/use_coupon.rs + tests/wf_snapshot.rs (`Conn::pause`)
 tokio = { workspace = true }       # tests/wf_snapshot.rs: forced orders on Postgres
 tokio-postgres = { workspace = true }

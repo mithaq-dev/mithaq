@@ -18,7 +18,7 @@ the checker.
 
 | path | what it holds |
 |---|---|
-| `src/lib.rs` | the entry points, and the keeper model: `Keeper`, `Offer`, `Deployment`, `Need` |
+| `src/lib.rs`, `src/deployment.rs`, `src/index.rs`, `src/verdict.rs` | the entry points, keeper model (`Keeper`, `Offer`, `Deployment`, `Need`), catalog write `Index`, and checker verdict/refusal mapping |
 | `src/export/` | turning traced deeds into IR: expressions, writes, guards, per-item and per-row locks, sagas, well-formedness |
 | `src/lockplan/` | the lock plan: which locks each landing takes, reconciled with what the design claims |
 | `src/checks.rs` | checks over the traces, the index and the deployment, before the export |

@@ -14,6 +14,7 @@ mithaq-cli = { path = "../../crates/mithaq-cli" }
 venue-ref-sql = { path = "../ref-sql" }
 
 [dev-dependencies]
+mithaq-pg = { workspace = true, features = ["test-hooks"] }
 mithaq-runtime = { workspace = true }
 tokio = { workspace = true }
 tokio-postgres = { workspace = true }

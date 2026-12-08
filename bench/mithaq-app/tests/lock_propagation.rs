@@ -41,6 +41,7 @@ mod templates {
     pub struct Desk;
 
     #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+    #[stored(key)]
     pub struct TemplateId(pub String);
     #[derive(Stored, Clone, Debug, PartialEq, Eq)]
     #[stored(fresh)]

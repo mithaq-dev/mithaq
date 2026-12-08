@@ -19,8 +19,9 @@ use mithaq::inspect::Value;
 use postgres_protocol::types as pt;
 use std::error::Error as StdError;
 use std::time::Duration;
+use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
 use tokio_postgres::types::{to_sql_checked, FromSql, IsNull, Kind, ToSql, Type};
-use tokio_postgres::{NoTls, SimpleQueryMessage, Statement};
+use tokio_postgres::{NoTls, SimpleQueryMessage, Socket, Statement};
 
 pub type Rows = Vec<Vec<Option<String>>>;
 type BoxErr = Box<dyn StdError + Sync + Send>;
@@ -291,7 +292,7 @@ fn parse_val(ty: PT, s: &str) -> Result<P, String> {
         PT::Text => P::Text(s.to_string()),
         PT::Bool => P::Bool(matches!(s, "t" | "true")),
         a => {
-            let e = a.elem().expect("an array type");
+            let e = a.elem().ok_or_else(|| format!("not an array type: {a:?}"))?;
             P::Arr(array_items(s)?.into_iter().map(|x| x.map_or(Ok(P::Null), |x| parse_val(e, &x))).collect::<Result<_, _>>()?)
         }
     })
@@ -595,8 +596,297 @@ impl Stmt {
     }
 }
 
+/// Error returned when configuring, connecting, checking out from, or querying PostgreSQL.
+#[derive(Debug)]
+pub enum PgError {
+    /// Failed to parse the PostgreSQL connection URL or configuration.
+    Config(tokio_postgres::Error),
+    /// Failed to build the connection pool.
+    Build(deadpool_postgres::BuildError),
+    /// Failed to check out a connection from the pool.
+    Pool(deadpool_postgres::PoolError),
+    /// A PostgreSQL protocol, network, or database error on a connection.
+    Db(tokio_postgres::Error),
+    /// The pool was created via [`Pool::new`] with an invalid configuration.
+    InvalidPool(String),
+    /// A required pre-deployed landing function (`land_<hash>`) was missing in PostgreSQL while
+    /// running in `no_ddl` mode.
+    MissingFunction { name: String, detail: String },
+    /// A PostgreSQL identifier (such as a `LISTEN`/`NOTIFY` channel name) failed validation.
+    InvalidIdentifier(String),
+    /// A query returned a different number of rows than expected (`query_one` / `query_opt`).
+    UnexpectedRowCount { expected: &'static str, actual: usize },
+    /// Failed to decode a row into a Rust type ([`crate::FromRow`]).
+    Decode(String),
+}
+
+impl std::fmt::Display for PgError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PgError::Config(e) => write!(f, "invalid Postgres URL: {e}"),
+            PgError::Build(e) => write!(f, "failed to build Postgres pool: {e}"),
+            PgError::Pool(deadpool_postgres::PoolError::Backend(e)) => match e.as_db_error() {
+                Some(d) => write!(f, "Postgres pool checkout failed: {} {}", d.code().code(), d.message()),
+                None => write!(f, "Postgres pool checkout failed: {e}"),
+            },
+            PgError::Pool(e) => write!(f, "Postgres pool checkout failed: {e}"),
+            PgError::Db(e) => match e.as_db_error() {
+                Some(d) => write!(f, "{} {}", d.code().code(), d.message()),
+                None => write!(f, "{e}"),
+            },
+            PgError::InvalidPool(msg) => write!(f, "{msg}"),
+            PgError::MissingFunction { name, detail } => write!(
+                f,
+                "schema: required Postgres landing function `{name}` is missing ({detail}); pre-deploy DDL from `mithaq_pg::emit_sql`"
+            ),
+            PgError::InvalidIdentifier(msg) => write!(f, "invalid Postgres identifier: {msg}"),
+            PgError::UnexpectedRowCount { expected, actual } => {
+                write!(f, "unexpected row count: expected {expected}, got {actual}")
+            }
+            PgError::Decode(msg) => write!(f, "row decode error: {msg}"),
+        }
+    }
+}
+
+impl StdError for PgError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        match self {
+            PgError::Config(e) | PgError::Db(e) => Some(e),
+            PgError::Build(e) => Some(e),
+            PgError::Pool(e) => Some(e),
+            PgError::InvalidPool(_)
+            | PgError::MissingFunction { .. }
+            | PgError::InvalidIdentifier(_)
+            | PgError::UnexpectedRowCount { .. }
+            | PgError::Decode(_) => None,
+        }
+    }
+}
+
+impl From<tokio_postgres::Error> for PgError {
+    fn from(e: tokio_postgres::Error) -> Self {
+        PgError::Db(e)
+    }
+}
+
+impl From<deadpool_postgres::PoolError> for PgError {
+    fn from(e: deadpool_postgres::PoolError) -> Self {
+        PgError::Pool(e)
+    }
+}
+
+impl From<deadpool_postgres::BuildError> for PgError {
+    fn from(e: deadpool_postgres::BuildError) -> Self {
+        PgError::Build(e)
+    }
+}
+
+impl From<PgError> for mithaq_runtime::Fault {
+    fn from(e: PgError) -> Self {
+        match &e {
+            PgError::MissingFunction { .. } => mithaq_runtime::Fault::Schema(e.to_string()),
+            _ => mithaq_runtime::Fault::Store(e.fault_detail(false)),
+        }
+    }
+}
+
+/// Classifies a PostgreSQL 5-character SQLSTATE code into a [`mithaq_runtime::FaultKind`].
+pub fn classify_sqlstate(code: &str) -> mithaq_runtime::FaultKind {
+    use mithaq_runtime::FaultKind;
+    if matches!(code, "40001" | "40P01" | "55P03" | "57014") || code.starts_with("53") {
+        FaultKind::Capacity
+    } else if code.starts_with("08")
+        || matches!(code, "57P01" | "57P02" | "57P03" | "57P04" | "57P05")
+    {
+        FaultKind::Dependency
+    } else if matches!(code, "23505" | "23514" | "23503" | "23P01") {
+        FaultKind::Constraint
+    } else {
+        FaultKind::Defect
+    }
+}
+
+impl PgError {
+    /// Extracts the PostgreSQL SQLSTATE code (when present) and error message.
+    pub fn code_and_message(&self) -> (String, String) {
+        match self {
+            PgError::Db(e) | PgError::Config(e) => crate::engine::db_err(e),
+            PgError::Pool(deadpool_postgres::PoolError::Backend(e)) => crate::engine::db_err(e),
+            PgError::Pool(e) => (String::new(), e.to_string()),
+            PgError::Build(e) => (String::new(), e.to_string()),
+            PgError::InvalidPool(msg) => (String::new(), msg.clone()),
+            PgError::MissingFunction { .. } => ("42883".into(), self.to_string()),
+            PgError::InvalidIdentifier(msg) => (String::new(), msg.clone()),
+            PgError::UnexpectedRowCount { .. } => (String::new(), self.to_string()),
+            PgError::Decode(msg) => (String::new(), msg.clone()),
+        }
+    }
+
+    /// Returns the PostgreSQL SQLSTATE code when available (e.g. `"23505"`, `"55P03"`, `"57014"`).
+    pub fn sqlstate(&self) -> Option<&str> {
+        match self {
+            PgError::Db(e) | PgError::Config(e) => e.as_db_error().map(|d| d.code().code()),
+            PgError::Pool(deadpool_postgres::PoolError::Backend(e)) => {
+                e.as_db_error().map(|d| d.code().code())
+            }
+            PgError::MissingFunction { .. } => Some("42883"),
+            _ => None,
+        }
+    }
+
+    /// Returns the violated PostgreSQL constraint name when available (e.g. `"coupons_pkey"`).
+    pub fn constraint(&self) -> Option<&str> {
+        match self {
+            PgError::Db(e) | PgError::Config(e) => e.as_db_error().and_then(|d| d.constraint()),
+            PgError::Pool(deadpool_postgres::PoolError::Backend(e)) => {
+                e.as_db_error().and_then(|d| d.constraint())
+            }
+            _ => None,
+        }
+    }
+
+    /// Classifies this error into a coarse [`mithaq_runtime::FaultKind`].
+    pub fn fault_kind(&self) -> mithaq_runtime::FaultKind {
+        use deadpool_postgres::PoolError;
+        use mithaq_runtime::FaultKind;
+        match self {
+            PgError::Pool(PoolError::Timeout(_)) => FaultKind::Capacity,
+            PgError::Pool(PoolError::Closed) => FaultKind::Dependency,
+            PgError::Pool(PoolError::Backend(e)) | PgError::Db(e) => match e.as_db_error() {
+                Some(d) => classify_sqlstate(d.code().code()),
+                None => FaultKind::Dependency,
+            },
+            PgError::Pool(PoolError::NoRuntimeSpecified) => FaultKind::Defect,
+            PgError::Pool(_) => FaultKind::Dependency,
+            PgError::Config(_)
+            | PgError::Build(_)
+            | PgError::InvalidPool(_)
+            | PgError::MissingFunction { .. }
+            | PgError::InvalidIdentifier(_)
+            | PgError::UnexpectedRowCount { .. }
+            | PgError::Decode(_) => FaultKind::Defect,
+        }
+    }
+
+    /// Builds a structured [`mithaq_runtime::FaultDetail`] from this error without leaking
+    /// PostgreSQL `DETAIL` payloads.
+    pub fn fault_detail(&self, during_commit: bool) -> mithaq_runtime::FaultDetail {
+        mithaq_runtime::FaultDetail {
+            kind: self.fault_kind(),
+            sqlstate: self.sqlstate().map(str::to_owned),
+            constraint: self.constraint().map(str::to_owned),
+            during_commit,
+            message: self.to_string(),
+        }
+    }
+}
+
+/// Per-transaction `SET LOCAL` timeout bounds emitted inside `BEGIN ...` in 1 RTT.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PerTxTimeouts {
+    pub(crate) statement: Option<Duration>,
+    pub(crate) lock: Option<Duration>,
+    pub(crate) idle_in_tx: Option<Duration>,
+}
+
+impl PerTxTimeouts {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.statement.is_none() && self.lock.is_none() && self.idle_in_tx.is_none()
+    }
+
+    pub(crate) fn append_to_begin(&self, begin_sql: &mut String) {
+        if let Some(d) = self.statement {
+            begin_sql.push_str(&format!(
+                "; SET LOCAL statement_timeout = '{}ms'",
+                duration_to_pg_ms(d)
+            ));
+        }
+        if let Some(d) = self.lock {
+            begin_sql.push_str(&format!(
+                "; SET LOCAL lock_timeout = '{}ms'",
+                duration_to_pg_ms(d)
+            ));
+        }
+        if let Some(d) = self.idle_in_tx {
+            begin_sql.push_str(&format!(
+                "; SET LOCAL idle_in_transaction_session_timeout = '{}ms'",
+                duration_to_pg_ms(d)
+            ));
+        }
+    }
+
+    pub(crate) fn begin_sql(&self, begin_stmt: &str) -> String {
+        let mut s = begin_stmt.to_string();
+        self.append_to_begin(&mut s);
+        s
+    }
+}
+
+/// Wrapper around `deadpool_postgres::Object` that evicts the connection via
+/// [`deadpool_postgres::Object::take`] on drop when marked dirty (e.g. cancelled mid-transaction
+/// or mid-query), rather than recycling an `IDLE IN TRANSACTION` or busy socket under
+/// `RecyclingMethod::Fast`.
+struct PooledObj {
+    obj: Option<deadpool_postgres::Object>,
+    evict: std::sync::atomic::AtomicBool,
+}
+
+impl PooledObj {
+    fn new(obj: deadpool_postgres::Object) -> Self {
+        Self {
+            obj: Some(obj),
+            evict: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn mark_evict(&self) {
+        self.evict.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl std::ops::Deref for PooledObj {
+    type Target = deadpool_postgres::Object;
+    fn deref(&self) -> &Self::Target {
+        self.obj.as_ref().expect("PooledObj alive until Drop")
+    }
+}
+
+impl Drop for PooledObj {
+    fn drop(&mut self) {
+        if self.evict.load(std::sync::atomic::Ordering::Acquire) {
+            if let Some(obj) = self.obj.take() {
+                let _ = deadpool_postgres::Object::take(obj);
+            }
+        }
+    }
+}
+
+/// Drop guard that evicts the underlying pooled connection if a future is cancelled mid-I/O.
+struct EvictGuard<'a> {
+    sh: &'a Shared,
+    armed: bool,
+}
+
+impl<'a> EvictGuard<'a> {
+    fn new(sh: &'a Shared) -> Self {
+        Self { sh, armed: true }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for EvictGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.sh.evict();
+        }
+    }
+}
+
 /// One connection from the pool (deadpool-postgres), shared by every `Conn` handle made from it
-/// (`share`) on one thread.
+/// (`share`).
 ///
 /// Requests share it safely because each round is sent whole in one poll: a batch's statements
 /// (`BEGIN.. COMMIT` included) are queued on the connection one after another, before any other
@@ -608,28 +898,55 @@ impl Stmt {
 /// connection the pool manages across checkouts); a connection that broke is given back (the pool
 /// drops it) and another taken, whose statements and landing calls are prepared again on first use.
 struct Shared {
-    obj: std::cell::RefCell<Option<std::rc::Rc<deadpool_postgres::Object>>>,
+    obj: std::sync::Mutex<Option<std::sync::Arc<PooledObj>>>,
     pool: deadpool_postgres::Pool,
+    /// Per-pool cache of landing functions known to exist on each live connection.
+    funcs: std::sync::Arc<FuncCache>,
+    /// When true, runtime DDL (`CREATE FUNCTION`) is disabled; missing functions fail cleanly.
+    no_ddl: std::sync::atomic::AtomicBool,
+    /// True while a transaction is open on the current pooled connection.
+    in_tx: std::sync::atomic::AtomicBool,
+    /// Optional per-transaction `SET LOCAL` timeout bounds configured on the pool.
+    per_tx_timeouts: PerTxTimeouts,
     /// Held exclusively by a request with a transaction open across trips; shared by each batch.
     excl: std::sync::Arc<tokio::sync::RwLock<()>>,
     /// The handles in use (requests sharing it), for the statistics.
-    users: std::cell::Cell<u64>,
+    users: std::sync::atomic::AtomicU64,
 }
 
 impl Shared {
     /// The connection, taken again from the pool if the one held broke.
-    async fn client(&self) -> std::rc::Rc<deadpool_postgres::Object> {
-        let cur = self.obj.borrow().clone();
+    async fn client(&self) -> Result<std::sync::Arc<PooledObj>, PgError> {
+        let cur = self.obj.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(c) = cur {
             if !c.is_closed() {
-                return c;
+                return Ok(c);
             }
         }
         // a broken one goes back to the pool, which drops it (`RecyclingMethod::Fast`: closed)
-        *self.obj.borrow_mut() = None;
-        let fresh = std::rc::Rc::new(self.pool.get().await.expect("a connection from the pool"));
-        *self.obj.borrow_mut() = Some(fresh.clone());
-        fresh
+        *self.obj.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let fresh = std::sync::Arc::new(PooledObj::new(self.pool.get().await?));
+        *self.obj.lock().unwrap_or_else(|e| e.into_inner()) = Some(fresh.clone());
+        Ok(fresh)
+    }
+
+    /// Marks the currently held pooled connection for eviction via `Object::take` and detaches it
+    /// from `Shared` so it is closed instead of recycled into `deadpool`.
+    fn evict(&self) {
+        self.in_tx.store(false, std::sync::atomic::Ordering::Release);
+        let taken = self.obj.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(p) = taken {
+            p.mark_evict();
+            drop(p);
+        }
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        if self.in_tx.load(std::sync::atomic::Ordering::Acquire) {
+            self.evict();
+        }
     }
 }
 
@@ -641,7 +958,7 @@ pub fn lock_timeout_ms() -> u64 {
 }
 
 pub struct Conn {
-    sh: std::rc::Rc<Shared>,
+    sh: std::sync::Arc<Shared>,
     pub rtt: Duration,
     /// Every round trip, prepares included (this handle's).
     pub trips: u64,
@@ -649,8 +966,8 @@ pub struct Conn {
     /// none).
     pub prepares: u64,
     held: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
-    /// A request's reads' transaction is open on this handle.
-    pub reading: bool,
+    /// True while this handle owns an open transaction on the connection.
+    in_tx: bool,
     /// Statements sent on this handle; landings timed (an observer is named) and the waits their
     /// locks answered.
     pub stmts: u64,
@@ -672,29 +989,86 @@ pub struct Conn {
     /// `conn` then reads and decides, and its commit waits. The test runs a second request whole
     /// on another connection, lets the key go (`SELECT pg_advisory_unlock(k)`), and the first
     /// request commits. The steps written out: `docs/PORTING-AND-GAP-REPORT.md`, step 7.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub pause: Option<(usize, i64)>,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        if self.in_tx {
+            self.sh.evict();
+        }
+    }
 }
 
 pub fn answer_insert(r: &mithaq_runtime::keyed::AnswerRow) -> String {
     let hex: String = r.fingerprint.iter().map(|b| format!("{b:02x}")).collect();
+    let body_sql = if r.answer.body_is_null {
+        "NULL::jsonb".to_string()
+    } else {
+        format!("{}::jsonb", crate::sql::quote(&r.answer.body.to_string()))
+    };
+    let bytes_sql = match &r.answer.bytes {
+        Some(b) => {
+            let bh: String = b.iter().map(|x| format!("{x:02x}")).collect();
+            format!("'\\x{bh}'::bytea")
+        }
+        None => "NULL::bytea".to_string(),
+    };
     format!(
-        "INSERT INTO idempotency_keys (caller_id, key, request_hash, response_status, response_body, created_at, expires_at) VALUES ({}::uuid, {}, '\\x{hex}'::bytea, {}, {}::jsonb, to_timestamp({}::float8 / 1000000), to_timestamp({}::float8 / 1000000))",
+        "INSERT INTO idempotency_keys (caller_id, key, request_hash, response_status, response_body, response_bytes, created_at, expires_at) \
+         VALUES ({}::uuid, {}, '\\x{hex}'::bytea, {}, {body_sql}, {bytes_sql}, \
+         (TIMESTAMPTZ 'epoch' + ({}::int8 * INTERVAL '1 microsecond')), \
+         (TIMESTAMPTZ 'epoch' + ({}::int8 * INTERVAL '1 microsecond'))) \
+         ON CONFLICT (caller_id, key) DO UPDATE SET \
+           request_hash = EXCLUDED.request_hash, \
+           response_status = EXCLUDED.response_status, \
+           response_body = EXCLUDED.response_body, \
+           response_bytes = EXCLUDED.response_bytes, \
+           created_at = EXCLUDED.created_at, \
+           expires_at = EXCLUDED.expires_at \
+         WHERE idempotency_keys.expires_at <= EXCLUDED.created_at",
         crate::sql::quote(&r.caller),
         crate::sql::quote(&r.key),
         r.answer.status,
-        crate::sql::quote(&r.answer.body.to_string()),
         r.created_at,
         r.expires_at
     )
 }
 
+/// Atomic landing-transaction variant of [`answer_insert`]: inserts a new key or replaces an
+/// expired key, and raises `23505` (`idempotency_keys_pkey`) if an active (unexpired) row already
+/// exists so the landing's business writes roll back whole.
+pub fn answer_insert_atomic(r: &mithaq_runtime::keyed::AnswerRow) -> String {
+    let ins = answer_insert(r);
+    let mut tag = "$idk$".to_string();
+    let mut n = 0usize;
+    while ins.contains(&tag) {
+        n += 1;
+        tag = format!("$idk{n}$");
+    }
+    format!(
+        "DO {tag} BEGIN {ins}; IF NOT FOUND THEN RAISE UNIQUE_VIOLATION USING CONSTRAINT = 'idempotency_keys_pkey', MESSAGE = 'idempotency_keys_pkey'; END IF; END {tag}"
+    )
+}
+
 /// Records read, by kind and key values (in the kind's key order).
 #[derive(Default)]
-pub struct AsRead(pub std::collections::HashMap<(&'static str, Vec<Value>), mithaq::inspect::RecVals>);
+pub struct AsRead(pub std::collections::HashMap<(&'static str, Vec<Value>), std::sync::Arc<std::collections::HashMap<String, Value>>>);
 
 impl AsRead {
     /// The records of a request's reads (`CSnap`: the plan's and the misses'), in place of any before.
     pub fn of_csnap(&mut self, s: &mithaq::inspect::CSnap) {
+        self.0.clear();
+        for ((kind, kv), r) in &s.recs {
+            if let Some(r) = r {
+                self.0.insert((kind, kv.clone()), std::sync::Arc::new((**r).clone()));
+            }
+        }
+    }
+
+    /// The records of a request's `Send`-safe reads (`SendCSnap`), in place of any before.
+    pub fn of_send_csnap(&mut self, s: &mithaq_runtime::store::SendCSnap) {
         self.0.clear();
         for ((kind, kv), r) in &s.recs {
             if let Some(r) = r {
@@ -705,6 +1079,19 @@ impl AsRead {
 
     /// The records of a symbolic snapshot, added (`replace`: in place of any before).
     pub fn of_snapshot(&mut self, s: &mithaq::inspect::Snapshot, replace: bool) {
+        if replace {
+            self.0.clear();
+        }
+        for ((kind, _), r) in &s.recs {
+            if let (Some(info), Some(r)) = (mithaq::inspect::kind_info(kind), r) {
+                let kv: Vec<Value> = info.key.iter().map(|c| r.get(*c).cloned().unwrap_or(Value::Null)).collect();
+                self.0.insert((info.name, kv), std::sync::Arc::new((**r).clone()));
+            }
+        }
+    }
+
+    /// The records of a `Send`-safe symbolic snapshot, added (`replace`: in place of any before).
+    pub fn of_send_snapshot(&mut self, s: &mithaq_runtime::store::SendSnapshot, replace: bool) {
         if replace {
             self.0.clear();
         }
@@ -757,14 +1144,98 @@ impl AsRead {
     }
 }
 
-pub type DbResult<T> = Result<T, tokio_postgres::Error>;
+pub type DbResult<T> = Result<T, PgError>;
 
-/// The landing functions each connection knows (made or found), by the connection deadpool manages
-/// (its statement cache's address); forgotten when the pool opens a connection there.
-static FUNCS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<usize, std::collections::HashSet<String>>>> = std::sync::LazyLock::new(Default::default);
+/// Maximum tracked live connections per pool in [`FuncCache`] before evicting stale/extra entries.
+const MAX_TRACKED_CONNS: usize = 1024;
+/// Maximum cached landing function names per connection.
+const MAX_FUNCS_PER_CONN: usize = 4096;
+
+struct ConnFuncs {
+    owner: std::sync::Weak<deadpool_postgres::StatementCache>,
+    names: std::collections::HashSet<String>,
+}
+
+/// Per-pool tracker of landing functions known to exist on each live pooled connection.
+///
+/// Keyed by connection statement-cache address and guarded by a [`std::sync::Weak`] pointer to
+/// that cache so dropped/closed connections are swept automatically and never leak across the
+/// process lifetime, and ABA address reuse can never alias an old connection.
+#[derive(Default)]
+struct FuncCache {
+    inner: std::sync::Mutex<std::collections::HashMap<usize, ConnFuncs>>,
+}
+
+impl FuncCache {
+    fn on_create(&self, c: &deadpool_postgres::ClientWrapper) {
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(&conn_id(c));
+        map.retain(|_, v| v.owner.strong_count() > 0);
+    }
+
+    fn contains(&self, c: &deadpool_postgres::ClientWrapper, name: &str) -> bool {
+        let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let weak = std::sync::Arc::downgrade(&c.statement_cache);
+        map.get(&conn_id(c))
+            .is_some_and(|e| std::sync::Weak::ptr_eq(&e.owner, &weak) && e.names.contains(name))
+    }
+
+    fn insert(&self, c: &deadpool_postgres::ClientWrapper, name: String) {
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let id = conn_id(c);
+        let weak = std::sync::Arc::downgrade(&c.statement_cache);
+        if map.len() >= MAX_TRACKED_CONNS && !map.contains_key(&id) {
+            map.retain(|_, v| v.owner.strong_count() > 0);
+            if map.len() >= MAX_TRACKED_CONNS {
+                if let Some(evict) = map.keys().next().copied() {
+                    map.remove(&evict);
+                }
+            }
+        }
+        let entry = map.entry(id).or_insert_with(|| ConnFuncs {
+            owner: weak.clone(),
+            names: std::collections::HashSet::new(),
+        });
+        if !std::sync::Weak::ptr_eq(&entry.owner, &weak) {
+            entry.owner = weak;
+            entry.names.clear();
+        }
+        if entry.names.len() >= MAX_FUNCS_PER_CONN && !entry.names.contains(&name) {
+            entry.names.clear();
+        }
+        entry.names.insert(name);
+    }
+
+    fn remove(&self, c: &deadpool_postgres::ClientWrapper, name: &str) {
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let id = conn_id(c);
+        let weak = std::sync::Arc::downgrade(&c.statement_cache);
+        if let Some(entry) = map.get_mut(&id) {
+            if std::sync::Weak::ptr_eq(&entry.owner, &weak) {
+                entry.names.remove(name);
+                if entry.names.is_empty() {
+                    map.remove(&id);
+                }
+            } else if entry.owner.strong_count() == 0 {
+                map.remove(&id);
+            }
+        }
+    }
+}
 
 fn conn_id(c: &deadpool_postgres::ClientWrapper) -> usize {
     std::sync::Arc::as_ptr(&c.statement_cache) as usize
+}
+
+/// Returns true when a Postgres error indicates a missing/dropped landing function (`42883`
+/// `undefined_function`, or `XX000` cached-plan lookup failure after `DROP FUNCTION`).
+pub(crate) fn is_missing_function_code(code: &str, msg: &str) -> bool {
+    code == "42883" || (code == "XX000" && msg.contains("cache lookup failed for function"))
+}
+
+fn is_missing_fn_err(e: &tokio_postgres::Error) -> bool {
+    let (code, msg) = crate::engine::db_err(e);
+    is_missing_function_code(&code, &msg)
 }
 
 /// Connections the pools opened, over the process (each pool's `post_create`).
@@ -774,41 +1245,230 @@ pub fn opened() -> u64 {
     OPENED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn deadpool(url: &str, max: usize) -> deadpool_postgres::Pool {
-    let mut cfg: tokio_postgres::Config = url.parse().expect("a Postgres url");
-    // (`lockWaitsEndByDeadline`) every lock wait on its connections ends by the request's deadline:
-    // mithaq_runtime gives a request none, so the default (`lock_timeout_ms`)
-    let opts = format!("{} -c lock_timeout={}", cfg.get_options().unwrap_or(""), lock_timeout_ms());
-    cfg.options(opts.trim());
-    let mgr = deadpool_postgres::Manager::from_config(cfg, NoTls, deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast });
-    deadpool_postgres::Pool::builder(mgr)
-        .max_size(max)
-        .post_create(deadpool_postgres::Hook::sync_fn(|c, _| {
-            FUNCS.lock().unwrap().remove(&conn_id(c));
+pub(crate) fn duration_to_pg_ms(d: Duration) -> u64 {
+    if d.is_zero() {
+        0
+    } else {
+        (d.as_millis().min(i32::MAX as u128) as u64).max(1)
+    }
+}
+
+fn deadpool_with_options<T>(
+    url: &str,
+    max: usize,
+    wait_timeout: Option<Duration>,
+    lock_timeout: Option<Duration>,
+    statement_timeout: Option<Duration>,
+    idle_in_transaction_session_timeout: Option<Duration>,
+    tls: T,
+) -> Result<(deadpool_postgres::Pool, std::sync::Arc<FuncCache>), PgError>
+where
+    T: MakeTlsConnect<Socket> + Clone + Send + Sync + 'static,
+    T::Stream: Send + Sync + 'static,
+    T::TlsConnect: Send + Sync,
+    <T::TlsConnect as TlsConnect<Socket>>::Future: Send,
+{
+    let mut cfg: tokio_postgres::Config = url.parse().map_err(PgError::Config)?;
+    if lock_timeout.is_some()
+        || statement_timeout.is_some()
+        || idle_in_transaction_session_timeout.is_some()
+    {
+        let mut opts = cfg.get_options().unwrap_or("").trim().to_string();
+        if let Some(d) = lock_timeout {
+            if !opts.is_empty() {
+                opts.push(' ');
+            }
+            opts.push_str(&format!("-c lock_timeout={}", duration_to_pg_ms(d)));
+        }
+        if let Some(d) = statement_timeout {
+            if !opts.is_empty() {
+                opts.push(' ');
+            }
+            opts.push_str(&format!("-c statement_timeout={}", duration_to_pg_ms(d)));
+        }
+        if let Some(d) = idle_in_transaction_session_timeout {
+            if !opts.is_empty() {
+                opts.push(' ');
+            }
+            opts.push_str(&format!(
+                "-c idle_in_transaction_session_timeout={}",
+                duration_to_pg_ms(d)
+            ));
+        }
+        cfg.options(&opts);
+    }
+    let mgr = deadpool_postgres::Manager::from_config(
+        cfg,
+        tls,
+        deadpool_postgres::ManagerConfig {
+            recycling_method: deadpool_postgres::RecyclingMethod::Fast,
+        },
+    );
+    let funcs = std::sync::Arc::new(FuncCache::default());
+    let funcs_hook = funcs.clone();
+    let timeouts = deadpool_postgres::Timeouts {
+        wait: wait_timeout,
+        create: None,
+        recycle: None,
+    };
+    let pool = deadpool_postgres::Pool::builder(mgr)
+        .max_size(max.max(1))
+        .timeouts(timeouts)
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .post_create(deadpool_postgres::Hook::sync_fn(move |c, _| {
+            funcs_hook.on_create(c);
             OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(())
         }))
         .build()
-        .expect("a pool")
+        .map_err(PgError::Build)?;
+    Ok((pool, funcs))
+}
+
+fn deadpool_with_tls<T>(url: &str, max: usize, tls: T) -> Result<(deadpool_postgres::Pool, std::sync::Arc<FuncCache>), PgError>
+where
+    T: MakeTlsConnect<Socket> + Clone + Send + Sync + 'static,
+    T::Stream: Send + Sync + 'static,
+    T::TlsConnect: Send + Sync,
+    <T::TlsConnect as TlsConnect<Socket>>::Future: Send,
+{
+    // (`lockWaitsEndByDeadline`) every lock wait on its connections ends by the request's deadline:
+    // mithaq_runtime gives a request none, so the default (`lock_timeout_ms`)
+    deadpool_with_options(
+        url,
+        max,
+        None,
+        Some(Duration::from_millis(lock_timeout_ms())),
+        None,
+        None,
+        tls,
+    )
 }
 
 impl Conn {
-    /// A connection of its own: a pool of one, its connection taken.
+    /// Connects a standalone Postgres connection using `NoTls`, returning an error on invalid URL
+    /// or connection failure.
+    pub async fn try_connect(url: &str, rtt: Duration) -> Result<Conn, PgError> {
+        Conn::try_connect_with_tls(url, rtt, NoTls).await
+    }
+
+    /// Connects a standalone Postgres connection with the supplied TLS connector, returning an
+    /// error on invalid URL or connection failure.
+    pub async fn try_connect_with_tls<T>(url: &str, rtt: Duration, tls: T) -> Result<Conn, PgError>
+    where
+        T: MakeTlsConnect<Socket> + Clone + Send + Sync + 'static,
+        T::Stream: Send + Sync + 'static,
+        T::TlsConnect: Send + Sync,
+        <T::TlsConnect as TlsConnect<Socket>>::Future: Send,
+    {
+        let (pool, funcs) = deadpool_with_tls(url, 1, tls)?;
+        Conn::try_from_pool(pool, funcs, rtt, PerTxTimeouts::default()).await
+    }
+
+    /// A connection of its own: a pool of one, its connection taken (convenience helper for tests
+    /// and benchmarks; panics on error — prefer [`Conn::try_connect`] or [`Pool::connect`]).
     pub async fn connect(url: &str, rtt: Duration) -> Conn {
-        Conn::from_pool(deadpool(url, 1), rtt).await
+        Conn::try_connect(url, rtt).await.unwrap_or_else(|e| panic!("Conn::connect failed: {e}"))
     }
 
-    async fn from_pool(pool: deadpool_postgres::Pool, rtt: Duration) -> Conn {
-        let obj = pool.get().await.expect("a connection from the pool");
-        let sh = Shared { obj: std::cell::RefCell::new(Some(std::rc::Rc::new(obj))), pool, excl: Default::default(), users: std::cell::Cell::new(1) };
-        Conn { sh: std::rc::Rc::new(sh), rtt, trips: 0, prepares: 0, held: None, reading: false, stmts: 0, timed: false, waits: vec![], as_read: AsRead::default(), key: None, carry: None, carried: false, pause: None }
+    async fn try_from_pool(
+        pool: deadpool_postgres::Pool,
+        funcs: std::sync::Arc<FuncCache>,
+        rtt: Duration,
+        per_tx_timeouts: PerTxTimeouts,
+    ) -> Result<Conn, PgError> {
+        let obj = pool.get().await?;
+        let sh = Shared {
+            obj: std::sync::Mutex::new(Some(std::sync::Arc::new(PooledObj::new(obj)))),
+            pool,
+            funcs,
+            no_ddl: std::sync::atomic::AtomicBool::new(false),
+            in_tx: std::sync::atomic::AtomicBool::new(false),
+            per_tx_timeouts,
+            excl: Default::default(),
+            users: std::sync::atomic::AtomicU64::new(1),
+        };
+        Ok(Conn {
+            sh: std::sync::Arc::new(sh),
+            rtt,
+            trips: 0,
+            prepares: 0,
+            held: None,
+            in_tx: false,
+            stmts: 0,
+            timed: false,
+            waits: vec![],
+            as_read: AsRead::default(),
+            key: None,
+            carry: None,
+            carried: false,
+            #[cfg(any(test, feature = "test-hooks"))]
+            pause: None,
+        })
     }
 
-    /// Another handle on the same connection (its own counters): requests on one thread share a few
-    /// connections, their rounds pipelined on each.
+    /// Marks whether this connection handle currently owns an open PostgreSQL transaction.
+    ///
+    /// When dropped with `in_tx == true`, the underlying pooled connection is evicted via
+    /// `deadpool_postgres::Object::take` instead of being recycled into the pool.
+    pub(crate) fn set_in_tx(&mut self, in_tx: bool) {
+        self.in_tx = in_tx;
+        self.sh.in_tx.store(in_tx, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Immediately evicts the underlying pooled connection (closing its backend socket) and
+    /// clears `in_tx`.
+    pub(crate) fn evict(&mut self) {
+        self.in_tx = false;
+        self.sh.evict();
+    }
+
+    /// Returns the per-transaction `SET LOCAL` timeout configuration inherited from the pool.
+    pub(crate) fn per_tx_timeouts(&self) -> PerTxTimeouts {
+        self.sh.per_tx_timeouts
+    }
+
+    /// Disables or enables runtime DDL (`CREATE FUNCTION`) on this connection handle (and any
+    /// handles sharing it).
+    pub fn set_no_ddl(&mut self, no_ddl: bool) {
+        self.sh.no_ddl.store(no_ddl, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Returns whether runtime DDL is disabled on this connection handle.
+    pub fn is_no_ddl(&self) -> bool {
+        self.sh.no_ddl.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Returns whether `name` is currently cached in `FuncCache` on this connection (for tests).
+    #[doc(hidden)]
+    pub async fn has_cached_func(&self, name: &str) -> bool {
+        match self.sh.client().await {
+            Ok(c) => self.sh.funcs.contains(&c, name),
+            Err(_) => false,
+        }
+    }
+
+    /// Another handle on the same connection (its own counters): requests share a few connections,
+    /// their rounds pipelined on each.
     pub fn share(&self) -> Conn {
-        self.sh.users.set(self.sh.users.get() + 1);
-        Conn { sh: self.sh.clone(), rtt: self.rtt, trips: 0, prepares: 0, held: None, reading: false, stmts: 0, timed: false, waits: vec![], as_read: AsRead::default(), key: None, carry: None, carried: false, pause: None }
+        self.sh.users.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Conn {
+            sh: self.sh.clone(),
+            rtt: self.rtt,
+            trips: 0,
+            prepares: 0,
+            held: None,
+            in_tx: false,
+            stmts: 0,
+            timed: false,
+            waits: vec![],
+            as_read: AsRead::default(),
+            key: None,
+            carry: None,
+            carried: false,
+            #[cfg(any(test, feature = "test-hooks"))]
+            pause: None,
+        }
     }
 
     /// Hold the connection alone (a transaction open across round trips) until `release`.
@@ -842,8 +1502,10 @@ impl Conn {
     pub async fn q(&mut self, sql: &str) -> DbResult<Vec<Rows>> {
         self.trip().await;
         let _t = self.turn().await;
-        let c = self.sh.client().await;
+        let c = self.sh.client().await?;
+        let guard = EvictGuard::new(&self.sh);
         let msgs = c.simple_query(sql).await?;
+        guard.disarm();
         let mut out = Vec::new();
         let mut cur: Rows = Vec::new();
         for m in msgs {
@@ -865,7 +1527,7 @@ impl Conn {
         let before = c.statement_cache.size();
         let got = join_all(batch.iter().map(|s| async move {
             match s {
-                Stmt::Shaped(s) => c.prepare_typed_cached(s.key().as_ref(), &s.types()).await.map(Some),
+                Stmt::Shaped(s) => c.prepare_typed_cached(s.key().as_ref(), &s.types()).await.map(Some).map_err(PgError::Db),
                 Stmt::Raw(_) => Ok(None),
             }
         }))
@@ -883,20 +1545,21 @@ impl Conn {
     /// whole, in one poll: no other request's statement comes between them.
     pub async fn send(&mut self, batch: &[Stmt]) -> DbResult<Vec<Vec<Vec<Value>>>> {
         let _t = self.turn().await;
-        let c = self.sh.client().await;
+        let c = self.sh.client().await?;
         let stmts = self.prepare(&c, batch).await?;
         self.trip().await;
         self.stmts += batch.len() as u64;
-        let client: &tokio_postgres::Client = &c;
+        let client: &tokio_postgres::Client = &**c;
+        let guard = EvictGuard::new(&self.sh);
         let futs = batch.iter().zip(&stmts).map(|(s, st)| async move {
-            match s {
-                Stmt::Shaped(s) => {
-                    let st = st.as_ref().expect("prepared above");
+            match (s, st) {
+                (Stmt::Shaped(s), Some(st)) => {
                     let refs: Vec<&(dyn ToSql + Sync)> = s.params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
                     let rows = client.query(st, &refs).await?;
                     Ok(rows.iter().map(|r| (0..r.len()).map(|i| r.try_get::<_, V>(i).map(|v| v.0).unwrap_or(Value::Null)).collect()).collect())
                 }
-                Stmt::Raw(r) => {
+                (Stmt::Shaped(_), None) => Err(PgError::InvalidPool("shaped statement was not prepared".into())),
+                (Stmt::Raw(r), _) => {
                     let msgs = client.simple_query(r).await?;
                     Ok(msgs
                         .into_iter()
@@ -909,6 +1572,7 @@ impl Conn {
             }
         });
         let got: Vec<DbResult<Vec<Vec<Value>>>> = join_all(futs).await;
+        guard.disarm();
         let mut out = Vec::with_capacity(got.len());
         let mut first_err = None;
         for g in got {
@@ -934,7 +1598,9 @@ impl Conn {
     pub async fn land(&mut self, f: &LandingFn, then: Option<&str>) -> DbResult<()> {
         // an observer named: the timed function, its locks' waits answered after its bells the
         // landing held between two of its statements
+        #[cfg(any(test, feature = "test-hooks"))]
         let paused_f;
+        #[cfg(any(test, feature = "test-hooks"))]
         let f = match self.pause.take() {
             Some((i, k)) => match paused(f, i, k) {
                 Some(p) => {
@@ -954,10 +1620,13 @@ impl Conn {
         };
         // a keyed request's answers row, stored in the landing's transaction: before its `COMMIT`
         // where it runs in one; else the call wrapped in `BEGIN.. COMMIT`, pipelined in the same
-        // round trip, the connection this request's alone meanwhile (a failure rolls back)
+        // round trip, the connection this request's alone meanwhile (a failure rolls back). When
+        // per-tx `SET LOCAL` timeouts are configured and no caller transaction is open, also wrap
+        // unkeyed landings in `BEGIN; SET LOCAL ...` + `SELECT land_*(...)` + `COMMIT` in 1 RTT.
         self.carried = false;
-        let carry = self.carry.take().map(|r| answer_insert(&r));
-        let wrap = carry.is_some() && then.is_none();
+        let carry = self.carry.take().map(|r| answer_insert_atomic(&r));
+        let has_tx_timeouts = !self.per_tx_timeouts().is_empty();
+        let wrap = then.is_none() && (carry.is_some() || has_tx_timeouts);
         let took = wrap && self.held.is_none();
         if took {
             self.hold().await;
@@ -965,7 +1634,9 @@ impl Conn {
         let then_sql: Option<String> = match (&carry, then) {
             (Some(ins), Some(t)) => Some(format!("{ins};\n{t}")),
             (Some(ins), None) => Some(format!("{ins};\nCOMMIT")),
-            (None, t) => t.map(String::from),
+            (None, Some(t)) => Some(t.to_string()),
+            (None, None) if has_tx_timeouts => Some("COMMIT".to_string()),
+            (None, None) => None,
         };
         let then = then_sql.as_deref();
         let r = self.land_in(f, then, wrap).await;
@@ -973,7 +1644,9 @@ impl Conn {
             self.carried = true;
         }
         if r.is_err() && wrap {
-            let _ = self.exec("ROLLBACK").await;
+            if self.exec("ROLLBACK").await.is_err() {
+                self.evict();
+            }
         }
         if took {
             self.release();
@@ -984,66 +1657,138 @@ impl Conn {
     async fn land_in(&mut self, f: &LandingFn, then: Option<&str>, begin: bool) -> DbResult<()> {
         const TYPES: [Type; 6] = [Type::UUID_ARRAY, Type::TIMESTAMPTZ_ARRAY, Type::DATE_ARRAY, Type::INT8_ARRAY, Type::TEXT_ARRAY, Type::BOOL_ARRAY];
         let _t = self.turn().await;
-        let c = self.sh.client().await;
+        let c = self.sh.client().await?;
         let call = format!("SELECT {}($1, $2, $3, $4, $5, $6)", f.name);
-        let id = conn_id(&c);
-        let known = FUNCS.lock().unwrap().get(&id).is_some_and(|k| k.contains(&f.name));
-        if !known {
-            // made first (or found made: the `DO` block catches it, so a transaction this lands
-            // in goes on), its call prepared, in one round trip
-            self.trip().await;
-            self.prepares += 1;
-            self.stmts += 1;
-            c.batch_execute(&f.create).await?;
-            FUNCS.lock().unwrap().entry(id).or_default().insert(f.name.clone());
-        }
-        let st = c.prepare_typed_cached(&call, &TYPES).await?;
-        self.trip().await;
-        self.stmts += 1 + then.is_some() as u64 + begin as u64;
+        let no_ddl = self.sh.no_ddl.load(std::sync::atomic::Ordering::Relaxed);
+        let in_caller_tx = then.is_some() && !begin;
         // the records as read a set re-check compares, appended
         let filled = self.as_read.args(f);
         let groups: Vec<Group> = filled.as_ref().unwrap_or(&f.args).iter().enumerate().map(|(i, g)| Group(i, g.clone())).collect();
         let refs: Vec<&(dyn ToSql + Sync)> = groups.iter().map(|g| g as &(dyn ToSql + Sync)).collect();
-        let client: &tokio_postgres::Client = &c;
-        let r = match (then, begin) {
-            (None, _) => client.query(&st, &refs).await,
-            (Some(t), false) => {
-                let (a, b) = futures_util::future::join(client.query(&st, &refs), client.batch_execute(t)).await;
-                a.and_then(|rows| b.map(|_| rows))
+
+        for attempt in 0..2u8 {
+            let known = self.sh.funcs.contains(&c, &f.name);
+            if !known && !no_ddl {
+                // made first (or found made: the `DO` block catches it, so a transaction this lands
+                // in goes on), its call prepared, in one round trip
+                self.trip().await;
+                self.prepares += 1;
+                self.stmts += 1;
+                let guard = EvictGuard::new(&self.sh);
+                c.batch_execute(&f.create).await?;
+                guard.disarm();
+                self.sh.funcs.insert(&c, f.name.clone());
             }
-            (Some(t), true) => {
-                let (z, a, b) = futures_util::future::join3(client.batch_execute(BEGIN_LANDING), client.query(&st, &refs), client.batch_execute(t)).await;
-                z.and(a).and_then(|rows| b.map(|_| rows))
-            }
-        };
-        // committed: the landing's own transaction, or `then`'s `COMMIT`
-        let timed = self.timed;
-        let mut waits = Vec::new();
-        let r = r.map(|rows| {
-            if f.bells {
-                let mut bells: Vec<String> = if timed {
-                    // read without a panic whatever it holds: a fault here is the observer's
-                    rows.first().and_then(|row| row.try_get::<_, Option<Vec<Option<String>>>>(0).ok().flatten()).unwrap_or_default().into_iter().flatten().collect()
-                } else {
-                    rows.first().and_then(|row| row.get::<_, Option<Vec<String>>>(0)).unwrap_or_default()
-                };
-                if timed {
-                    if let Some(i) = bells.iter().position(|b| b == "#waits") {
-                        waits.extend(bells.drain(i..).skip(1).filter_map(|w| mithaq_runtime::observe::lock_wait(&w)));
+            let st = match c.prepare_typed_cached(&call, &TYPES).await {
+                Ok(st) => {
+                    if no_ddl && !known {
+                        self.sh.funcs.insert(&c, f.name.clone());
                     }
+                    st
                 }
-                ring(client, bells);
+                Err(e) => {
+                    let missing = is_missing_fn_err(&e);
+                    if missing || (in_caller_tx && !known) {
+                        c.statement_cache.remove(&call, &TYPES);
+                        self.sh.funcs.remove(&c, &f.name);
+                    }
+                    if missing {
+                        if no_ddl {
+                            let (_, msg) = crate::engine::db_err(&e);
+                            return Err(PgError::MissingFunction { name: f.name.clone(), detail: msg });
+                        }
+                        if attempt == 0 && !in_caller_tx {
+                            continue;
+                        }
+                    }
+                    return Err(PgError::Db(e));
+                }
+            };
+            self.trip().await;
+            self.stmts += 1 + then.is_some() as u64 + begin as u64;
+            if begin {
+                self.set_in_tx(true);
             }
-        });
-        self.waits.extend(waits);
-        // a function made inside a transaction that did not commit is gone: made again next time
-        if r.is_err() {
-            c.statement_cache.remove(&call, &TYPES);
-            if let Some(k) = FUNCS.lock().unwrap().get_mut(&id) {
-                k.remove(&f.name);
+            let client: &tokio_postgres::Client = &**c;
+            let begin_sql = begin.then(|| self.per_tx_timeouts().begin_sql(BEGIN_LANDING));
+            let guard = EvictGuard::new(&self.sh);
+            let r = match (then, begin_sql.as_deref()) {
+                (None, _) => client.query(&st, &refs).await,
+                (Some(t), None) => {
+                    let (a, b) = futures_util::future::join(client.query(&st, &refs), client.batch_execute(t)).await;
+                    a.and_then(|rows| b.map(|_| rows))
+                }
+                (Some(t), Some(b_sql)) => {
+                    let (z, a, b) = futures_util::future::join3(client.batch_execute(b_sql), client.query(&st, &refs), client.batch_execute(t)).await;
+                    z.and(a).and_then(|rows| b.map(|_| rows))
+                }
+            };
+            guard.disarm();
+            // committed: the landing's own transaction, or `then`'s `COMMIT`
+            let timed = self.timed;
+            let mut waits = Vec::new();
+            match r {
+                Ok(rows) => {
+                    if begin || then.is_some_and(|t| t.trim_end().ends_with("COMMIT")) {
+                        self.set_in_tx(false);
+                    }
+                    if f.bells {
+                        // read without a panic whatever it holds (including NULL elements in `_bells`)
+                        let mut bells: Vec<String> = rows
+                            .first()
+                            .and_then(|row| row.try_get::<_, Option<Vec<Option<String>>>>(0).ok().flatten())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .flatten()
+                            .collect();
+                        if timed {
+                            if let Some(i) = bells.iter().position(|b| b == "#waits") {
+                                waits.extend(bells.drain(i..).skip(1).filter_map(|w| mithaq_runtime::observe::lock_wait(&w)));
+                            }
+                        }
+                        ring(client, bells);
+                    }
+                    self.waits.extend(waits);
+                    return Ok(());
+                }
+                Err(e) => {
+                    let missing = is_missing_fn_err(&e);
+                    // Only evict cached function/prepared statement when the function is actually
+                    // missing (dropped mid-session) or was created inside an uncommitted caller
+                    // transaction — never on normal conflicts (`recheck:*`, `clause:*`, `40001`,
+                    // `55P03`, `23505`).
+                    if missing || (in_caller_tx && !known) {
+                        c.statement_cache.remove(&call, &TYPES);
+                        self.sh.funcs.remove(&c, &f.name);
+                    }
+                    if missing {
+                        if no_ddl {
+                            let (_, msg) = crate::engine::db_err(&e);
+                            return Err(PgError::MissingFunction { name: f.name.clone(), detail: msg });
+                        }
+                        if attempt == 0 && !in_caller_tx {
+                            if begin {
+                                // `BEGIN_LANDING` opened a transaction before `SELECT land_*(...)`
+                                // failed; explicitly roll back the aborted transaction (`25P02`)
+                                // before recreating the function on retry.
+                                let rb_guard = EvictGuard::new(&self.sh);
+                                let rb = client.batch_execute("ROLLBACK").await;
+                                rb_guard.disarm();
+                                if rb.is_ok() {
+                                    self.set_in_tx(false);
+                                } else {
+                                    self.evict();
+                                    return Err(PgError::Db(e));
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    return Err(PgError::Db(e));
+                }
             }
         }
-        r
+        Err(PgError::InvalidPool("landing retry exhausted".into()))
     }
 
     /// A statement alone, through the simple protocol, in one round trip (`ROLLBACK`, `COMMIT`).
@@ -1051,11 +1796,33 @@ impl Conn {
         // a landing sent as its text: the records as read in it
         let filled = self.as_read.sql(sql);
         let sql = filled.as_deref().unwrap_or(sql);
+        let trimmed = sql.trim();
+        let is_rollback = trimmed.eq_ignore_ascii_case("ROLLBACK");
+        let is_commit = trimmed.eq_ignore_ascii_case("COMMIT") || trimmed.ends_with("\nCOMMIT");
+        if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("BEGIN") && !is_commit {
+            self.set_in_tx(true);
+        }
         self.trip().await;
         self.stmts += 1 + sql.ends_with("\nCOMMIT") as u64;
         let _t = self.turn().await;
-        let c = self.sh.client().await;
-        c.batch_execute(sql).await
+        let c = self.sh.client().await?;
+        let guard = EvictGuard::new(&self.sh);
+        let res = c.batch_execute(sql).await;
+        guard.disarm();
+        match res {
+            Ok(()) => {
+                if is_rollback || is_commit {
+                    self.set_in_tx(false);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                if is_rollback {
+                    self.evict();
+                }
+                Err(PgError::Db(e))
+            }
+        }
     }
 }
 
@@ -1134,6 +1901,17 @@ impl LandingFn {
 }
 
 impl LandingFn {
+    /// Emits a standalone idempotent `CREATE OR REPLACE FUNCTION ...;` DDL statement suitable for
+    /// pre-deployment migrations and `no_ddl` production roles.
+    pub fn create_or_replace_sql(&self) -> String {
+        if let Some(rest) = self.create.strip_prefix("DO $c$ BEGIN CREATE FUNCTION ") {
+            if let Some(body) = rest.strip_suffix(" EXCEPTION WHEN duplicate_function OR unique_violation THEN NULL; END $c$") {
+                return format!("CREATE OR REPLACE FUNCTION {body}");
+            }
+        }
+        format!("{};", self.create)
+    }
+
     /// The landing as `psql` can run it again: its function made, then called with its six arrays
     /// as literals.
     pub fn replay(&self) -> String {
@@ -1170,46 +1948,300 @@ pub fn show_instant(us: i64) -> String {
     format!("\"{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{:06}+00\"", r / 3_600_000_000, r / 60_000_000 % 60, r / 1_000_000 % 60, r % 1_000_000)
 }
 
-/// A request takes one alone (`take`, the exclusive checkout), or many requests share a few
-/// (`shared`): "tokio-postgres + deadpool-postgres + sharing + pipelining".
+/// A PostgreSQL connection pool backed by `deadpool-postgres`.
+///
+/// Use [`Pool::connect`] (plaintext [`NoTls`]) or [`Pool::connect_with_tls`] (any
+/// `tokio_postgres::tls::MakeTlsConnect<Socket>` connector, such as
+/// `tokio_postgres_rustls::MakeRustlsConnect` or `postgres_native_tls::MakeTlsConnector`) for
+/// fallible pool construction without panics:
+///
+/// ```no_run
+/// # use mithaq_pg::Pool;
+/// # fn demo(url: &str) -> Result<(), mithaq_pg::PgError> {
+/// let pool = Pool::connect(url)?;
+/// // With TLS (e.g. `tokio-postgres-rustls` or `postgres-native-tls`):
+/// // let pool = Pool::connect_with_tls(url, make_tls)?;
+/// # let _ = pool; Ok(())
+/// # }
+/// ```
+///
+/// A request takes one connection alone ([`Pool::take`], the exclusive checkout), or many requests
+/// share a few ([`Pool::shared`]): "tokio-postgres + deadpool-postgres + sharing + pipelining".
 #[derive(Clone)]
 pub struct Pool {
-    pool: deadpool_postgres::Pool,
+    pool: Result<(deadpool_postgres::Pool, std::sync::Arc<FuncCache>), String>,
+    rtt: Duration,
+    per_tx_timeouts: PerTxTimeouts,
+}
+
+fn default_pool_max() -> usize {
+    std::env::var("MITHAQ_POOL_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(25)
+}
+
+/// Programmatic builder for [`Pool`] ([`Pool::builder`]).
+///
+/// Allows overriding pool sizing, checkout wait timeout, PostgreSQL startup `options`
+/// (`lock_timeout`, `statement_timeout`, `idle_in_transaction_session_timeout`), and per-tx
+/// `SET LOCAL` timeout bounds ([`PoolConfig::per_tx_timeouts`]) without relying on environment
+/// variables.
+///
+/// Setting [`PoolConfig::lock_timeout`] to `None` (and leaving [`PoolConfig::statement_timeout`]
+/// and [`PoolConfig::idle_in_transaction_session_timeout`] as `None`) omits startup `options`
+/// completely for managed PgBouncer poolers (such as Neon) that reject startup `options`, while
+/// [`PoolConfig::per_tx_timeouts`] enforces the same bounds via single-RTT `SET LOCAL` statements.
+#[derive(Clone, Debug)]
+pub struct PoolConfig {
+    url: String,
+    max_size: Option<usize>,
+    wait_timeout: Option<Duration>,
+    lock_timeout: Option<Duration>,
+    statement_timeout: Option<Duration>,
+    idle_in_transaction_session_timeout: Option<Duration>,
+    per_tx_timeouts: PerTxTimeouts,
     rtt: Duration,
 }
 
+impl PoolConfig {
+    /// Starts configuring a [`Pool`] for `url` with defaults matching [`Pool::connect`]:
+    /// `max_size` from `MITHAQ_POOL_MAX` (or 25), `lock_timeout` from `MITHAQ_LOCK_TIMEOUT_MS`
+    /// (or 5 s), `wait_timeout = None`, `statement_timeout = None`, and
+    /// `idle_in_transaction_session_timeout = None`.
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            max_size: None,
+            wait_timeout: None,
+            lock_timeout: Some(Duration::from_millis(lock_timeout_ms())),
+            statement_timeout: None,
+            idle_in_transaction_session_timeout: None,
+            per_tx_timeouts: PerTxTimeouts::default(),
+            rtt: Duration::ZERO,
+        }
+    }
+
+    /// Overrides the maximum number of connections in the pool (ignoring `MITHAQ_POOL_MAX`).
+    pub fn max_size(mut self, max_size: usize) -> Self {
+        self.max_size = Some(max_size.max(1));
+        self
+    }
+
+    /// Sets the maximum time to wait for a connection checkout from the pool
+    /// (`deadpool_postgres::Timeouts::wait`).
+    pub fn wait_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.wait_timeout = timeout;
+        self
+    }
+
+    /// Configures PostgreSQL startup `-c lock_timeout=...`.
+    ///
+    /// Pass `None` to omit `-c lock_timeout` (when `statement_timeout` and
+    /// `idle_in_transaction_session_timeout` are also `None`, the startup packet omits `options`
+    /// completely for managed PgBouncer poolers).
+    pub fn lock_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.lock_timeout = timeout;
+        self
+    }
+
+    /// Configures an optional per-connection default PostgreSQL startup `-c statement_timeout=...`.
+    pub fn statement_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.statement_timeout = timeout;
+        self
+    }
+
+    /// Configures an optional per-connection default PostgreSQL startup
+    /// `-c idle_in_transaction_session_timeout=...`.
+    pub fn idle_in_transaction_session_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.idle_in_transaction_session_timeout = timeout;
+        self
+    }
+
+    /// Configures per-transaction `SET LOCAL` timeout bounds (`statement_timeout`, `lock_timeout`,
+    /// and `idle_in_transaction_session_timeout`) prepended to `BEGIN` in 1 single RTT.
+    ///
+    /// Designed for managed PgBouncer transaction poolers (e.g., Neon) where startup `options`
+    /// are omitted via `.lock_timeout(None)` and timeouts must be enforced transaction-locally.
+    /// Also inherited as defaults by [`crate::ReadPool::new`] and [`crate::PgApp::reader`].
+    pub fn per_tx_timeouts(
+        mut self,
+        statement: Option<Duration>,
+        lock: Option<Duration>,
+        idle_in_tx: Option<Duration>,
+    ) -> Self {
+        self.per_tx_timeouts = PerTxTimeouts { statement, lock, idle_in_tx };
+        self
+    }
+
+    /// Sets an optional simulated round-trip delay (default `Duration::ZERO`).
+    pub fn rtt(mut self, rtt: Duration) -> Self {
+        self.rtt = rtt;
+        self
+    }
+
+    /// Builds the [`Pool`] using plaintext [`NoTls`].
+    pub fn build(self) -> Result<Pool, PgError> {
+        self.build_with_tls(NoTls)
+    }
+
+    /// Builds the [`Pool`] using the supplied TLS connector (`tokio_postgres::tls::MakeTlsConnect`).
+    pub fn build_with_tls<T>(self, tls: T) -> Result<Pool, PgError>
+    where
+        T: MakeTlsConnect<Socket> + Clone + Send + Sync + 'static,
+        T::Stream: Send + Sync + 'static,
+        T::TlsConnect: Send + Sync,
+        <T::TlsConnect as TlsConnect<Socket>>::Future: Send,
+    {
+        let max = self.max_size.unwrap_or_else(default_pool_max);
+        let (pool, funcs) = deadpool_with_options(
+            &self.url,
+            max,
+            self.wait_timeout,
+            self.lock_timeout,
+            self.statement_timeout,
+            self.idle_in_transaction_session_timeout,
+            tls,
+        )?;
+        Ok(Pool {
+            pool: Ok((pool, funcs)),
+            rtt: self.rtt,
+            per_tx_timeouts: self.per_tx_timeouts,
+        })
+    }
+}
+
 impl Pool {
+    /// Returns a [`PoolConfig`] builder for programmatic pool configuration.
+    pub fn builder(url: impl Into<String>) -> PoolConfig {
+        PoolConfig::new(url)
+    }
+
+    /// Builds a pool using [`NoTls`] and `Duration::ZERO` simulated RTT, returning [`PgError`] on
+    /// an invalid URL or pool configuration error.
+    pub fn connect(url: &str) -> Result<Pool, PgError> {
+        Self::try_new(url, Duration::ZERO)
+    }
+
+    /// Builds a pool with the supplied TLS connector (`tokio_postgres::tls::MakeTlsConnect`) and
+    /// `Duration::ZERO` simulated RTT, returning [`PgError`] on an invalid URL or pool
+    /// configuration error.
+    pub fn connect_with_tls<T>(url: &str, tls: T) -> Result<Pool, PgError>
+    where
+        T: MakeTlsConnect<Socket> + Clone + Send + Sync + 'static,
+        T::Stream: Send + Sync + 'static,
+        T::TlsConnect: Send + Sync,
+        <T::TlsConnect as TlsConnect<Socket>>::Future: Send,
+    {
+        Self::with_tls(url, Duration::ZERO, tls)
+    }
+
+    /// Builds a pool using [`NoTls`] and the given simulated round-trip delay `rtt`.
+    pub fn try_new(url: &str, rtt: Duration) -> Result<Pool, PgError> {
+        Self::with_tls(url, rtt, NoTls)
+    }
+
+    /// Builds a pool with the supplied TLS connector and simulated round-trip delay `rtt`.
+    pub fn with_tls<T>(url: &str, rtt: Duration, tls: T) -> Result<Pool, PgError>
+    where
+        T: MakeTlsConnect<Socket> + Clone + Send + Sync + 'static,
+        T::Stream: Send + Sync + 'static,
+        T::TlsConnect: Send + Sync,
+        <T::TlsConnect as TlsConnect<Socket>>::Future: Send,
+    {
+        let (pool, funcs) = deadpool_with_tls(url, default_pool_max(), tls)?;
+        Ok(Pool { pool: Ok((pool, funcs)), rtt, per_tx_timeouts: PerTxTimeouts::default() })
+    }
+
+    /// Infallible convenience constructor using [`NoTls`] (prefer [`Pool::connect`] or
+    /// [`Pool::connect_with_tls`] in production).
+    ///
+    /// If `url` is invalid, construction does not panic; subsequent checkout or `Store::connect`
+    /// calls return an `Err`.
     pub fn new(url: &str, rtt: Duration) -> Pool {
-        let max = std::env::var("MITHAQ_POOL_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(25);
-        Pool { pool: deadpool(url, max), rtt }
+        match Self::try_new(url, rtt) {
+            Ok(p) => p,
+            Err(e) => Pool {
+                pool: Err(e.to_string()),
+                rtt,
+                per_tx_timeouts: PerTxTimeouts::default(),
+            },
+        }
     }
+
+    fn inner(&self) -> Result<(&deadpool_postgres::Pool, &std::sync::Arc<FuncCache>), PgError> {
+        self.pool
+            .as_ref()
+            .map(|(p, f)| (p, f))
+            .map_err(|msg| PgError::InvalidPool(msg.clone()))
+    }
+
+    /// Pre-warms every slot of the pool, returning an error if the pool is invalid or any checkout
+    /// fails.
+    pub async fn try_warm(&self) -> Result<(), PgError> {
+        let (pool, _) = self.inner()?;
+        let max = pool.status().max_size;
+        let got = join_all((0..max).map(|_| pool.get())).await;
+        for res in got {
+            let _ = res?;
+        }
+        Ok(())
+    }
+
     pub async fn warm(&self) {
-        let max = self.pool.status().max_size;
-        let got = join_all((0..max).map(|_| self.pool.get())).await;
-        drop(got);
+        if let Ok((pool, _)) = self.inner() {
+            let max = pool.status().max_size;
+            let got = join_all((0..max).map(|_| pool.get())).await;
+            drop(got);
+        }
     }
+
     /// A connection alone (the exclusive checkout); given back when the `Conn` is dropped.
-    pub async fn take(&self) -> Conn {
-        Conn::from_pool(self.pool.clone(), self.rtt).await
+    pub async fn take(&self) -> Result<Conn, PgError> {
+        let (pool, funcs) = self.inner()?;
+        Conn::try_from_pool(pool.clone(), funcs.clone(), self.rtt, self.per_tx_timeouts).await
     }
+
+    pub(crate) fn per_tx_timeouts(&self) -> PerTxTimeouts {
+        self.per_tx_timeouts
+    }
+
     pub fn give(&self, c: Conn) {
         drop(c)
     }
+
     /// `k` connections, each to be shared by many requests (`Conn::share`).
-    pub async fn shared(&self, k: usize) -> Vec<Conn> {
+    pub async fn shared(&self, k: usize) -> Result<Vec<Conn>, PgError> {
         let mut out = Vec::with_capacity(k);
         for _ in 0..k {
-            out.push(self.take().await);
+            out.push(self.take().await?);
         }
-        out
+        Ok(out)
     }
+
     pub fn status(&self) -> (usize, usize) {
-        let s = self.pool.status();
-        (s.size, s.available)
+        match &self.pool {
+            Ok((pool, _)) => {
+                let s = pool.status();
+                (s.size, s.available)
+            }
+            Err(_) => (0, 0),
+        }
+    }
+
+    /// Returns the configured maximum pool size (0 if the pool was constructed with an invalid URL).
+    pub fn max_size(&self) -> usize {
+        match &self.pool {
+            Ok((pool, _)) => pool.status().max_size,
+            Err(_) => 0,
+        }
     }
 
     pub(crate) async fn get_client(&self) -> Result<deadpool_postgres::Object, String> {
-        self.pool.get().await.map_err(|e| format!("pool checkout failed: {e}"))
+        let (pool, _) = self.pool.as_ref().map_err(Clone::clone)?;
+        pool.get().await.map_err(|e| format!("pool checkout failed: {e}"))
+    }
+
+    pub(crate) async fn checkout_client(&self) -> Result<deadpool_postgres::Object, PgError> {
+        let (pool, _) = self.inner()?;
+        Ok(pool.get().await?)
     }
 }
 
@@ -1251,6 +2283,67 @@ mod tests {
         assert_eq!(parse_instant("1969-12-31 23:59:59.999999+00").unwrap(), -1);
         assert_eq!(parse_instant("2027-01-15 08:00:00+00").unwrap(), 1_800_000_000_000_000);
     }
+
+    #[test]
+    fn timed_cache_is_bounded_and_evicts_oldest() {
+        let mut cache = TimedCache::default();
+        for i in 0..(MAX_TIMED_CACHE + 10) {
+            cache.insert(format!("land_{i}"), None);
+        }
+        assert_eq!(cache.map.len(), MAX_TIMED_CACHE);
+        assert!(!cache.map.contains_key("land_0"));
+        assert!(cache.map.contains_key(&format!("land_{}", MAX_TIMED_CACHE + 9)));
+    }
+
+    #[test]
+    fn timeout_ms_clamps_to_i32_max() {
+        assert_eq!(duration_to_pg_ms(Duration::ZERO), 0);
+        assert_eq!(duration_to_pg_ms(Duration::from_nanos(1)), 1);
+        assert_eq!(duration_to_pg_ms(Duration::from_millis(250)), 250);
+        assert_eq!(
+            duration_to_pg_ms(Duration::from_secs(10_000_000)),
+            i32::MAX as u64
+        );
+        assert_eq!(duration_to_pg_ms(Duration::MAX), i32::MAX as u64);
+    }
+
+    #[test]
+    fn classify_sqlstate_matches_postgres_classes() {
+        use mithaq_runtime::FaultKind;
+        for code in ["40001", "40P01", "55P03", "57014", "53000", "53300"] {
+            assert_eq!(classify_sqlstate(code), FaultKind::Capacity, "code={code}");
+        }
+        for code in ["08000", "08006", "57P01", "57P02", "57P03", "57P04", "57P05"] {
+            assert_eq!(classify_sqlstate(code), FaultKind::Dependency, "code={code}");
+        }
+        for code in ["23505", "23514", "23503", "23P01"] {
+            assert_eq!(classify_sqlstate(code), FaultKind::Constraint, "code={code}");
+        }
+        for code in ["42601", "22P02", "42883", "XX000", ""] {
+            assert_eq!(classify_sqlstate(code), FaultKind::Defect, "code={code}");
+        }
+    }
+
+    #[test]
+    fn per_tx_timeouts_begin_sql_formats_and_clamps() {
+        let empty = PerTxTimeouts::default();
+        assert!(empty.is_empty());
+        assert_eq!(empty.begin_sql("BEGIN"), "BEGIN");
+
+        let configured = PerTxTimeouts {
+            statement: Some(Duration::from_millis(200)),
+            lock: Some(Duration::from_millis(150)),
+            idle_in_tx: Some(Duration::MAX),
+        };
+        assert!(!configured.is_empty());
+        assert_eq!(
+            configured.begin_sql("BEGIN ISOLATION LEVEL SERIALIZABLE"),
+            format!(
+                "BEGIN ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout = '200ms'; SET LOCAL lock_timeout = '150ms'; SET LOCAL idle_in_transaction_session_timeout = '{}ms'",
+                i32::MAX
+            )
+        );
+    }
 }
 
 /// A landing's function timed: the same statements, each lock it takes timed (`clock_timestamp`
@@ -1269,6 +2362,7 @@ pub fn landing_statements(create: &str) -> Vec<String> {
 /// `f` held after its statement `i` (0: before the first; the number of statements: after the last,
 /// before its commit) on the shared advisory key `k`: a copy named apart (`<name>_p<i>_<k>`), its
 /// statements otherwise the same, called with the same values.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn paused(f: &LandingFn, i: usize, k: i64) -> Option<LandingFn> {
     let head_end = f.create.find("$f$ ")? + 4;
     let begin = head_end + f.create[head_end..].find("BEGIN\n  ")?;
@@ -1283,12 +2377,36 @@ pub fn paused(f: &LandingFn, i: usize, k: i64) -> Option<LandingFn> {
     Some(LandingFn { name, create, args: f.args.clone(), shown: f.shown.clone(), bells: f.bells })
 }
 
+const MAX_TIMED_CACHE: usize = 4096;
+
+#[derive(Default)]
+struct TimedCache {
+    map: std::collections::HashMap<String, Option<(String, String)>>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl TimedCache {
+    fn insert(&mut self, key: String, val: Option<(String, String)>) {
+        if !self.map.contains_key(&key) {
+            while self.map.len() >= MAX_TIMED_CACHE {
+                if let Some(old) = self.order.pop_front() {
+                    self.map.remove(&old);
+                } else {
+                    break;
+                }
+            }
+            self.order.push_back(key.clone());
+        }
+        self.map.insert(key, val);
+    }
+}
+
 pub fn timed(f: &LandingFn) -> LandingFn {
-    static MADE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Option<(String, String)>>>> = std::sync::LazyLock::new(Default::default);
-    let made = MADE.lock().unwrap().get(&f.name).cloned();
+    static MADE: std::sync::LazyLock<std::sync::Mutex<TimedCache>> = std::sync::LazyLock::new(Default::default);
+    let made = MADE.lock().unwrap_or_else(|e| e.into_inner()).map.get(&f.name).cloned();
     let made = made.unwrap_or_else(|| {
         let t = timed_create(&f.create, &f.name, f.bells).map(|c| (format!("{}_t", f.name), c));
-        MADE.lock().unwrap().insert(f.name.clone(), t.clone());
+        MADE.lock().unwrap_or_else(|e| e.into_inner()).insert(f.name.clone(), t.clone());
         t
     });
     match made {

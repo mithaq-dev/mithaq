@@ -14,6 +14,50 @@ use mithaq_planner::{populate_keeper_from_schema, Deployment, Index, Keeper, Nee
 use crate::cx::Stats;
 use crate::{Ctx, Memory};
 
+/// Coarse category of an infrastructure, store, or execution [`Fault`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FaultKind {
+    /// Transient capacity, contention, or timeout pressure (safe to retry after backoff, e.g.
+    /// SQLSTATE `40001`, `40P01`, `55P03`, `57014`, class `53xxx`, or pool checkout timeout).
+    Capacity,
+    /// Connectivity, availability, or upstream dependency failure (e.g. SQLSTATE class `08xxx`,
+    /// `57P01..=57P05`, I/O / TLS / protocol error, or closed pool).
+    Dependency,
+    /// Integrity constraint violation raised by the backing store (e.g. SQLSTATE `23505`,
+    /// `23514`, `23503`, `23P01`).
+    Constraint,
+    /// Schema, configuration, validation, or unexpected runtime defect.
+    Defect,
+}
+
+impl FaultKind {
+    /// Low-cardinality static label for structured telemetry (`"capacity"`, `"dependency"`,
+    /// `"constraint"`, `"defect"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FaultKind::Capacity => "capacity",
+            FaultKind::Dependency => "dependency",
+            FaultKind::Constraint => "constraint",
+            FaultKind::Defect => "defect",
+        }
+    }
+}
+
+/// Structured metadata describing a backing-store fault without string parsing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FaultDetail {
+    /// Coarse classification of the fault.
+    pub kind: FaultKind,
+    /// Backing-store SQLSTATE code when available (e.g. `"23505"`, `"55P03"`, `"57014"`).
+    pub sqlstate: Option<String>,
+    /// Violated database constraint name when available (e.g. `"coupons_pkey"`).
+    pub constraint: Option<String>,
+    /// `true` if the fault occurred during the commit/landing phase.
+    pub during_commit: bool,
+    /// Sanitized human-readable summary (never contains Postgres `DETAIL` payloads).
+    pub message: String,
+}
+
 /// Infrastructure, startup, or execution fault returned by Mithaq 0.2 runners (`MemoryApp` /
 /// `PgApp`). Domain rejections are returned inside `Ok(Err(rejection))`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +66,9 @@ pub enum Fault {
     OutsideType(String),
     /// A store error, exhausted retry budget, or runtime defect prevented commit.
     Runtime(String),
+    /// A structured backing-store fault carrying [`FaultKind`], SQLSTATE, constraint name, and
+    /// commit-phase metadata.
+    Store(FaultDetail),
     /// The catalog mixed a `serializable` deed with a `planned` writer of a kind it reads.
     Isolation(IsolationError),
     /// Startup schema verification found a missing or unvalidated unique/FK constraint in Postgres.
@@ -32,11 +79,57 @@ pub enum Fault {
     Outside(String),
 }
 
+impl Fault {
+    /// Returns the coarse [`FaultKind`] of this fault.
+    pub fn kind(&self) -> FaultKind {
+        match self {
+            Fault::Store(d) => d.kind,
+            Fault::Outside(_) => FaultKind::Dependency,
+            Fault::OutsideType(_) | Fault::Runtime(_) | Fault::Isolation(_) | Fault::Schema(_) => {
+                FaultKind::Defect
+            }
+        }
+    }
+
+    /// Returns the structured [`FaultDetail`] when this fault carries store metadata.
+    pub fn detail(&self) -> Option<&FaultDetail> {
+        match self {
+            Fault::Store(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    /// Returns the backing-store SQLSTATE code when available (e.g. `"23505"`, `"55P03"`, `"57014"`).
+    pub fn sqlstate(&self) -> Option<&str> {
+        self.detail().and_then(|d| d.sqlstate.as_deref())
+    }
+
+    /// Returns the violated database constraint name when available.
+    pub fn constraint(&self) -> Option<&str> {
+        self.detail().and_then(|d| d.constraint.as_deref())
+    }
+
+    /// Returns `true` if this fault occurred during the commit/landing phase.
+    pub fn is_during_commit(&self) -> bool {
+        self.detail().is_some_and(|d| d.during_commit)
+    }
+
+    /// Returns a suggested retry delay in seconds for transient capacity faults (`Some(1)` for
+    /// [`FaultKind::Capacity`], `None` otherwise).
+    pub fn retry_after_secs(&self) -> Option<u64> {
+        match self.kind() {
+            FaultKind::Capacity => Some(1),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Fault::OutsideType(w) => write!(f, "request outside its type: {w}"),
             Fault::Runtime(m) => write!(f, "runtime fault: {m}"),
+            Fault::Store(d) => write!(f, "runtime fault: {}", d.message),
             Fault::Isolation(e) => write!(f, "{e}"),
             Fault::Schema(m) => write!(f, "schema verification failed: {m}"),
             Fault::Outside(m) => write!(f, "outside store: {m}"),
@@ -266,5 +359,5 @@ impl<S: AppSpec> Default for MemoryApp<S> {
 
 /// Convenience imports for Mithaq 0.2 in-memory testing.
 pub mod prelude {
-    pub use super::{Fault, InMemoryStore, MemoryApp, Seed};
+    pub use super::{Fault, FaultDetail, FaultKind, InMemoryStore, MemoryApp, Seed};
 }

@@ -13,11 +13,10 @@
 //! The Postgres part of 3 is skipped with a note where `initdb` is not on `PATH`, and 4 where
 //! `mithaq-check` is not built.
 
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mithaq::prelude::*;
-use mithaq_pg::pg::Pg;
+use mithaq_pg::pg::TempPg;
 use mithaq_pg::{Fault, Pool, PostgresStore};
 use mithaq_runtime::fakes::{Fake, Gateway, ObjectStore};
 
@@ -38,6 +37,7 @@ pub struct Media;
 pub struct PaymentId(pub String);
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+#[stored(key)]
 pub struct FileKey(pub String);
 
 #[kind(in = Payments, ids = natural)]
@@ -186,51 +186,29 @@ async fn an_adapter_short_of_a_promise_refuses_to_start() {
     );
 }
 
-/// `p` relative to the current directory (`Pg::start` resolves it back).
-fn relative(p: &Path) -> PathBuf {
-    let cwd = std::env::current_dir().unwrap();
-    let mut up = PathBuf::new();
-    for a in cwd.ancestors() {
-        if let Ok(rest) = p.strip_prefix(a) {
-            return up.join(rest);
-        }
-        up.push("..");
-    }
-    p.to_path_buf()
-}
-
 #[test]
 fn a_deed_reads_an_outside_record_through_its_adapter() {
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
+    let Some(pg) = TempPg::try_start("outside-stores") else {
         return;
-    }
-    let root = relative(&Path::new(env!("CARGO_TARGET_TMPDIR")).join("outside-stores-pg"));
-    let pg = Pg::start(&root, 55494, false);
-    let result = std::panic::catch_unwind(|| {
-        pg.fresh_db("outside_stores", SCHEMA);
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(async {
-            let url = pg.url("outside_stores");
-            let fake = objects();
-            fake.store.lock().unwrap().put(F1, 7, "image/png", 0).unwrap();
-            let media = Keyed { fake: fake.clone(), listings: Default::default(), reads: Default::default() };
-            let app = Shop::connect(Pool::new(&url, Duration::ZERO)).with(gateway()).with(media.clone()).await.expect("both stores have their adapter");
-            assert_eq!(app.run(confirm_upload, ConfirmUpload { key: FileKey(F1.into()) }).await.unwrap(), Ok(()));
-            assert_eq!(app.run(confirm_upload, ConfirmUpload { key: FileKey(F2.into()) }).await.unwrap(), Err(Refuse::NotUploaded), "not in the object store");
-            let (reads, listings) = (media.reads.load(std::sync::atomic::Ordering::SeqCst), media.listings.load(std::sync::atomic::Ordering::SeqCst));
-            assert!(reads >= 2 && listings == 0, "read by key through the adapter, never listed: {reads} reads, {listings} listings");
-            println!("confirm_upload x2: {reads} keyed reads, {listings} listings");
-            let (db, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
-            tokio::spawn(conn);
-            let rows: Vec<(String, i64)> = db.query("SELECT key::text, size FROM attachments", &[]).await.unwrap().iter().map(|r| (r.get(0), r.get(1))).collect();
-            assert_eq!(rows, [(F1.to_string(), 7)], "the size read from the object store");
-        })
+    };
+    pg.fresh_db("outside_stores", SCHEMA);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let url = pg.url("outside_stores");
+        let fake = objects();
+        fake.store.lock().unwrap().put(F1, 7, "image/png", 0).unwrap();
+        let media = Keyed { fake: fake.clone(), listings: Default::default(), reads: Default::default() };
+        let app = Shop::connect(Pool::new(&url, Duration::ZERO)).with(gateway()).with(media.clone()).await.expect("both stores have their adapter");
+        assert_eq!(app.run(confirm_upload, ConfirmUpload { key: FileKey(F1.into()) }).await.unwrap(), Ok(()));
+        assert_eq!(app.run(confirm_upload, ConfirmUpload { key: FileKey(F2.into()) }).await.unwrap(), Err(Refuse::NotUploaded), "not in the object store");
+        let (reads, listings) = (media.reads.load(std::sync::atomic::Ordering::SeqCst), media.listings.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(reads >= 2 && listings == 0, "read by key through the adapter, never listed: {reads} reads, {listings} listings");
+        println!("confirm_upload x2: {reads} keyed reads, {listings} listings");
+        let (db, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(conn);
+        let rows: Vec<(String, i64)> = db.query("SELECT key::text, size FROM attachments", &[]).await.unwrap().iter().map(|r| (r.get(0), r.get(1))).collect();
+        assert_eq!(rows, [(F1.to_string(), 7)], "the size read from the object store");
     });
-    pg.stop();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
-    }
 }
 
 /// The design passes the checker (skipped where `mithaq-check` is not built).

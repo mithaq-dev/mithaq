@@ -1016,25 +1016,10 @@ pub fn record_local(alts: &[Vec<Lit>], depth: u32) -> bool {
 }
 
 
-/// A value that never holds nothing: a known value, a request value not declared `Option` (its
-/// stand-in is not named `name?`), a field not declared `Option`, a count, or an arithmetic of
-/// such.
+/// A value that never holds nothing in a record/state context; delegates to
+/// [`crate::never_null_in_state`].
 pub fn never_null(e: &Expr) -> bool {
-    match e {
-        Expr::Lit(v) => *v != Value::Null,
-        Expr::Input(n) => !n.ends_with('?') && !n.contains("[*]"),
-        Expr::Field { src, field, .. } => {
-            let kind = match src {
-                Src::Rec { kind, .. } | Src::Elem { kind, .. } => kind.clone(),
-                Src::Aggregate { sel, .. } => sel.kind.clone(),
-            };
-            kind_info(&kind).is_some_and(|i| i.fields.iter().any(|(f, _)| f == field) && !i.optional.contains(&field.as_str()))
-        }
-        Expr::Agg { op: AggOp::Count, .. } => true,
-        Expr::Bin { l, r, .. } => never_null(l) && never_null(r),
-        Expr::If { then, els, .. } => never_null(then) && never_null(els),
-        _ => false,
-    }
+    crate::never_null_in_state(e)
 }
 
 /// A question's answer once the written record's fields are put in (`None`: still unknown).
@@ -1424,7 +1409,7 @@ pub fn stale_sets(t: &DeedTrace) -> Vec<Finding> {
                 e.leaves(&mut ls);
                 let own = ls.iter().any(|l| matches!(l, Expr::Field { src: Src::Rec { kind: k, key: y }, .. } if k == kind && y == key));
                 if own && seen.insert((w.at.clone(), f.clone())) {
-                    out.push(Finding { deed: t.name.into(), what: "set from a stale read", at: w.at.clone(), text: format!("{kind}.{f}: set from the record as read, which {} of the same record in this landing changes first; read it as written (`{kind}::by_key(..).as_written()`) or write `set_with(|old| ..)`", if looped { "the same write for an earlier item" } else { "an earlier set" }) });
+                    out.push(Finding { deed: t.name.into(), what: "set from a stale read", at: w.at.clone(), text: format!("{kind}.{f}: set from the record as read, which {} of the same record in this landing changes first; read it as written (`{kind}::key(..).as_written()`) or write a relative update (`r.{f} += delta`)", if looped { "the same write for an earlier item" } else { "an earlier set" }) });
                 }
             }
         }
@@ -1578,7 +1563,7 @@ fn lint_runs(deed: &str, runs: &[(&[Asked], &[W])], out: &mut BTreeMap<String, F
                             deed: deed.into(),
                             what: "lint: branched only to copy",
                             at: a[k].at.clone(),
-                            text: "a few-valued value is asked (`.get()`, `match`, `if`) and each answer writes that same value: copy the `Few` into the write instead, and the paths do not multiply".into(),
+                            text: "a few-valued value is branched on (`match`, `if`) and each branch writes that same value: copy the value directly into the write instead, and the paths do not multiply".into(),
                         });
                     }
                 }
@@ -1595,7 +1580,7 @@ fn lint_runs(deed: &str, runs: &[(&[Asked], &[W])], out: &mut BTreeMap<String, F
                             deed: deed.into(),
                             what: "lint: hand-written upsert",
                             at: a[k].at.clone(),
-                            text: format!("a read of {kind} by key decides between a set and an insert of the same record: write `{kind}::set_or_insert(record).set(..)` (the kernel's Set with IfAbsent::Insert), one write and no question"),
+                            text: format!("a read of {kind} by key decides between a set and an insert of the same record: write `world.put({kind}::new()..)` (or `world.insert_or_skip(..)` then `world.update(..)`), one write and no question"),
                         });
                     }
                 }

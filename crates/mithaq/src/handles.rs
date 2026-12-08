@@ -394,22 +394,46 @@ impl<K: Kind> Read for Query<K, Grouped> {
     }
 }
 
+/// Lock mode marker for an exclusively held handle (`world.lock(K::all())`,
+/// `world.lock(K::group(v))`, `world.hold(K::key(id)).owned::<C>()`). Permits both reads and writes.
+pub struct ExclusiveLock;
+
+/// Lock mode marker for a shared (read-only) handle (`world.lock_shared(K::all())`,
+/// `world.lock_shared(K::group(v))`). Permits reads only; mutations are compile-time errors.
+pub struct SharedLock;
+
+/// Associates a handle's lock mode ([`ExclusiveLock`] or [`SharedLock`]) with the record pin
+/// marker yielded when reading from a [`Group`] or [`OwnedSel`].
+pub trait LockMode {
+    /// Pin marker on records read through a handle in this lock mode (`Pinned` for exclusive,
+    /// `SharedPinned` for shared).
+    type Pin;
+}
+
+impl LockMode for ExclusiveLock {
+    type Pin = Pinned;
+}
+
+impl LockMode for SharedLock {
+    type Pin = SharedPinned;
+}
+
 /// `world.lock(q)` on a `One` query: reads the record and holds a key exclusively to the commit.
-impl<K: KindView> Lockable for Query<K, One>
+impl<A, K: KindView> Lockable<A> for Query<K, One>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
-    type Held = Option<Rec<K>>;
+    type Held = Option<Rec<K, Direct, A>>;
     fn take(self, at: String, loc: &'static Location<'static>) -> Self::Held {
         if let Q::Key(k) = &self.q {
-            by_key_parts::<K>(k.clone()).exclusive().take(at, loc);
+            Lockable::<()>::take(by_key_parts::<K>(k.clone()).exclusive(), at, loc);
         }
-        self.fetch(loc)
+        self.fetch(loc).map(Rec::with_arena)
     }
 }
 
 /// `world.lock(q)` on a `Many` query: reads the selection (its decisions derive its lock).
-impl<K: KindView> Lockable for Query<K, Many>
+impl<A, K: KindView> Lockable<A> for Query<K, Many>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -419,28 +443,28 @@ where
     }
 }
 
-/// `world.lock(K::all())`: holds every record of `K` exclusively to the commit (`Whole<K>`).
-impl<K: KindView> Lockable for Query<K, All>
+/// `world.lock(K::all())`: holds every record of `K` exclusively to the commit (`Whole<K, ExclusiveLock, A>`).
+impl<A, K: KindView> Lockable<A> for Query<K, All>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
-    type Held = Whole<K>;
-    fn take(self, at: String, loc: &'static Location<'static>) -> Whole<K> {
-        crate::world::whole::<K>().exclusive().take(at, loc);
+    type Held = Whole<K, ExclusiveLock, A>;
+    fn take(self, at: String, loc: &'static Location<'static>) -> Whole<K, ExclusiveLock, A> {
+        Lockable::<()>::take(crate::world::whole::<K>().exclusive(), at, loc);
         Whole(PhantomData)
     }
 }
 
-/// `world.lock(K::group(v))`: holds the group of `K` on its `#[group]` field (`Group<K>`).
-/// Decisions read through the returned [`Group<K>`] stay locked on the `#[group]` field even when
+/// `world.lock(K::group(v))`: holds the group of `K` on its `#[group]` field (`Group<K, ExclusiveLock, A>`).
+/// Decisions read through the returned [`Group`] stay locked on the `#[group]` field even when
 /// narrowed by `.filter(..)`, and write-only uses (`group.insert(..)`) still hold the exclusive
 /// group lock without needing a dummy read.
-impl<K: KindView> Lockable for Query<K, Grouped>
+impl<A, K: KindView> Lockable<A> for Query<K, Grouped>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
-    type Held = Group<K>;
-    fn take(self, at: String, _loc: &'static Location<'static>) -> Group<K> {
+    type Held = Group<K, ExclusiveLock, A>;
+    fn take(self, at: String, _loc: &'static Location<'static>) -> Group<K, ExclusiveLock, A> {
         match self.q {
             Q::Group { field, value } => {
                 crate::trace::push_claim(crate::model::LockRef {
@@ -464,45 +488,54 @@ where
     label = "expected a key (`K::key(..)`), a group (`K::group(..)`), or a whole kind (`K::all()`)",
     note = "to read a filtered selection under a shared lock, lock the group or whole kind first (`world.lock_shared(K::group(v))` or `world.lock_shared(K::all())`) and then call `.filter(..)` on the returned handle"
 )]
-pub trait LockShared {
+pub trait LockShared<A = ()> {
     /// What the shared lock answers.
     type Held;
     #[doc(hidden)]
     fn take_shared(self, at: String, loc: &'static Location<'static>) -> Self::Held;
 }
 
-impl<K: KindView> LockShared for Query<K, One>
+impl<A, K: KindView> LockShared<A> for Query<K, One>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
     type Held = Option<Rec<K>>;
     fn take_shared(self, at: String, loc: &'static Location<'static>) -> Option<Rec<K>> {
         if let Q::Key(k) = &self.q {
-            by_key_parts::<K>(k.clone()).take(at, loc);
+            Lockable::<()>::take(by_key_parts::<K>(k.clone()), at, loc);
         }
         self.fetch(loc)
     }
 }
 
-impl<K: KindView> LockShared for Query<K, All>
+impl<A, K: KindView> LockShared<A> for Query<K, All>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
-    type Held = Whole<K>;
-    fn take_shared(self, at: String, loc: &'static Location<'static>) -> Whole<K> {
-        crate::world::whole::<K>().take(at, loc);
+    type Held = Whole<K, SharedLock, A>;
+    fn take_shared(self, at: String, loc: &'static Location<'static>) -> Whole<K, SharedLock, A> {
+        Lockable::<()>::take(crate::world::whole::<K>(), at, loc);
         Whole(PhantomData)
     }
 }
 
-impl<K: KindView> LockShared for Query<K, Grouped>
+impl<A, K: KindView> LockShared<A> for Query<K, Grouped>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
-    type Held = Group<K>;
-    fn take_shared(self, _: String, _: &'static Location<'static>) -> Group<K> {
+    type Held = Group<K, SharedLock, A>;
+    fn take_shared(self, at: String, _loc: &'static Location<'static>) -> Group<K, SharedLock, A> {
         match self.q {
-            Q::Group { field, value } => Group::locked(field, value),
+            Q::Group { field, value } => {
+                crate::trace::push_claim(crate::model::LockRef {
+                    kind: K::INFO.name.into(),
+                    key: vec![(field.to_string(), value.clone())],
+                    shared: true,
+                    group: true,
+                    at,
+                });
+                Group::locked(field, value)
+            }
             _ => unreachable!("a Grouped query names one group"),
         }
     }
@@ -512,20 +545,24 @@ where
 
 /// Where a [`Rec`] came from: read directly (by key, a lookup, a selection).
 pub struct Direct;
-/// Where a [`Rec`] came from: a [`Group`]'s `get`, checked to be the owner's.
+/// Where a [`Rec`] came from: an exclusively locked [`Group`]'s read, checked to be the owner's.
 pub struct Pinned;
+/// Where a [`Rec`] came from: a shared (read-only) [`Group`]'s read. Cannot be mutated.
+pub struct SharedPinned;
 
 /// One record, read. `Copy`; its fields are values: `rec.paid`.
-pub struct Rec<K: KindView, P = Direct>
+pub struct Rec<K: KindView, P = Direct, A = ()>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
     fields: K::Fields,
     slot: u32,
-    _p: PhantomData<fn() -> P>,
+    #[cfg(debug_assertions)]
+    scope: u32,
+    _p: PhantomData<(*const (), fn() -> (P, A))>,
 }
 
-impl<K: KindView, P> Clone for Rec<K, P>
+impl<K: KindView, P, A> Clone for Rec<K, P, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -533,34 +570,61 @@ where
         *self
     }
 }
-impl<K: KindView, P> Copy for Rec<K, P> where K::Rec: Deref<Target = K::Fields> {}
+impl<K: KindView, P, A> Copy for Rec<K, P, A> where K::Rec: Deref<Target = K::Fields> {}
 
-impl<K: KindView, P> Deref for Rec<K, P>
+impl<K: KindView, P, A> Deref for Rec<K, P, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
     type Target = K::Fields;
     fn deref(&self) -> &K::Fields {
+        #[cfg(debug_assertions)]
+        table::check_rec_scope(self.scope);
         &self.fields
     }
 }
 
-impl<K: KindView, P> Rec<K, P>
+impl<K: KindView, P, A> Rec<K, P, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
     fn new(r: K::Rec) -> Self {
         let fields = *r;
-        let slot = table::alloc_rec(crate::world::FromRef::rec_ref(&r).clone());
-        Rec { fields, slot, _p: PhantomData }
+        let (slot, _scope) = table::alloc_rec(crate::world::FromRef::rec_ref(&r).clone());
+        Rec {
+            fields,
+            slot,
+            #[cfg(debug_assertions)]
+            scope: _scope,
+            _p: PhantomData,
+        }
+    }
+    fn with_arena<B>(self) -> Rec<K, P, B> {
+        Rec {
+            fields: self.fields,
+            slot: self.slot,
+            #[cfg(debug_assertions)]
+            scope: self.scope,
+            _p: PhantomData,
+        }
     }
     pub(crate) fn from_rec(r: &K::Rec) -> Self {
         let fields = **r;
-        let slot = table::alloc_rec(crate::world::FromRef::rec_ref(r).clone());
-        Rec { fields, slot, _p: PhantomData }
+        let (slot, _scope) = table::alloc_rec(crate::world::FromRef::rec_ref(r).clone());
+        Rec {
+            fields,
+            slot,
+            #[cfg(debug_assertions)]
+            scope: _scope,
+            _p: PhantomData,
+        }
     }
     fn rec_ref(&self) -> RecRef {
-        table::get_rec(self.slot)
+        #[cfg(debug_assertions)]
+        let scope = self.scope;
+        #[cfg(not(debug_assertions))]
+        let scope = 0;
+        table::get_rec(self.slot, scope)
     }
     /// Where the record was read from.
     pub(crate) fn src(&self) -> crate::model::Src {
@@ -581,9 +645,9 @@ where
     pub fn set_with<T: Stored<Owned = T> + 'static>(&self, f: Field<K, T>, g: impl FnOnce(Val<T>) -> Val<T>) -> crate::schema::SetSpec<K> {
         crate::schema::set_on::<K>(*self).set_with(f, g)
     }
-    /// The records of `C` this record owns. Write through what `world.lock` returns, so the owner
-    /// is held.
-    pub fn owned<C: Owned<Owner = K>>(&self) -> Group<C>
+    /// The records of `C` this record owns. Write through what `world.lock` or `world.hold`
+    /// returns so the owner is held and commits in the deed's arena.
+    pub fn owned<C: Owned<Owner = K>>(&self) -> Group<C, ExclusiveLock, A>
     where
         C::Rec: Deref<Target = C::Fields>,
     {
@@ -591,7 +655,7 @@ where
     }
 }
 
-impl<K: KindView, P> IntoKey<K> for Rec<K, P>
+impl<K: KindView, P, A> IntoKey<K> for Rec<K, P, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -729,32 +793,32 @@ where
 /// Carries the owner/group provenance and owner-pinned filter from its [`Group`], so
 /// `world.delete(notes.filter(..))` and `world.update(notes.filter(..), |n| ..)` compile on
 /// `#[owner]` kinds while direct `world.delete(Note::filter(..))` stays a compile-time error.
-pub struct OwnedSel<C: KindView>(pub(crate) Sel1<C>)
+pub struct OwnedSel<C: KindView, M = ExclusiveLock>(pub(crate) Sel1<C>, PhantomData<fn() -> M>)
 where
     C::Rec: Deref<Target = C::Fields>;
 
-impl<C: KindView> Clone for OwnedSel<C>
+impl<C: KindView, M> Clone for OwnedSel<C, M>
 where
     C::Rec: Deref<Target = C::Fields>,
 {
     fn clone(&self) -> Self {
-        OwnedSel(self.0.clone())
+        OwnedSel(self.0.clone(), PhantomData)
     }
 }
 
-impl<C: KindView> IntoIterator for OwnedSel<C>
+impl<C: KindView, M: LockMode> IntoIterator for OwnedSel<C, M>
 where
     C::Rec: Deref<Target = C::Fields>,
-    OwnedSel<C>: WrittenAsAWhole,
+    OwnedSel<C, M>: WrittenAsAWhole,
 {
-    type Item = Rec<C, Pinned>;
-    type IntoIter = std::vec::IntoIter<Rec<C, Pinned>>;
+    type Item = Rec<C, M::Pin>;
+    type IntoIter = std::vec::IntoIter<Rec<C, M::Pin>>;
     fn into_iter(self) -> Self::IntoIter {
         unreachable!("`WrittenAsAWhole` is implemented by no selection")
     }
 }
 
-impl<C: KindView> OwnedSel<C>
+impl<C: KindView, M: LockMode> OwnedSel<C, M>
 where
     C::Rec: Deref<Target = C::Fields>,
 {
@@ -785,32 +849,32 @@ where
     }
     /// Further narrows this owned selection to the records that satisfy `pred`, preserving owner provenance.
     #[track_caller]
-    pub fn filter<P: DecideOp>(&self, pred: impl Fn(&C::Rec) -> P) -> OwnedSel<C> {
+    pub fn filter<P: DecideOp>(&self, pred: impl Fn(&C::Rec) -> P) -> OwnedSel<C, M> {
         let loc = Location::caller();
-        OwnedSel(self.0.filter_at(loc, |r| pred(r).op_decide_at(loc)))
+        OwnedSel(self.0.filter_at(loc, |r| pred(r).op_decide_at(loc)), PhantomData)
     }
     /// Orders this owned selection rising by field `f` (chain `.desc()` to reverse).
-    pub fn order_by<T>(&self, f: Field<C, T>) -> OwnedSel<C> {
-        OwnedSel(self.0.order_by_name(f.name, false))
+    pub fn order_by<T>(&self, f: Field<C, T>) -> OwnedSel<C, M> {
+        OwnedSel(self.0.order_by_name(f.name, false), PhantomData)
     }
     /// Turns the most recent `order_by` on this owned selection descending.
-    pub fn desc(&self) -> OwnedSel<C> {
-        OwnedSel(self.0.desc_last())
+    pub fn desc(&self) -> OwnedSel<C, M> {
+        OwnedSel(self.0.desc_last(), PhantomData)
     }
     /// Keeps only the first `n` records of this owned selection, preserving owner provenance.
-    pub fn limit(&self, n: impl IntoVal<i64>) -> OwnedSel<C> {
-        OwnedSel(self.0.limit(Int(n.into_val().to_expr())))
+    pub fn limit(&self, n: impl IntoVal<i64>) -> OwnedSel<C, M> {
+        OwnedSel(self.0.limit(Int(n.into_val().to_expr())), PhantomData)
     }
     /// The one record (when at most one matches), pinned to its owner/group.
     #[track_caller]
-    pub fn one(&self) -> Option<Rec<C, Pinned>> {
+    pub fn one(&self) -> Option<Rec<C, M::Pin>> {
         self.0.one_at(Location::caller()).map(Rec::new)
     }
     /// The first matching record (in any prior `order_by` order), if any, pinned to its
     /// owner/group. For an explicit field order without chaining `.order_by(C::f)`, use
     /// [`OwnedSel::first_by`].
     #[track_caller]
-    pub fn first(&self) -> Option<Rec<C, Pinned>> {
+    pub fn first(&self) -> Option<Rec<C, M::Pin>> {
         let loc = Location::caller();
         self.0
             .limit(Int(Expr::Lit(crate::model::Value::Int(1))))
@@ -819,23 +883,24 @@ where
     }
     /// The first record in field `f`'s ascending order, if any, pinned to its owner/group.
     #[track_caller]
-    pub fn first_by(&self, f: Field<C, impl Sized>) -> Option<Rec<C, Pinned>> {
+    pub fn first_by(&self, f: Field<C, impl Sized>) -> Option<Rec<C, M::Pin>> {
         self.0.pick_at(Location::caller(), Some((f.name, false))).map(Rec::new)
     }
     /// The last record in field `f`'s ascending order, if any, pinned to its owner/group.
     #[track_caller]
-    pub fn last(&self, f: Field<C, impl Sized>) -> Option<Rec<C, Pinned>> {
+    pub fn last(&self, f: Field<C, impl Sized>) -> Option<Rec<C, M::Pin>> {
         self.0.pick_at(Location::caller(), Some((f.name, true))).map(Rec::new)
     }
     /// The last record in field `f`'s ascending order, if any, pinned to its owner/group.
     #[track_caller]
-    pub fn last_by(&self, f: Field<C, impl Sized>) -> Option<Rec<C, Pinned>> {
+    pub fn last_by(&self, f: Field<C, impl Sized>) -> Option<Rec<C, M::Pin>> {
         self.0.pick_at(Location::caller(), Some((f.name, true))).map(Rec::new)
     }
-    /// Visits each owned/grouped record (`Rec<C, Pinned>`), so `world.delete(r)` and
-    /// `world.update(r, ..)` compile directly on `#[owner]` kinds.
+    /// Visits each owned/grouped record (`Rec<C, M::Pin>`). On an exclusively locked group this
+    /// yields `Rec<C, Pinned>` so `world.delete(r)` and `world.update(r, ..)` compile directly on
+    /// `#[owner]` kinds; on a shared group it yields `Rec<C, SharedPinned>` (read-only).
     #[track_caller]
-    pub fn for_each(&self, mut f: impl FnMut(Rec<C, Pinned>)) {
+    pub fn for_each(&self, mut f: impl FnMut(Rec<C, M::Pin>)) {
         let loc = Location::caller();
         self.0.each_at(loc, |r| f(Rec::from_rec(r)));
     }
@@ -845,11 +910,11 @@ where
 
 /// A key held to the commit without reading its record (`world.hold`).
 #[must_use = "a held key gives the owner's records: `held.owned::<C>()`"]
-pub struct Held<K: Kind>(Vec<(String, Expr)>, PhantomData<fn() -> K>);
+pub struct Held<K: Kind, A = ()>(Vec<(String, Expr)>, PhantomData<(*const (), fn() -> (K, A))>);
 
-impl<K: Kind> Held<K> {
+impl<K: Kind, A> Held<K, A> {
     /// The records of `C` the held key owns.
-    pub fn owned<C: Owned<Owner = K>>(&self) -> Group<C>
+    pub fn owned<C: Owned<Owner = K>>(&self) -> Group<C, ExclusiveLock, A>
     where
         C::Rec: Deref<Target = C::Fields>,
     {
@@ -858,12 +923,13 @@ impl<K: Kind> Held<K> {
 }
 
 /// Every record of `K`, held by a whole-kind lock (`world.lock(K::all())` or
-/// `world.lock_shared(K::all())`).
-pub struct Whole<K: KindView>(PhantomData<fn() -> K>)
+/// `world.lock_shared(K::all())`). Only an exclusively held [`Whole<K, ExclusiveLock, A>`]
+/// permits writes, and only when `K: CommitsIn<A>`.
+pub struct Whole<K: KindView, M = ExclusiveLock, A = ()>(PhantomData<(*const (), fn() -> (K, M, A))>)
 where
     K::Rec: Deref<Target = K::Fields>;
 
-impl<K: KindView> Clone for Whole<K>
+impl<K: KindView, M, A> Clone for Whole<K, M, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -872,9 +938,9 @@ where
     }
 }
 
-impl<K: KindView> Copy for Whole<K> where K::Rec: Deref<Target = K::Fields> {}
+impl<K: KindView, M, A> Copy for Whole<K, M, A> where K::Rec: Deref<Target = K::Fields> {}
 
-impl<K: KindView> Whole<K>
+impl<K: KindView, M, A> Whole<K, M, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -935,11 +1001,17 @@ where
         here(Location::caller());
         by_key::<K>(key).run().map(Rec::new)
     }
+}
+
+impl<K: KindView, A> Whole<K, ExclusiveLock, A>
+where
+    K::Rec: Deref<Target = K::Fields>,
+{
     /// Inserts a new record of `K` (refused if its key already exists).
     #[track_caller]
     pub fn insert(&self, new: impl IntoRecord<K>)
     where
-        K: FreeTarget<K::Owner, K::Via>,
+        K: CommitsIn<A> + FreeTarget<K::Owner, K::Via>,
     {
         crate::world::write_v2(&V2_SITE, insert_record::<K>(new, false).0, Location::caller());
     }
@@ -947,7 +1019,7 @@ where
     #[track_caller]
     pub fn insert_or_skip(&self, new: impl IntoRecord<K>)
     where
-        K: FreeTarget<K::Owner, K::Via>,
+        K: CommitsIn<A> + FreeTarget<K::Owner, K::Via>,
     {
         crate::world::write_v2(&V2_SITE, insert_or_nothing_record::<K>(new).0, Location::caller());
     }
@@ -955,15 +1027,16 @@ where
     #[track_caller]
     pub fn insert_or_same(&self, new: impl IntoRecord<K>)
     where
-        K: FreeTarget<K::Owner, K::Via>,
+        K: CommitsIn<A> + FreeTarget<K::Owner, K::Via>,
     {
         crate::world::write_v2(&V2_SITE, insert_record::<K>(new, true).0, Location::caller());
     }
 }
 
-/// The records of one owner (`#[owner]`) or one group (`#[group]`), held: read, inserted, updated
-/// and deleted through it.
-pub struct Group<C: KindView>
+/// The records of one owner (`#[owner]`) or one group (`#[group]`), held: read through any lock
+/// mode, and inserted, updated, replaced, and deleted only through an exclusively held handle
+/// (`M = ExclusiveLock`) whose kind commits in the deed's arena (`C: CommitsIn<A>`).
+pub struct Group<C: KindView, M = ExclusiveLock, A = ()>
 where
     C::Rec: Deref<Target = C::Fields>,
 {
@@ -972,10 +1045,10 @@ where
     /// Non-empty for a `#[group]` lock (`world.lock(K::group(v))`): keeps the lock on this field
     /// even when narrowed by `.filter(..)`. `None` for an `#[owner]` group (the owner is locked).
     pub(crate) lock_by: Option<&'static str>,
-    _p: PhantomData<fn() -> C>,
+    _p: PhantomData<(*const (), fn() -> (C, M, A))>,
 }
 
-impl<C: KindView> Clone for Group<C>
+impl<C: KindView, M, A> Clone for Group<C, M, A>
 where
     C::Rec: Deref<Target = C::Fields>,
 {
@@ -989,7 +1062,7 @@ where
     }
 }
 
-impl<C: Owned> Group<C>
+impl<C: Owned, M, A> Group<C, M, A>
 where
     C::Rec: Deref<Target = C::Fields>,
 {
@@ -998,7 +1071,7 @@ where
     }
 }
 
-impl<C: KindView> Group<C>
+impl<C: KindView, M: LockMode, A> Group<C, M, A>
 where
     C::Rec: Deref<Target = C::Fields>,
 {
@@ -1008,27 +1081,27 @@ where
     fn is_mine(&self, r: &C::Rec, loc: &'static Location<'static>) -> bool {
         crate::values::cmp_ask_at(r.rec_ref().field(self.field), CmpOp::Eq, self.owner.clone(), loc)
     }
-    /// The group's records `pred` accepts, preserving owner/group provenance for bulk writes.
+    /// The group's records `pred` accepts, preserving owner/group provenance.
     #[track_caller]
-    pub fn filter<P: DecideOp>(&self, pred: impl Fn(&C::Rec) -> P) -> OwnedSel<C> {
+    pub fn filter<P: DecideOp>(&self, pred: impl Fn(&C::Rec) -> P) -> OwnedSel<C, M> {
         let loc = Location::caller();
         here(loc);
         let mut s = crate::world::select_at::<C>(loc, |r| self.is_mine(r, loc) && pred(r).op_decide_at(loc));
         if let Some(f) = self.lock_by {
             s = s.locked_by(&[f]);
         }
-        OwnedSel(s.run())
+        OwnedSel(s.run(), PhantomData)
     }
-    /// Every record of the group, preserving owner/group provenance for bulk writes.
+    /// Every record of the group, preserving owner/group provenance.
     #[track_caller]
-    pub fn all(&self) -> OwnedSel<C> {
+    pub fn all(&self) -> OwnedSel<C, M> {
         let loc = Location::caller();
         here(loc);
         let mut s = crate::world::select_at::<C>(loc, |r| self.is_mine(r, loc));
         if let Some(f) = self.lock_by {
             s = s.locked_by(&[f]);
         }
-        OwnedSel(s.run())
+        OwnedSel(s.run(), PhantomData)
     }
     /// No record is in the group.
     #[track_caller]
@@ -1085,25 +1158,25 @@ where
         }
         !s.run().any_at(loc, |r| !pred(r).op_decide_at(loc))
     }
-    /// The one record in the group, if any.
+    /// The one record in the group, if any, pinned to its owner/group.
     #[track_caller]
-    pub fn one(&self) -> Option<Rec<C>> {
+    pub fn one(&self) -> Option<Rec<C, M::Pin>> {
         let loc = Location::caller();
         here(loc);
         let mut s = crate::world::select_at::<C>(loc, |r| self.is_mine(r, loc));
         if let Some(f) = self.lock_by {
             s = s.locked_by(&[f]);
         }
-        s.run().one_at(loc).map(rec_of::<C>)
+        s.run().one_at(loc).map(Rec::new)
     }
     /// The first record of the group in field `f`'s order, if any, pinned to its owner/group.
     #[track_caller]
-    pub fn first(&self, f: Field<C, impl Sized>) -> Option<Rec<C, Pinned>> {
+    pub fn first(&self, f: Field<C, impl Sized>) -> Option<Rec<C, M::Pin>> {
         self.first_by(f)
     }
     /// The first record of the group in field `f`'s ascending order, if any, pinned to its owner/group.
     #[track_caller]
-    pub fn first_by(&self, f: Field<C, impl Sized>) -> Option<Rec<C, Pinned>> {
+    pub fn first_by(&self, f: Field<C, impl Sized>) -> Option<Rec<C, M::Pin>> {
         let loc = Location::caller();
         here(loc);
         let mut s = crate::world::select_at::<C>(loc, |r| self.is_mine(r, loc));
@@ -1114,12 +1187,12 @@ where
     }
     /// The last record of the group in field `f`'s order, if any, pinned to its owner/group.
     #[track_caller]
-    pub fn last(&self, f: Field<C, impl Sized>) -> Option<Rec<C, Pinned>> {
+    pub fn last(&self, f: Field<C, impl Sized>) -> Option<Rec<C, M::Pin>> {
         self.last_by(f)
     }
     /// The last record of the group in field `f`'s ascending order, if any, pinned to its owner/group.
     #[track_caller]
-    pub fn last_by(&self, f: Field<C, impl Sized>) -> Option<Rec<C, Pinned>> {
+    pub fn last_by(&self, f: Field<C, impl Sized>) -> Option<Rec<C, M::Pin>> {
         let loc = Location::caller();
         here(loc);
         let mut s = crate::world::select_at::<C>(loc, |r| self.is_mine(r, loc));
@@ -1128,16 +1201,17 @@ where
         }
         s.run().pick_at(loc, Some((f.name, true))).map(Rec::new)
     }
-    /// Visits each record in the group (`Rec<C, Pinned>`), so `world.delete(r)` and
-    /// `world.update(r, ..)` compile directly on `#[owner]` kinds.
+    /// Visits each record in the group (`Rec<C, M::Pin>`). On an exclusively locked group this
+    /// yields `Rec<C, Pinned>` so `world.delete(r)` and `world.update(r, ..)` compile directly on
+    /// `#[owner]` kinds; on a shared group it yields `Rec<C, SharedPinned>` (read-only).
     #[track_caller]
-    pub fn for_each(&self, mut f: impl FnMut(Rec<C, Pinned>)) {
+    pub fn for_each(&self, mut f: impl FnMut(Rec<C, M::Pin>)) {
         let loc = Location::caller();
         self.all().0.each_at(loc, |r| f(Rec::from_rec(r)));
     }
     /// The record at `key`, if it belongs to the group.
     #[track_caller]
-    pub fn get(&self, key: impl IntoKey<C>) -> Option<Rec<C, Pinned>> {
+    pub fn get(&self, key: impl IntoKey<C>) -> Option<Rec<C, M::Pin>> {
         let loc = Location::caller();
         here(loc);
         if self.lock_by.is_some() {
@@ -1151,9 +1225,14 @@ where
         let mine = crate::trace::precondition(&loc_text(loc), || found.as_ref().is_some_and(|r| self.is_mine(r, loc)));
         found.filter(|_| mine).map(Rec::new)
     }
-    /// A new record of the group: its `#[owner]` / `#[group]` field is the group's value.
+}
+
+impl<C: KindView, A> Group<C, ExclusiveLock, A>
+where
+    C::Rec: Deref<Target = C::Fields>,
+{
     #[track_caller]
-    pub fn insert(&self, new: impl IntoRecord<C>) {
+    fn insert_checked_arena(&self, new: impl IntoRecord<C>) {
         let mut values = new.into_values();
         match values.iter_mut().find(|(f, _)| f == self.field) {
             Some((_, e)) => {
@@ -1165,6 +1244,14 @@ where
             None => values.push((self.field.to_string(), self.owner.clone())),
         }
         crate::world::write_v2(&V2_SITE, insert_record::<C>(Raw(values), false).0, Location::caller());
+    }
+    /// A new record of the group: its `#[owner]` / `#[group]` field is the group's value.
+    #[track_caller]
+    pub fn insert(&self, new: impl IntoRecord<C>)
+    where
+        C: CommitsIn<A>,
+    {
+        self.insert_checked_arena(new);
     }
 }
 
@@ -1185,7 +1272,7 @@ thread_local! {
 /// `r.open.set(v)` (this value).
 pub struct Assign<K, T> {
     name: &'static str,
-    _p: PhantomData<fn() -> (K, T)>,
+    _p: PhantomData<(*const (), fn() -> (K, T))>,
 }
 
 impl<K, T: Stored<Owned = T> + 'static> Assign<K, T> {
@@ -1306,8 +1393,8 @@ where
 /// selection found, carried as a key (`orderStatistic(r, nth(0))`) under the group's lock, which
 /// the checker credits where a write over a `limit` is refused. Fewer than `n` records: the
 /// writes of those there are.
-// ponytail: one order field whose values are distinct within the selection (ties may pick one
-// record twice); a `nth(i)` source in the model when a tie-broken order is needed.
+// Limitation: assumes distinct order-field values within the selection (ties may pick one
+// record twice); a `nth(i)` source in the model will be needed for tie-broken ordering.
 fn top_n<K: KindView>(sel: Select<K>, order: Vec<(&'static str, bool)>, n: i64, loc: &'static Location<'static>) -> Vec<Vec<(String, Expr)>>
 where
     K::Rec: Deref<Target = K::Fields>,
@@ -1339,7 +1426,7 @@ where
     }
 }
 
-impl<K: KindView + FreeTarget<K::Owner, K::Via>> Target<K> for Rec<K, Direct>
+impl<K: KindView + FreeTarget<K::Owner, K::Via>, A> Target<K> for Rec<K, Direct, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -1348,7 +1435,7 @@ where
     }
 }
 
-impl<K: KindView + FreeTarget<K::Owner, K::Via>> Target<K> for &Rec<K, Direct>
+impl<K: KindView + FreeTarget<K::Owner, K::Via>, A> Target<K> for &Rec<K, Direct, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -1357,7 +1444,7 @@ where
     }
 }
 
-impl<K: KindView> Target<K> for Rec<K, Pinned>
+impl<K: KindView, A> Target<K> for Rec<K, Pinned, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -1366,7 +1453,7 @@ where
     }
 }
 
-impl<K: KindView> Target<K> for &Rec<K, Pinned>
+impl<K: KindView, A> Target<K> for &Rec<K, Pinned, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -1393,7 +1480,7 @@ where
     }
 }
 
-impl<K: KindView> Target<K> for OwnedSel<K>
+impl<K: KindView> Target<K> for OwnedSel<K, ExclusiveLock>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -1402,7 +1489,7 @@ where
     }
 }
 
-impl<K: KindView> Target<K> for &OwnedSel<K>
+impl<K: KindView> Target<K> for &OwnedSel<K, ExclusiveLock>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -1429,7 +1516,7 @@ where
     }
 }
 
-impl<K: KindView + FreeTarget<K::Owner, K::Via>> Target<K> for Whole<K>
+impl<K: KindView + FreeTarget<K::Owner, K::Via>, A> Target<K> for Whole<K, ExclusiveLock, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -1439,7 +1526,7 @@ where
     }
 }
 
-impl<K: KindView + FreeTarget<K::Owner, K::Via>> Target<K> for &Whole<K>
+impl<K: KindView + FreeTarget<K::Owner, K::Via>, A> Target<K> for &Whole<K, ExclusiveLock, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -1448,7 +1535,7 @@ where
     }
 }
 
-impl<K: KindView> Target<K> for Group<K>
+impl<K: KindView, A> Target<K> for Group<K, ExclusiveLock, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -1457,7 +1544,7 @@ where
     }
 }
 
-impl<K: KindView> Target<K> for &Group<K>
+impl<K: KindView, A> Target<K> for &Group<K, ExclusiveLock, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -1484,7 +1571,7 @@ impl<D: Deed> World<D> {
     /// Reads a key's record, a group, or a whole kind and holds it shared to the commit.
     #[track_caller]
     #[must_use = "a lock is held to the commit; use what it read or write `world.hold(..)`"]
-    pub fn lock_shared<L: LockShared>(&self, q: L) -> L::Held {
+    pub fn lock_shared<L: LockShared<D::In>>(&self, q: L) -> L::Held {
         let loc = Location::caller();
         q.take_shared(loc_text(loc), loc)
     }
@@ -1492,13 +1579,13 @@ impl<D: Deed> World<D> {
     /// Holds a key exclusively to the commit without reading its record; its owned records are
     /// `held.owned::<C>()`.
     #[track_caller]
-    pub fn hold<K: KindView>(&self, q: Query<K, One>) -> Held<K>
+    pub fn hold<K: KindView>(&self, q: Query<K, One>) -> Held<K, D::In>
     where
         K::Rec: Deref<Target = K::Fields>,
     {
         let loc = Location::caller();
         let Q::Key(k) = q.q else { panic!("{}: `world.hold` takes a key: `K::key(..)`", loc_text(loc)) };
-        by_key_parts::<K>(k.clone()).exclusive().take(loc_text(loc), loc);
+        Lockable::<()>::take(by_key_parts::<K>(k.clone()).exclusive(), loc_text(loc), loc);
         Held(k, PhantomData)
     }
 
@@ -1574,10 +1661,10 @@ impl<D: Deed> World<D> {
     /// A new record of an owner or group, through its [`Group`]: `notes.insert(Note::new()..)` is
     /// the same; this spelling reads as the other verbs.
     #[track_caller]
-    pub fn insert_into<C: KindView + CommitsIn<D::In>>(&self, group: &Group<C>, new: impl IntoRecord<C>)
+    pub fn insert_into<C: KindView + CommitsIn<D::In>, A>(&self, group: &Group<C, ExclusiveLock, A>, new: impl IntoRecord<C>)
     where
         C::Rec: Deref<Target = C::Fields>,
     {
-        group.insert(new);
+        group.insert_checked_arena(new);
     }
 }

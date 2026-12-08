@@ -520,10 +520,6 @@ pub struct Claim {
     /// Written only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub intent: bool,
-    /// The landing also row-locks the record the deed reads `found` at this lock's key, before its
-    /// validation. Written only when true.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub row_on_found: bool,
 }
 
 /// Blocks conflicting peers up front.

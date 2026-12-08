@@ -26,7 +26,7 @@ use mithaq::inspect::Value;
 use mithaq::prelude::*;
 use mithaq_objects::object_store::PutPayload;
 use mithaq_objects::Objects;
-use mithaq_pg::pg::{Pg, Pool};
+use mithaq_pg::pg::{Pg, Pool, TempPg};
 use mithaq_pg::PostgresStore;
 use mithaq_runtime::outside::{Answer, Fields, Landing, OutsideStore};
 
@@ -38,12 +38,14 @@ pub struct Shop;
 pub struct Media;
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+#[stored(key)]
 pub struct FileKey(pub String);
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
 pub struct BlobId(pub String);
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+#[stored(key)]
 pub struct ChangeId(pub String);
 
 /// An object at `key`, its bytes staged under `staged`.
@@ -274,21 +276,11 @@ async fn scenarios(pg: &Pg, db_name: &str) {
 
 #[test]
 fn objects_are_replaced_on_postgres() {
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
+    let Some(pg) = TempPg::try_start("objects-replace") else {
         return;
-    }
-    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("objects-replace-pg");
-    std::fs::create_dir_all(&root).unwrap();
-    let pg = Pg::start(&root.canonicalize().unwrap(), 55454, false);
+    };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        tokio::task::LocalSet::new().block_on(&rt, scenarios(&pg, "objects_replace"));
-    }));
-    pg.stop();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
-    }
+    tokio::task::LocalSet::new().block_on(&rt, scenarios(&pg, "objects_replace"));
 }
 
 /// Every deed of the design passes the checker (skipped where `mithaq-check` is not built).

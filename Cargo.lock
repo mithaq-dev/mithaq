@@ -891,6 +891,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "metrics"
+version = "0.24.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89550ee9f79e88fef3119de263694973a8adb26c21d75322164fb8c493039fe2"
+dependencies = [
+ "portable-atomic",
+ "rapidhash",
+]
+
+[[package]]
 name = "mio"
 version = "1.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -903,17 +913,18 @@ dependencies = [
 
 [[package]]
 name = "mithaq"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "mithaq-macros",
  "serde",
  "serde_json",
  "trybuild",
+ "uuid",
 ]
 
 [[package]]
 name = "mithaq-bench"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "mithaq-pg",
  "tokio",
@@ -924,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-classics"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "mithaq",
  "mithaq-cli",
@@ -938,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-cli"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "mithaq",
  "mithaq-ir",
@@ -951,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-features"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "mithaq",
  "mithaq-cli",
@@ -964,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-ir"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -972,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-macros"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "mithaq",
  "proc-macro2",
@@ -982,9 +993,12 @@ dependencies = [
 
 [[package]]
 name = "mithaq-objects"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
+ "async-trait",
+ "bytes",
  "futures-util",
+ "getrandom 0.2.17",
  "http",
  "mithaq",
  "mithaq-cli",
@@ -998,17 +1012,20 @@ dependencies = [
 
 [[package]]
 name = "mithaq-pg"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "bytes",
  "deadpool-postgres",
  "fallible-iterator 0.2.0",
  "futures-util",
+ "getrandom 0.2.17",
+ "metrics",
  "mithaq",
  "mithaq-classics",
  "mithaq-cli",
  "mithaq-features",
  "mithaq-ir",
+ "mithaq-pg",
  "mithaq-planner",
  "mithaq-runtime",
  "postgres-protocol",
@@ -1016,12 +1033,14 @@ dependencies = [
  "sha2",
  "tokio",
  "tokio-postgres",
+ "tracing",
+ "uuid",
  "venue-desk",
 ]
 
 [[package]]
 name = "mithaq-planner"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "mithaq",
  "mithaq-ir",
@@ -1031,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "mithaq-races"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "mithaq-features",
  "mithaq-pg",
@@ -1044,17 +1063,20 @@ dependencies = [
 
 [[package]]
 name = "mithaq-runtime"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
+ "metrics",
  "mithaq",
  "mithaq-planner",
  "serde_json",
+ "sha2",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
 name = "mithaq-sqlite"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "mithaq",
  "mithaq-cli",
@@ -1198,6 +1220,12 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "portable-atomic"
+version = "1.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
 
 [[package]]
 name = "postgres-protocol"
@@ -1395,6 +1423,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb95882a1e14462c69aea9984bb261293ccfe6022ef8de0eda18bd5afb0052df"
 dependencies = [
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "rapidhash"
+version = "4.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5da7e78a036ce858e8d55b7e7dc8ba3a88b78350fd2155d3591bbd966b58589e"
+dependencies = [
+ "rustversion",
 ]
 
 [[package]]
@@ -2104,6 +2141,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
+name = "uuid"
+version = "1.29.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2111,7 +2158,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "venue-desk"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "mithaq",
  "mithaq-cli",
@@ -2125,7 +2172,7 @@ dependencies = [
 
 [[package]]
 name = "venue-ref-sql"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "mithaq-pg",
  "tokio",

@@ -7,9 +7,9 @@ a **small, decidable Lean 4 checker** joined by one line-oriented text format (`
  Rust (untrusted planner & runtime)      text IR                   Lean 4 (trusted checker, private in alpha)
  ──────────────────────────────────      ──────────────────        ──────────────────────────────────────────
  your deeds (`mithaq`, `#[deed]`)                                  Mithaq/Check    total executable check
-   │ 1. symbolic trace + write index      *.miq                    (67 modules)    `check`, `checkAll`
+   │ 1. symbolic trace + write index      *.miq                    (87 modules)    `check`, `checkFrom`, `checkAll`
    │ 2. 3-phase lock synthesis           (mithaq-ir 1.0)               │ proved sound by
-   ├────────────── export ──────────────▶ LL(1) generated ────────▶  Mithaq/Sound    6,193 public theorems
+   ├────────────── export ──────────────▶ LL(1) generated ────────▶  Mithaq/Sound    6,258 public theorems
    │                                      codecs                     (104 modules)   about
    │ 3. compiled 2-trip commit plan                                  Mithaq/Kernel   records, histories,
    ▼                                                                 (88 modules)    store contract `valid`
@@ -49,10 +49,10 @@ Both a `mithaq-ir` vendoring drift test (`cargo test -p mithaq-ir`) and byte-for
 
 ## 2. The formal core in Lean 4
 
-`Mithaq` is a pure Lean 4 proof library (**314 modules**, **45,993 constants**, **6,193 public
-theorems**) depending exclusively on Lean's `Init` and `Std`—zero Mathlib, zero external solvers,
-zero `Lean.*` metaprogramming imports in the proof TCB. During the 0.2 alpha, the Lean source is
-private and available to reviewers on request.
+`Mithaq` is a pure Lean 4 proof library (**334 modules**, **6,258 public theorems**) depending
+exclusively on Lean's `Init` and `Std`—zero Mathlib, zero external solvers, zero `Lean.*`
+metaprogramming imports in the proof TCB. During the 0.2 alpha, the Lean source is private and
+available to reviewers on request.
 
 | Directory | Modules | Responsibility |
 |---|---:|---|
@@ -60,12 +60,12 @@ private and available to reviewers on request.
 | `Mithaq/Strategies/` | 12 | Reusable precondition-preservation strategies proved once against the kernel |
 | `Mithaq/IR/` | 2 | Abstract syntax of `mithaq-ir 1.0` and static read/write footprints |
 | `Mithaq/Meaning/` | 28 | Denotational translation from IR designs into kernel objects |
-| `Mithaq/Check/` | 67 | Executable, total checker (`check`, `checkAll`, incremental compose, assumption/reliance reporting) |
-| `Mithaq/Sound/` | 104 | Soundness proofs per rule family plus top-level theorems |
+| `Mithaq/Check/` | 87 | Executable, total checker (`check`, `checkFrom`, `checkAll`, incremental compose, assumption/reliance reporting, and `Consistency.lean` advisory-agreement & reliance-pruning proofs) |
+| `Mithaq/Sound/` | 104 | Soundness proofs per rule family plus top-level & non-vacuity theorems |
 | `Mithaq/Exec/` | 6 | Finite store evaluator for `mithaq-check eval` |
 
-*(The remaining 7 modules are the six directory barrel re-exporters and `Mithaq.lean`. Non-proof
-code—the generated text codec, JSON formatting, CLI, and 172 executable checks in `mithaq-test`—
+*(The remaining 7 modules are the six directory barrel re-exporters and `Mithaq.lean`, summing to 334 modules. Non-proof
+code—the generated text codec, JSON formatting, CLI, and 187 executable checks in `mithaq-test`—
 lives separately under `MithaqCli/`.)*
 
 ### The kernel model (`Mithaq/Kernel/`)
@@ -83,9 +83,14 @@ directories define what concurrent execution and correctness mean:
 
   Stores that implement group or key locks using **advisory locks** (like Postgres
   `pg_advisory_xact_lock`, which only blocks callers that request a conflicting lock) satisfy the
-  weaker predicate `validCoop` (`History/Coop.lean`). The theorem `validCoop_is_valid` recovers
-  full `valid` once the checker proves every conflicting writer in the catalog acquires a
-  conflicting lock.
+  weaker predicate `validCoop` (`History/Coop.lean`). To prove `checkFrom` (and `uniqueInsertCredited`
+  for `byFields` locks against unique-anchored inserts) sound without weakening `valid`,
+  `Kernel/World/History/Twin/` constructs the **Filter-and-Delay Twin** (`lockDelayTwin`):
+  `validCoop_twin_valid` drops blocked/aborted attempts and non-settling lock blocks, delays each
+  `SettledPostLock` request's committed lock block to immediately before its `firstRead` (under
+  conditions `C0`–`C4`: `preservesTime`, `SettledWithinDeadline`, `NoEarlyReleaseOnBlock`,
+  `ActsForAfterDecided`, `LocksPassBefore`), and lifts `serializableButTolerated` via
+  `guarantee_relabel` (`TwinGuarantee.lean`, `Sound/TwinBridge.lean`, `Sound/Locking/UniqueCredit.lean`).
 - **`Effect`:** request answers, keyed idempotence and retries, compensated multi-store sagas,
   in-flight marks, reader mark policies, and fresh key placement.
 - **`Protect`:** mathematical semantics of the three orthogonal protection families (`Pessimistic`,
@@ -134,9 +139,16 @@ concurrency safety to finite syntactic, algebraic, or graph checks proved sound 
   and equality-pinned grouping fields against the deed's held granules, then checking across the
   catalog's write index that every peer writer of that kind takes a conflicting or intent lock—or
   is explicitly spared (e.g., deleters spared from an empty-selection lock under `FiniteStore`).
-- **Linear difference & bound fragments:** verifying `#[check]` record bounds and `hooks::Pool`
-  group folds via the sign/direction of delta writes (`+=`/`-=`) and linear bound preservation
-  rather than nonlinear solver queries.
+- **Linear difference & bound fragments (pure-Lean solver):** verifying `#[check]` record bounds
+  and `groupFolds` via a self-contained difference-bound feasibility solver proved sound and complete
+  in Lean (`Kernel/Protect/Structural/Difference/Solver.lean`: `infeasible_iff_not_feasible`, used by
+  `Check/Declared.lean` and `Sound/Declared/`) rather than invoking an external SMT solver.
+- **Verified `@[csimp]` compilation:** simple, proof-friendly definitions (`check`, `checkFrom`,
+  `checkAll`, `dependentLockWritersFrom`, `lockingRefusalsFrom`, `modularPassFrom`, `normReads`,
+  `normKinds`, `sparingEmits`) are paired with shared-`DesignIndex` / sparse fast evaluators via
+  machine-proved `@[csimp]` equality theorems (`check_eq_fast`, `checkFrom_eq_fast`). Lean's
+  compiler swaps in the fast implementations automatically while every proof reasons over the
+  simple specification.
 - **Found-lookup monotonicity:** when the write index contains no updates or deletes to a kind,
   any key lookup that succeeded remains unchanged through commit with zero locks.
 - **Static wait-graph acyclicity:** enforcing top-down granularity ordering (`wholeKind` → `group`
@@ -144,23 +156,28 @@ concurrency safety to finite syntactic, algebraic, or graph checks proved sound 
   (`M0305`).
 - **Proved incremental checking (`Compose/`):** when a single deed changes relative to a cached
   passing design, `mithaq-check incremental` verifies only the obligations affected by that edit
-  (`incrementalPass_sound`), falling back to a full check on any refusal or multi-deed change.
+  (`incrementalPass_sound` / `incrementalPassFrom_sound`), falling back to a full check on any
+  refusal or multi-deed change.
 
 ### What is proved, and about what
 
 The headline theorems in `Mithaq/Sound/` state the exact contract for
-`check : Design → Except Refusal Unit` (with `checkAll d = [] ↔ check d = .ok ()`), parameterized
-by `valid` and the named assumptions emitted in every passing verdict
+`check : Design → Except Refusal Unit` (with `checkAll d = [] ↔ check d = .ok ()`) and
+cooperative v2 `checkFrom` (with `checkAllFrom d = [] ↔ checkFrom d = .ok ()`), parameterized by
+`valid` / `validCoop` and the named assumptions emitted in every passing verdict
 ([ASSUMPTIONS.md](ASSUMPTIONS.md)):
 
 | Theorem | File | Systems meaning |
 |---|---|---|
 | `check_ok_gives_every_obligation` | `Sound/Core.lean` | A pass discharges the obligations of all eight rule families |
 | `check_ok_gives_the_guarantee` | `Sound/Top.lean` | Those obligations imply the kernel's concurrency guarantee |
-| `checked_design_is_kept` | `Sound/Top.lean` | On every finite valid history of the design's actors, the guarantee holds |
-| `checked_design_is_kept_forever` | `Sound/Top.lean` | The same holds on every infinite history, prefix by prefix |
-| `check_ok_gives_one_guarantee` | `Sound/Top.lean` | Every committed decision matches what its deed would decide on the commit-time state: commit order is a serial order up to explicitly declared tolerances (`world.snapshot`) |
-| `check_ok_gives_retries` | `Sound/Retries.lean` | While a keyed request's first answer is stored, retries receive that answer (or `keyReused` on a mismatched payload), and each key is stored at most once |
+| `checked_design_is_kept` / `checked_design_is_kept_forever` | `Sound/Top.lean` | On every finite valid history (and every prefix of an infinite history), the guarantee holds |
+| `check_ok_gives_one_guarantee` | `Sound/Top.lean` | Every committed decision matches what its deed would decide on the commit-time state: commit order is a serial order up to declared tolerances (`world.snapshot`) |
+| `checkFrom_ok_gives_one_guarantee_offered` / `_forever` | `Sound/Top.lean` | Same serializability guarantee on finite and infinite histories under cooperative advisory locks (`validCoop (formsOf d)` + `uniqueInsertCredited`) via the Filter-and-Delay Twin |
+| `check_ok_gives_retries` / `check_ok_gives_retries_forever` | `Sound/Retries.lean` | While a keyed request's first answer is stored, retries receive that answer (or `keyReused` on a mismatched payload), and each key is stored at most once |
+| `a_declared_key_is_stored` *(non-vacuity)* | `Sound/Retries.lean` | An admitted request of a keyed deed actually stores its key, proving `check_ok_gives_retries` is non-vacuous |
+| `no_vacuous_pass` (`Coverage`) *(non-vacuity)* | `Sound/Isolation/Coverage.lean` | Without declared `windows`, every precondition carries a non-vacuous strategy witness |
+| `checkFrom_ok_gives_advisory_writers_locked` / `checkFrom_ok_gives_reliance_writer_consistency` | `Check/Consistency.lean` | Every passing cooperative v2 design agrees with the CLI's advisory-lock report (`advisoryWritersLockedIdx`), and pruning writer locks down to `Reliance`-reported indices preserves passing under `checkFrom` |
 
 ### Release proof gate
 
@@ -173,7 +190,7 @@ Before every checker release, the Lean gate runs six mandatory steps and fails o
 4. Independent kernel re-verification of every module via Lean's `leanchecker`.
 5. Automated axiom audit confirming every constant depends strictly on
    `{propext, Quot.sound, Classical.choice}`.
-6. All 172 executable checks in `mithaq-test` (including checking that every reported assumption
+6. All 187 executable checks in `mithaq-test` (including checking that every reported assumption
    name is documented in [ASSUMPTIONS.md](ASSUMPTIONS.md)).
 
 ---
@@ -187,10 +204,10 @@ Before every checker release, the Lean gate runs six mandatory steps and fails o
 | `mithaq-ir` | Rust IR AST, generated text printer, and negative control generator (`controls.miq`) |
 | `mithaq-planner` | Symbolic tracer, write `Index`, 3-phase lock synthesizer (`lockplan/`), contention report, IR exporter, `spans.json` |
 | `mithaq-runtime` | Store-agnostic request runner, in-memory test store, and outbox relay state machine |
-| `mithaq-pg` | Postgres keeper: `Offer`, `PgStore` (`StoreView`), compiled 2-trip landings (`sql`, `lockplan_sql`), schema validator, relay, `Observer` |
+| `mithaq-pg` | Postgres keeper: `Offer`, `PgStore` (`StoreView`), compiled 2-trip landings (`sql`, `lockplan_sql`), `PoolConfig`, `ReadPool`, native `Listener`/`notify`, `PgApp::run_keyed`, schema validator, `Send` relay, `Observer`/`TelemetryObserver` |
 | `mithaq-sqlite` | SQLite keeper: WAL `BEGIN IMMEDIATE` runner, schema setup, SQLite-specific `Offer` |
 | `mithaq-objects` | Outside-store adapter over `object_store` (staged puts, conditional create, versioned `If-Match` replace, signed URLs) |
-| `mithaq-cli` | `miq` CLI (`check`, `show`, `contention`, `explain`, `repro`, `inspect`, `test`, `scrub`) |
+| `mithaq-cli` | `miq` CLI (`check`, `show`, `contention`, `explain`, `repro`, `export`, `emit`, `inspect`, `test`, `scrub`, `bench`) |
 
 ### End-to-end trace of `book_room`
 
@@ -233,11 +250,14 @@ key-ordered row pass). Synthesis runs in three phases:
    list (recording a named refusal if no lock form discharges an obligation). For row locks,
    `strength_of` computes the strongest mode needed on the path (`SHARE` → `NO KEY UPDATE` →
    `UPDATE`) so Postgres never attempts a deadlock-prone lock upgrade mid-transaction.
-3. **`reconcile`:** merges duplicate locks across origins; shadows shared/intent advisory keys
-   behind an exclusive lock on the same identity (invariant `I8`); upgrades distinct-key shared
-   holds on kinds the deed also writes (`I18`); sorts locks into canonical deadlock-free order;
-   and enforces soundness gate **`S1`**: every lock the IR claims must conflict with at most what
-   the store actually acquires (the store may lock strictly more, never less).
+3. **`reconcile` (`reconcile.rs`):** merges duplicate locks across origins; enforces `I17` (a writer's
+   exclusive key lock on a key read by the path also serves as its holder lock), `I10`
+   (`lockModesOverlap`: drops claimed intent locks beside non-intent claims on the same
+   `(arena, kind, grouping)` unless allowed by `intent_beside_values`), and `I18`
+   (`hasSharedWriter`: upgrades unshadowed `Shared` key claims on kinds the deed writes to
+   `Exclusive` / `RowStrength::Update`); sorts locks into canonical deadlock-free order; and enforces
+   the soundness gate **`S1`**: every lock the store acquires must conflict with at least everything
+   the IR claim conflicts with (the store may lock strictly more, never less).
 
 #### Stage 4: Store-agnostic `ArenaOffer` & keeper layering
 
@@ -278,7 +298,7 @@ Client / mithaq-pg                              PostgreSQL
 
 - **Concrete generated function (`book_room`):** once Trip 1 picks a branch, `shape(body)` replaces
   all concrete request values with six typed array parameters (`_u uuid[]`, `_z timestamptz[]`,
-  `_d date[]`, `_i int8[]`, `_t text[]`, `_b boolean[]`, `crates/mithaq-pg/src/conn.rs:123`):
+  `_d date[]`, `_i int8[]`, `_t text[]`, `_b boolean[]`, `crates/mithaq-pg/src/conn.rs:124`):
 
   ```sql
   -- Auto-created once per branch shape (idempotent under concurrent startup):
@@ -302,19 +322,36 @@ Client / mithaq-pg                              PostgreSQL
 - **Content-addressed hash & lifecycle (zero manual SQL or migrations):**
   1. **Build time (`miq check`):** no Postgres functions are created; `mithaq-check` verifies only the abstract IR.
   2. **App startup (`Shop::connect`):** traces the catalog in memory, computes the lock plan, and validates the live Postgres schema—still no `CREATE FUNCTION`.
-  3. **Request #1 (first time a branch shape runs):** `mithaq-runtime::fast` calls `template::template` to compile the branch into a reusable `Template` cached in process memory (`crates/mithaq-pg/src/template.rs`). The function name is `land_<24_hex>` = first 12 bytes of `SHA-256("{declare}\n{parameterized_body}")` (`conn.rs:1107-1108`). The connection checks its local `FUNCS` set; on a miss, it sends one idempotent `DO $c$ BEGIN CREATE FUNCTION …; EXCEPTION WHEN duplicate_function OR unique_violation THEN NULL; END $c$` and prepares `SELECT land_<hash>($1..$6)`.
+  3. **Request #1 (first time a branch shape runs):** `mithaq-runtime::fast` calls `template::template` to compile the branch into a reusable `Template` cached in process memory (`crates/mithaq-pg/src/template.rs`). The function name is `land_<24_hex>` = first 12 bytes of `SHA-256("{declare}\n{parameterized_body}")` (`conn.rs:1874-1875`). The connection checks its local `FUNCS` set; on a miss, it sends one idempotent `DO $c$ BEGIN CREATE FUNCTION …; EXCEPTION WHEN duplicate_function OR unique_violation THEN NULL; END $c$` and prepares `SELECT land_<hash>($1..$6)`.
   4. **Requests #2..N:** zero SQL generation, zero `CREATE FUNCTION`, zero `PREPARE`—just Trip 1 (lock-free snapshot read) + Trip 2 (`SELECT land_<hash>($1..$6)`).
 - **Schema placement, rolling deploys, & operations:**
   - **Regular schema (not `pg_temp`):** `pg_temp` functions are private to one backend session and break under PgBouncer transaction pooling. Creating `land_<hash>` in the active schema lets Connection #1 install it once for the entire pool and all app instances.
   - **Bounded catalog size & safe rolling deploys:** because `<hash>` hashes the *parameterized template* (never request values), the count of `land_*` functions scales strictly with distinct command branch shapes (~10–20 for `venue-desk`), never with traffic. During rolling deploys, old and new pods run side-by-side (`land_<v1_hash>` vs. `land_<v2_hash>`) without colliding.
-  - **Timed observer twin (`land_<hash>_t`):** when `.observed_by(...)` is attached, `mithaq-pg` compiles a parallel instrumented function `land_<hash>_t` that records `clock_timestamp()` per lock wait (`conn.rs:1259`), keeping untimed connections overhead-free.
-  - **Permissions & cleanup:** the Postgres role needs `CREATE` privilege on its target schema (or a dedicated schema in `search_path`). Stale `land_<old_hash>` rows left after deploys are tiny (~1 KB in `pg_proc`, O(1) indexed lookup, zero runtime cost) and can be pruned during deploy/maintenance windows once old pods have drained.
-- **Single-statement fallback & dependent reads:** when a declared scan or value read depends on an
-  un-templatized request input (`template.rs:328-337`), `mithaq-pg` renders the exact same lock →
-  re-check → write sequence as an inline `DO $$ BEGIN … END $$` block—still one commit statement
-  with zero locks across network RTTs. Sequential read-after-read chains take extra lock-free read
-  trips during Trip 1 while keeping Trip 2 a single statement.
+  - **Timed observer twin (`land_<hash>_t`):** when `.observed_by(...)` is attached, `mithaq-pg` compiles a parallel instrumented function `land_<hash>_t` that records `clock_timestamp()` per lock wait (`conn.rs:2404-2416` `timed`, `:2591-2611` `timed_create`), keeping untimed connections overhead-free.
+  - **Permissions & cleanup:** by default (lazy DDL), the Postgres role needs `CREATE` privilege on its target schema (or a dedicated schema in `search_path`). For least-privilege production roles, pre-deploy DDL (including timed `_t` twins and array-parameterized dynamic writes) with `miq emit --keeper postgres`, `emit_sql()`, or cast-aware `emit_sql_for_pool(&pool)` and start pods with `Connect::no_ddl()` ([PRODUCTION-POSTGRES.md](PRODUCTION-POSTGRES.md)). Stale `land_<old_hash>` rows left after deploys are tiny (~1 KB in `pg_proc`, O(1) indexed lookup, zero runtime cost) and can be pruned during deploy/maintenance windows once old pods have drained.
+- **Single-statement per-request compilation & dependent reads:** when a declared scan or value
+  read depends on a request input (`template.rs:328-337`), `template` returns `Ok(None)` instead of
+  caching a parameterized `Template`. `mithaq-pg` renders the exact same lock → re-check → write
+  sequence with the request's values and compiles a per-request PL/pgSQL function (`LandingFn::new`
+  -> `land_<hash>`, `lib.rs:575-585`, `engine.rs:1496-1514`; the inline `DO $$` path is disabled)—still
+  one commit statement with zero locks across network RTTs. Sequential read-after-read chains take
+  extra lock-free read trips during Trip 1 while keeping Trip 2 a single statement.
 
+- **Compiled read planner (10 strategies) & `Prog` register VM:**
+  - `crates/mithaq-pg/src/reads.rs` compiles every path's reads into one of **10 shaped read
+    strategies** (`Rec`, `Derived`, `Site`, `Inst`, `Figures`, `PerRec`, `PerItem`, `ItemSel`,
+    `RecSel`, `RecKey`), batching per-item key lookups (`ANY(list)`), outer-selection semi-joins,
+    and aggregate-only `Figures` queries into minimal Trip 1 round trips.
+  - `crates/mithaq-runtime/src/prog.rs` compiles each traced path once into a register VM (`Prog`)
+    extracting landing slots directly from concrete read values without rebuilding the symbolic
+    model. On every compiled template (`fast.rs`), a **shadow trace verifier** checks `Prog`'s
+    slots and owed writes byte-for-byte against the reference model's `collect_slots`, calling
+    `plan.drop_prog(i)` to retire `Prog` permanently for that path on any divergence.
+- **Adaptive hot-key escalation (`engine::hot`, `crates/mithaq-pg/src/engine.rs`):** when a
+  request-parameterized advisory key encounters `>= 3` commit conflicts (`hot_after`) inside a
+  `2,000 ms` sliding window (`window`), `engine::hot` marks that `(deed, key)` hot for `5 s`
+  (`HOT_FOR`). Concurrent requests targeting that key automatically acquire the hot key in a sorted
+  pass before reading, preventing repeated Trip-2 retry storms without altering the static plan.
 - **Retry safety (`Take::Try`):** on a retry that already holds pre-acquired locks, `lock_pass`
   uses `pg_try_advisory_xact_lock[_shared]`; if a newly discovered key sorts before a held key and
   is contended, Postgres raises `recheck:lock_order` immediately rather than risking a deadlock,
@@ -322,8 +359,12 @@ Client / mithaq-pg                              PostgreSQL
 - **Per-call execution strategies:** Postgres exposes `Planned` (the proved plan), `Locking`
   (row-lock everything read), `Serializable` (Postgres SSI + retry), and `Unprotected` (no locks,
   for benchmark/race baselines).
-- **Sharded escrow & outbox relay:** `hooks::Pool` spreads hot counters across `N` part rows using
-  `FOR UPDATE SKIP LOCKED` while `#[check(used <= share)]` keeps the global cap exact. Cross-store
+- **3-stage `Pool::Take` & outbox relay:** `hooks::Pool::take` (`crates/mithaq-pg/src/sql/writes.rs`)
+  runs three stages inside `land_<hash>`—(1) a lock-free `IF NOT EXISTS (... used < share)` check
+  that refuses exhausted pools immediately without waiting, (2) a non-blocking `FOR UPDATE SKIP
+  LOCKED` pass ordered by `hashtext(part_key, taker_key)` to spread takers across shards, and (3)
+  a deterministic primary-key-ordered blocking `FOR UPDATE` fallback if all open parts are busy—so
+  takers never deadlock while `#[check(used <= share)]` keeps the global cap exact. Cross-store
   steps written into `mithaq_outbox` are claimed post-commit by `mithaq_pg::relay`
   (`FOR UPDATE SKIP LOCKED` + lease + nested send timeout) and delivered to `OutsideStore` adapters
   ([MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md)).
@@ -339,10 +380,10 @@ Mithaq keeps a sharp boundary between what is **machine-checked in Lean 4** and 
 
 | Layer | Status | Verification mechanism |
 |---|---|---|
-| **Checker rules & kernel model** (`mithaq-check`, 314 Lean modules) | **Machine-proved** | 6,193 theorems in Lean 4 + independent `leanchecker` + axiom audit `{propext, Quot.sound, Classical.choice}` + 172 checks in `mithaq-test` |
+| **Checker rules & kernel model** (`mithaq-check`, 334 Lean modules) | **Machine-proved** | 6,258 theorems in Lean 4 + independent `leanchecker` + axiom audit `{propext, Quot.sound, Classical.choice}` + 187 checks in `mithaq-test` |
 | **IR grammar & codecs** (`spec/mithaq-ir-1.0.ebnf`) | **Mechanically checked** | Generator proves LL(1) + single field occurrence; `mithaq-ir` drift test; byte-for-byte `mithaq-check text-ir` round-trip in `miq test` |
-| **Symbolic tracer, planner & exporter** (`mithaq-planner`) | **Tested (in TCB)** | Conformance suites (`miq test`: 56 deeds, 144 `--controls` mutation variants), `lock_grid.rs` (15-cell Holder×Writer×KeyShape matrix), `api_equivalence.rs` (8 twin-spelling pairs), `the_planner_names_no_store`, `a_weak_keeper_gets_only_what_it_declares` |
-| **Lock plan ↔ Postgres SQL parity** (`lockplan_sql`) | **Tested (in TCB)** | `lockplan_shadow.rs` (landing matches planned lock set, 0 undocumented omitted locks, `S1` gate), `lock_contract.rs` (live `pg_locks` inspection), `differential.rs` (compiled PL/pgSQL landing vs. direct model landing) |
+| **Symbolic tracer, planner & exporter** (`mithaq-planner`) | **Tested (in TCB)** | Conformance suites (`miq test`: 60 deeds, 154 `--controls` mutation variants), `lock_grid.rs` (15-cell Holder×Writer×KeyShape matrix), `api_equivalence.rs` (8 twin-spelling pairs), `the_planner_names_no_store`, `a_weak_keeper_gets_only_what_it_declares` |
+| **Lock plan ↔ Postgres SQL parity** (`lockplan_sql`) | **Tested (in TCB)** | `lockplan_shadow.rs` (landing matches planned lock set, 0 undocumented omitted locks, lock-plan soundness gate), `lock_contract.rs` (live `pg_locks` inspection), `differential.rs` (compiled PL/pgSQL landing vs. direct model landing) |
 | **Store contract `valid` & `ReadsAfterLocks`** (`mithaq-pg`, `mithaq-sqlite`) | **Tested (in TCB)** | Deterministic two-connection `Conn::pause` forced-order race tests ([`tests/races`](../tests/races/src/lib.rs), `writer_locks.rs`, `parent_lock_children.rs`, `nullable_lock.rs`) asserting `Planned` prevents and `Unprotected` triggers each race; 16-thread SQLite race suite (`crates/mithaq-sqlite/tests/desk.rs`) |
 | **Live database schema alignment** | **Verified at startup** | `Store::connect` checks tables, unique indexes, enforced FKs, unmapped `NOT NULL` columns, and column casts against `pg_catalog` (`Fault::Schema`) |
 | **Outbox relay & `OutsideStore` adapters** | **Tested (in TCB)** | `pay_for_booking_relay.rs` (silence, crashes, multi-relay, deadlines, rollbacks), `mithaq-objects` suites, startup offer-promise validation ([ASSUMPTIONS.md](ASSUMPTIONS.md#outside-stores-and-the-relay)) |

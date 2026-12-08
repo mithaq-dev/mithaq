@@ -238,7 +238,10 @@ impl Guard<'_> {
                 self.val(r, g);
             }
             Val::Apply { args, .. } | Val::OpaqueFold { args, .. } => args.iter_mut().for_each(|a| self.val(a, g)),
-            Val::ListFold { body, .. } => self.val(body, g),
+            Val::ListFold { body, extra, .. } => {
+                self.val(body, g);
+                extra.iter_mut().for_each(|v| self.val(v, g));
+            }
             _ => {}
         }
     }
@@ -567,39 +570,23 @@ fn write_at<'a>(ws: &'a mut [Write], path: &[u64]) -> Option<&'a mut Write> {
     }
 }
 
-/// Is `v` (JSON) a field that may be absent, or an `ite` with one among its leaves?
-fn json_opt_leaf(v: &serde_json::Value, opt: &Optional) -> bool {
-    match v.get("tag").and_then(|t| t.as_str()) {
-        Some("atom") => {
-            let a = &v["a"];
-            a["tag"] == "fact" && opt.contains(&(a["read"].as_u64().unwrap_or(u64::MAX) as ReadId, a["field"].as_i64().unwrap_or(i64::MIN)))
-        }
-        Some("ite") => json_opt_leaf(&v["t"], opt) || json_opt_leaf(&v["f"], opt),
-        Some("orderStatistic") => serde_json::from_value::<Val>(v.clone()).ok().and_then(|x| first_row(&x)).is_some_and(|a| opt.contains(&a)),
+/// Is `v` a field that may be absent, or an `ite` with one among its leaves?
+fn val_opt_leaf(v: &Val, opt: &Optional) -> bool {
+    match v {
+        Val::Atom { a: Atom::Fact { read, field } } => opt.contains(&(*read, *field)),
+        Val::Ite { t, f, .. } => val_opt_leaf(t, opt) || val_opt_leaf(f, opt),
+        Val::OrderStatistic { .. } => first_row(v).is_some_and(|a| opt.contains(&a)),
         _ => false,
     }
 }
 
-/// Is `v` (JSON) a field of slot 0, a row of read `z`, that may be absent, or an `ite` with one
+/// Is `v` a field of slot 0, a row of read `z`, that may be absent, or an `ite` with one
 /// among its leaves?
-fn slot_opt_leaf(v: &serde_json::Value, opt: &Optional, z: u64) -> bool {
-    match v.get("tag").and_then(|t| t.as_str()) {
-        Some("atom") => {
-            let a = &v["a"];
-            a["tag"] == "slot" && a["depth"] == 0 && opt.contains(&(z as ReadId, a["field"].as_i64().unwrap_or(i64::MIN)))
-        }
-        Some("ite") => slot_opt_leaf(&v["t"], opt, z) || slot_opt_leaf(&v["f"], opt, z),
+fn slot_opt_leaf(v: &Val, opt: &Optional, z: u64) -> bool {
+    match v {
+        Val::Atom { a: Atom::Slot { depth: 0, field } } => opt.contains(&(z as ReadId, *field)),
+        Val::Ite { t, f, .. } => slot_opt_leaf(t, opt, z) || slot_opt_leaf(f, opt, z),
         _ => false,
-    }
-}
-
-/// A hatch call's arguments as `ir-eval` passes them: an `opaqueFold`'s sources first.
-fn call_args(v: &serde_json::Value) -> Option<(u64, usize, &Vec<serde_json::Value>)> {
-    let f = v.get("fn")?.as_u64()?;
-    match v.get("tag")?.as_str()? {
-        "apply" => Some((f, 0, v["args"].as_array()?)),
-        "opaqueFold" => Some((f, v["sources"].as_array()?.len(), v["args"].as_array()?)),
-        _ => None,
     }
 }
 
@@ -607,107 +594,218 @@ fn call_args(v: &serde_json::Value) -> Option<(u64, usize, &Vec<serde_json::Valu
 /// absent there, so each function keeps one arity. Gives, per function, the positions paired (in
 /// the call's arguments as `ir-eval` passes them, before pairing).
 pub fn pair_hatch_args(deed: &mut Deed, opt: &Optional) -> std::collections::BTreeMap<mithaq_ir::FnId, Vec<usize>> {
-    use serde_json::Value as J;
-    let mut js = serde_json::to_value(&*deed).expect("a deed as JSON");
-    let mut pos: std::collections::BTreeMap<u64, BTreeSet<usize>> = Default::default();
-    // `row`: the read whose rows slot 0 is here, else none
-    fn find(v: &J, opt: &Optional, row: Option<u64>, pos: &mut std::collections::BTreeMap<u64, BTreeSet<usize>>) {
-        if let Some((f, base, args)) = call_args(v) {
-            for (i, a) in args.iter().enumerate() {
-                if json_opt_leaf(a, opt) || row.is_some_and(|z| slot_opt_leaf(a, opt, z)) {
-                    pos.entry(f).or_default().insert(base + i);
+    use mithaq_ir::{
+        visit::{walk_aggregate_op, walk_pred, walk_val},
+        AggregateOp, ReadSource, Visit, VisitMut,
+    };
+
+    struct HatchFinder<'a> {
+        opt: &'a Optional,
+        row: Option<u64>,
+        pos: std::collections::BTreeMap<mithaq_ir::FnId, BTreeSet<usize>>,
+    }
+    impl Visit for HatchFinder<'_> {
+        fn visit_val(&mut self, v: &Val) {
+            match v {
+                Val::Apply { fn_id, args } => {
+                    for (i, a) in args.iter().enumerate() {
+                        if val_opt_leaf(a, self.opt) || self.row.is_some_and(|z| slot_opt_leaf(a, self.opt, z)) {
+                            self.pos.entry(*fn_id).or_default().insert(i);
+                        }
+                    }
+                    walk_val(self, v);
+                }
+                Val::OpaqueFold { fn_id, sources, args, .. } => {
+                    let base = sources.len();
+                    for (i, a) in args.iter().enumerate() {
+                        if val_opt_leaf(a, self.opt) || self.row.is_some_and(|z| slot_opt_leaf(a, self.opt, z)) {
+                            self.pos.entry(*fn_id).or_default().insert(base + i);
+                        }
+                    }
+                    let saved = self.row;
+                    self.row = None;
+                    walk_val(self, v);
+                    self.row = saved;
+                }
+                Val::Aggregate { source, op, field: _ } => {
+                    let sum = match (source, op) {
+                        (ReadSource::Top { read }, AggregateOp::SumJoined { joins, .. }) if joins.is_empty() => Some(*read),
+                        _ => None,
+                    };
+                    let saved = self.row;
+                    self.row = None;
+                    self.visit_read_source(source);
+                    self.row = sum;
+                    self.visit_aggregate_op(op);
+                    self.row = saved;
+                }
+                Val::Ite { .. } | Val::Bin { .. } | Val::Holds { .. } => {
+                    walk_val(self, v);
+                }
+                _ => {
+                    let saved = self.row;
+                    self.row = None;
+                    walk_val(self, v);
+                    self.row = saved;
                 }
             }
         }
-        match v {
-            J::Object(m) => {
-                let tag = m.get("tag").and_then(|t| t.as_str()).unwrap_or("");
-                // a sum over a read's rows, no join: slot 0 of its body is a row of that read
-                let sum = (tag == "aggregate" && m["source"]["tag"] == "top" && m["op"]["tag"] == "sumJoined" && m["op"]["joins"].as_array().is_some_and(|j| j.is_empty()))
-                    .then(|| m["source"]["read"].as_u64())
-                    .flatten();
-                let keeps = matches!(tag, "ite" | "bin" | "apply" | "cmp" | "and" | "or" | "not" | "holds" | "sumJoined");
-                for (k, x) in m {
-                    let r = if sum.is_some() && k == "op" { sum } else if keeps { row } else { None };
-                    find(x, opt, r, pos);
+        fn visit_pred(&mut self, p: &Pred) {
+            match p {
+                Pred::Cmp { .. } | Pred::And { .. } | Pred::Or { .. } | Pred::Not { .. } | Pred::Holds { .. } => {
+                    walk_pred(self, p);
+                }
+                _ => {
+                    let saved = self.row;
+                    self.row = None;
+                    walk_pred(self, p);
+                    self.row = saved;
                 }
             }
-            J::Array(xs) => xs.iter().for_each(|x| find(x, opt, row, pos)),
-            _ => {}
+        }
+        fn visit_aggregate_op(&mut self, op: &AggregateOp) {
+            match op {
+                AggregateOp::SumJoined { .. } => walk_aggregate_op(self, op),
+                _ => {
+                    let saved = self.row;
+                    self.row = None;
+                    walk_aggregate_op(self, op);
+                    self.row = saved;
+                }
+            }
+        }
+        fn visit_join(&mut self, join: &mithaq_ir::Join) {
+            let saved = self.row;
+            self.row = None;
+            mithaq_ir::visit::walk_join(self, join);
+            self.row = saved;
+        }
+        fn visit_query(&mut self, query: &mithaq_ir::Query) {
+            let saved = self.row;
+            self.row = None;
+            mithaq_ir::visit::walk_query(self, query);
+            self.row = saved;
         }
     }
-    find(&js, opt, None, &mut pos);
-    if pos.is_empty() {
+
+    let mut finder = HatchFinder { opt, row: None, pos: Default::default() };
+    finder.visit_deed(deed);
+    if finder.pos.is_empty() {
         return Default::default();
     }
-    rewrite_json(&mut js, &pos);
-    *deed = serde_json::from_value(js).expect("the deed back");
-    pos.into_iter().map(|(f, s)| (f as mithaq_ir::FnId, s.into_iter().collect())).collect()
+    let mut rewriter = HatchRewriter { pos: &finder.pos };
+    rewriter.visit_deed_mut(deed);
+    finder.pos.into_iter().map(|(f, s)| (f, s.into_iter().collect())).collect()
+}
+
+/// Targets whose IR values can have hatch-function arguments paired by [`pair_side`].
+pub trait PairSideTarget {
+    fn visit_hatch_mut(&mut self, rewriter: &mut HatchRewriter<'_>);
+}
+
+impl PairSideTarget for Vec<mithaq_ir::PayloadDecl> {
+    fn visit_hatch_mut(&mut self, rewriter: &mut HatchRewriter<'_>) {
+        use mithaq_ir::VisitMut;
+        for p in self {
+            rewriter.visit_val_mut(&mut p.value);
+        }
+    }
+}
+
+impl PairSideTarget for Vec<mithaq_ir::WrittenDecl> {
+    fn visit_hatch_mut(&mut self, rewriter: &mut HatchRewriter<'_>) {
+        use mithaq_ir::VisitMut;
+        for w in self {
+            rewriter.visit_val_mut(&mut w.value);
+        }
+    }
+}
+
+impl PairSideTarget for Vec<mithaq_ir::ReferenceDecl> {
+    fn visit_hatch_mut(&mut self, rewriter: &mut HatchRewriter<'_>) {
+        use mithaq_ir::VisitMut;
+        for r in self {
+            rewriter.visit_val_mut(&mut r.value);
+        }
+    }
+}
+
+impl PairSideTarget for std::collections::BTreeMap<mithaq_ir::ArenaId, Vec<mithaq_ir::Clause>> {
+    fn visit_hatch_mut(&mut self, rewriter: &mut HatchRewriter<'_>) {
+        use mithaq_ir::VisitMut;
+        for cs in self.values_mut() {
+            for c in cs {
+                rewriter.visit_clause_mut(c);
+            }
+        }
+    }
+}
+
+impl PairSideTarget for Vec<mithaq_ir::Window> {
+    fn visit_hatch_mut(&mut self, _rewriter: &mut HatchRewriter<'_>) {}
 }
 
 /// The same pairing in a deed's own declarations (a `PayloadDecl`'s value, clauses), so the single
 /// and the whole export both carry it.
-pub fn pair_side<T: serde::Serialize + serde::de::DeserializeOwned>(x: &mut T, pairs: &std::collections::BTreeMap<mithaq_ir::FnId, Vec<usize>>) {
+pub fn pair_side<T: PairSideTarget>(x: &mut T, pairs: &std::collections::BTreeMap<mithaq_ir::FnId, Vec<usize>>) {
     if pairs.is_empty() {
         return;
     }
-    let mut js = serde_json::to_value(&*x).expect("a declaration as JSON");
-    let pos: std::collections::BTreeMap<u64, BTreeSet<usize>> = pairs.iter().map(|(f, v)| (*f as u64, v.iter().copied().collect())).collect();
-    rewrite_json(&mut js, &pos);
-    *x = serde_json::from_value(js).expect("the declaration back");
+    let pos: std::collections::BTreeMap<mithaq_ir::FnId, BTreeSet<usize>> =
+        pairs.iter().map(|(f, v)| (*f, v.iter().copied().collect())).collect();
+    let mut rewriter = HatchRewriter { pos: &pos };
+    x.visit_hatch_mut(&mut rewriter);
 }
 
-fn rewrite_json(js: &mut serde_json::Value, pos: &std::collections::BTreeMap<u64, BTreeSet<usize>>) {
-    use serde_json::Value as J;
-    fn val(j: &J) -> Val {
-        serde_json::from_value(j.clone()).expect("a Val")
-    }
-    fn holds_of(v: &Val) -> Val {
-        match v {
-            Val::Ite { cond, t, f } => {
-                let (t, f) = (holds_of(t), holds_of(f));
-                if t == f { t } else { Val::Ite { cond: cond.clone(), t: Box::new(t), f: Box::new(f) } }
+pub struct HatchRewriter<'a> {
+    pos: &'a std::collections::BTreeMap<mithaq_ir::FnId, BTreeSet<usize>>,
+}
+
+impl mithaq_ir::VisitMut for HatchRewriter<'_> {
+    fn visit_val_mut(&mut self, val: &mut Val) {
+        fn holds_of(v: &Val) -> Val {
+            match v {
+                Val::Ite { cond, t, f } => {
+                    let (t, f) = (holds_of(t), holds_of(f));
+                    if t == f { t } else { Val::Ite { cond: cond.clone(), t: Box::new(t), f: Box::new(f) } }
+                }
+                Val::Atom { a } => Val::Holds { a: a.clone() },
+                v if first_row(v).is_some() => {
+                    let (read, field) = first_row(v).unwrap();
+                    Val::Holds { a: Atom::Fact { read, field } }
+                }
+                _ => Val::constant(1),
             }
-            Val::Atom { a } => Val::Holds { a: a.clone() },
-            v if first_row(v).is_some() => {
-                let (read, field) = first_row(v).unwrap();
-                Val::Holds { a: Atom::Fact { read, field } }
+        }
+        fn guarded(v: &Val) -> Val {
+            match v {
+                Val::Atom { a } => Val::Ite { cond: Box::new(Pred::Holds { a: a.clone() }), t: Box::new(v.clone()), f: Box::new(Val::constant(0)) },
+                v if first_row(v).is_some() => {
+                    let (read, field) = first_row(v).unwrap();
+                    Val::Ite { cond: Box::new(Pred::Holds { a: Atom::Fact { read, field } }), t: Box::new(v.clone()), f: Box::new(Val::constant(0)) }
+                }
+                Val::Ite { cond, t, f } => Val::Ite { cond: cond.clone(), t: Box::new(guarded(t)), f: Box::new(guarded(f)) },
+                o => o.clone(),
             }
-            _ => Val::constant(1),
         }
-    }
-    fn guarded(v: &Val) -> Val {
-        match v {
-            Val::Atom { a } => Val::Ite { cond: Box::new(Pred::Holds { a: a.clone() }), t: Box::new(v.clone()), f: Box::new(Val::constant(0)) },
-            v if first_row(v).is_some() => {
-                let (read, field) = first_row(v).unwrap();
-                Val::Ite { cond: Box::new(Pred::Holds { a: Atom::Fact { read, field } }), t: Box::new(v.clone()), f: Box::new(Val::constant(0)) }
-            }
-            Val::Ite { cond, t, f } => Val::Ite { cond: cond.clone(), t: Box::new(guarded(t)), f: Box::new(guarded(f)) },
-            o => o.clone(),
-        }
-    }
-    fn rewrite(v: &mut J, pos: &std::collections::BTreeMap<u64, BTreeSet<usize>>) {
-        match v {
-            J::Object(m) => m.values_mut().for_each(|x| rewrite(x, pos)),
-            J::Array(xs) => xs.iter_mut().for_each(|x| rewrite(x, pos)),
-            _ => {}
-        }
-        let Some((f, base, args)) = call_args(v) else { return };
-        let Some(ps) = pos.get(&f) else { return };
-        let mut out = Vec::new();
-        for (i, a) in args.iter().enumerate() {
+        mithaq_ir::visit::walk_val_mut(self, val);
+        let (fn_id, base, args) = match val {
+            Val::Apply { fn_id, args } => (*fn_id, 0usize, args),
+            Val::OpaqueFold { fn_id, sources, args, .. } => (*fn_id, sources.len(), args),
+            _ => return,
+        };
+        let Some(ps) = self.pos.get(&fn_id) else { return };
+        let mut out = Vec::with_capacity(args.len());
+        for (i, a) in std::mem::take(args).into_iter().enumerate() {
             if ps.contains(&(base + i)) {
-                let x = val(a);
-                out.push(serde_json::to_value(guarded(&x)).unwrap());
-                out.push(serde_json::to_value(holds_of(&x)).unwrap());
+                out.push(guarded(&a));
+                out.push(holds_of(&a));
             } else {
-                out.push(a.clone());
+                out.push(a);
             }
         }
-        v["args"] = J::Array(out);
+        *args = out;
     }
-    rewrite(js, pos);
 }
 
 /// The ids a request makes present: its own value names that do not end in the `?` the `#[request]`
@@ -821,30 +919,28 @@ fn hoist(p: &mut Pred, want: &G) {
 
 /// The (read, field) atoms the writes read (a `fact`, a first row's field).
 fn read_atoms(ws: &[Write]) -> G {
-    fn rec(j: &serde_json::Value, out: &mut G) {
-        match j {
-            serde_json::Value::Object(m) => {
-                fn tag(x: &serde_json::Value) -> Option<&str> {
-                    x.get("tag").and_then(|t| t.as_str())
+    use mithaq_ir::{visit::walk_val, Visit};
+    struct AtomCollector(G);
+    impl Visit for AtomCollector {
+        fn visit_val(&mut self, val: &Val) {
+            match val {
+                Val::Atom { a: Atom::Fact { read, field } } => {
+                    self.0.insert((*read, *field));
                 }
-                fn n(x: &serde_json::Value, k: &str) -> Option<i64> {
-                    x.get(k).and_then(|t| t.as_i64())
+                v => {
+                    if let Some(rf) = first_row(v) {
+                        self.0.insert(rf);
+                    }
                 }
-                let at = match tag(j) {
-                    Some("atom") if tag(&j["a"]) == Some("fact") => n(&j["a"], "read").zip(n(&j["a"], "field")),
-                    Some("orderStatistic") if tag(&j["source"]) == Some("top") && tag(&j["op"]) == Some("nth") && j["op"]["index"] == serde_json::json!({"tag": "const", "n": 0}) => n(&j["source"], "read").zip(n(j, "field")),
-                    _ => None,
-                };
-                out.extend(at.map(|(r, f)| (r as ReadId, f as FieldId)));
-                m.values().for_each(|x| rec(x, out));
             }
-            serde_json::Value::Array(xs) => xs.iter().for_each(|x| rec(x, out)),
-            _ => {}
+            walk_val(self, val);
         }
     }
-    let mut out = G::new();
-    rec(&serde_json::to_value(ws).expect("writes as JSON"), &mut out);
-    out
+    let mut c = AtomCollector(G::new());
+    for w in ws {
+        c.visit_write(w);
+    }
+    c.0
 }
 
 fn hoist_writes(ws: &mut [Write]) {
@@ -1099,22 +1195,19 @@ pub fn guard_pick_deletes(deed: &mut Deed) -> usize {
 /// it: a `when` gains `found(read)` in its condition; in any other list (the deed's, a case's, an
 /// `each`'s body) each write is wrapped in `when found(read)`. Returns the reads guarded.
 pub fn expected_found(deed: &mut Deed) -> Vec<ReadId> {
-    fn found_reads(v: &serde_json::Value, out: &mut BTreeSet<u64>) {
-        match v {
-            serde_json::Value::Object(m) => {
-                if m.get("tag").and_then(|t| t.as_str()) == Some("found") {
-                    if let Some(r) = m.get("source").filter(|s| s.get("tag").and_then(|t| t.as_str()) == Some("top")).and_then(|s| s.get("read")).and_then(|r| r.as_u64()) {
-                        out.insert(r);
-                    }
-                }
-                m.values().for_each(|x| found_reads(x, out));
+    use mithaq_ir::{visit::walk_pred, ReadSource, Visit};
+    struct FoundReads(BTreeSet<u64>);
+    impl Visit for FoundReads {
+        fn visit_pred(&mut self, pred: &Pred) {
+            if let Pred::Found { source: ReadSource::Top { read } } = pred {
+                self.0.insert(*read);
             }
-            serde_json::Value::Array(a) => a.iter().for_each(|x| found_reads(x, out)),
-            _ => {}
+            walk_pred(self, pred);
         }
     }
-    let mut asked = BTreeSet::new();
-    found_reads(&serde_json::to_value(&*deed).unwrap_or_default(), &mut asked);
+    let mut asked = FoundReads(BTreeSet::new());
+    asked.visit_deed(deed);
+    let asked = asked.0;
     // each dependent input as the value it stands for
     let subs: Vec<(Val, Val)> = deed.staged.iter().map(|s| (Val::Atom { a: Atom::Input { field: s.input } }, mithaq_ir::dependent_value(s))).collect();
     fn norm(v: &Val, subs: &[(Val, Val)]) -> Val {

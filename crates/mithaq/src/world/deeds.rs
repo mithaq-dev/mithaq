@@ -160,7 +160,7 @@ pub trait Deed: Named + DeedRequest {
     fn policies() -> Vec<MarkPolicy> {
         vec![]
     }
-    /// Write sites recorded by `#[deed]` / `#[deed_part]`.
+    /// Write sites recorded by `#[deed]` / `#[deed_fn]`.
     fn sites() -> Vec<&'static Site>;
     /// Executes the deed's decision logic against `world`.
     fn decide(&self, world: &World<Self>) -> Result<Self::Answer, Self::Rejection>;

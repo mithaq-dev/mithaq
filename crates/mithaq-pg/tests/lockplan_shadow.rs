@@ -267,10 +267,7 @@ fn s3_why(ix: &mithaq_planner::Index, dep: &Deployment, store: &dyn mithaq_plann
 }
 
 fn checker() -> Option<std::path::PathBuf> {
-    std::env::var_os("MITHAQ_CHECK").map(std::path::PathBuf::from).filter(|p| p.is_file()).or_else(|| {
-        let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lean/.lake/build/bin/mithaq-check");
-        p.is_file().then_some(p)
-    })
+    mithaq_cli::checker_path()
 }
 
 /// `mithaq-check batch --all` on items; each item's verdict line.

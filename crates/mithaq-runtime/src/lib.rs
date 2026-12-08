@@ -523,7 +523,7 @@ pub mod prog;
 pub mod relay;
 pub mod store;
 
-pub use app::{prelude, Fault, InMemoryStore, MemoryApp, Seed};
+pub use app::{prelude, Fault, FaultDetail, FaultKind, InMemoryStore, MemoryApp, Seed};
 
 /// The refusal a landing's clause answers: the variant the deed's `#[refuses(G)]` names for a
 /// guarantee raising `code` (built from the trait, never from the code's text); else a pool's take,

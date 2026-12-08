@@ -30,7 +30,7 @@
 //! fixed fields. A deed with no claim that copies from such a lookup is exported `locked` with no lock,
 //! so Lean's found-lookup route (`lookupWriteAt` / `lookupRouteAt`) keeps it (`insert_only_found`).
 
-use mithaq_ir::{Atom, BinOp, Claim, ClaimOwner, Design, FieldId, GroupingSpec, Items, KindId, ListSpec, Pred, Val};
+use mithaq_ir::{Atom, BinOp, Design, FieldId, GroupingSpec, Items, KindId, ListSpec, Pred, Val};
 
 use crate::export::env::SharedIds;
 use crate::Index;
@@ -95,8 +95,8 @@ fn key_presence(p: &mut Pred, locked: &[Lookup], l: Option<&ListSpec>) {
     }
 }
 
-/// Adds each deed's per-item lookup locks (shared, `byKey`); returns `deed i: kind perItem [parts]`
-/// per lock added.
+/// Rewrites presence-only per-item lookups (`follow k[key] all []` -> `all [?s0.-1]`) where
+/// `lockplan` holds the kind per item; claims themselves are owned by `lockplan`.
 pub fn apply(design: &mut Design, shared: &SharedIds, ix: &Index) -> Vec<String> {
     let name = |k: KindId| shared.kinds.iter().find(|(_, x)| **x == k).map(|(n, _)| n.clone());
     let mut done = Vec::new();
@@ -112,19 +112,16 @@ pub fn apply(design: &mut Design, shared: &SharedIds, ix: &Index) -> Vec<String>
                 continue;
             }
             let Some(kind) = design.kinds.iter().find(|x| x.kind == k) else { continue };
-            let Some(g) = kind.groupings.iter().position(|g| matches!(g, GroupingSpec::ByKey)) else { continue };
-            let c = Claim { arena: kind.arena, kind: k, grouping: g as u64, owner: ClaimOwner::PerItem { list: l.clone(), parts: w.clone() }, shared: true, fields: None, intent: false, row_on_found: false };
-            if !design.deeds[di].protections.pessimistic.contains(&c) {
-                design.deeds[di].protections.pessimistic.push(c);
-                done.push(format!("deed {di}: {kn} perItem {w:?}"));
+            if !kind.groupings.iter().any(|g| matches!(g, GroupingSpec::ByKey)) {
+                continue;
             }
+            done.push(format!("deed {di}: {kn} perItem {w:?}"));
             locked.push((l, k, w));
         }
         if locked.is_empty() {
             continue;
         }
         let d = &mut design.deeds[di];
-        d.claimed = true;
         d.premises.iter_mut().for_each(|p| key_presence(&mut p.holds, &locked, None));
     }
     done

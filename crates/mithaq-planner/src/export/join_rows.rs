@@ -25,7 +25,7 @@
 //! 3. `k` is `row_held` (`Index::row_held`), has a `byKey` grouping, and the deed writes no record
 //!    of it.
 
-use mithaq_ir::{Atom, Claim, ClaimOwner, CmpOp, Design, FieldId, GroupingSpec, Items, Join, KindId, OrderStatisticOp, Pred, Query, ReadId, ReadSource, Val, Write};
+use mithaq_ir::{Atom, ClaimOwner, CmpOp, Design, FieldId, GroupingSpec, Items, Join, KindId, OrderStatisticOp, Pred, Query, ReadId, ReadSource, Val, Write};
 
 use crate::export::env::SharedIds;
 use crate::export::expr::shift_val_slots;
@@ -51,7 +51,30 @@ fn joined(v: &Val) -> Option<(KindId, FieldId, FieldId)> {
 
 /// Whether `v` reads a record inline (any other `orderStatistic`, aggregate, fold or scan).
 fn reads_inline(v: &Val) -> bool {
-    serde_json::to_string(v).is_ok_and(|s| s.contains("\"scan\"") || s.contains("\"top\""))
+    use mithaq_ir::{
+        visit::{walk_query, walk_read_source},
+        Visit,
+    };
+    struct HasInlineRead(bool);
+    impl Visit for HasInlineRead {
+        fn visit_query(&mut self, query: &Query) {
+            if matches!(query, Query::Scan { .. }) {
+                self.0 = true;
+                return;
+            }
+            walk_query(self, query);
+        }
+        fn visit_read_source(&mut self, source: &ReadSource) {
+            if matches!(source, ReadSource::Top { .. }) {
+                self.0 = true;
+                return;
+            }
+            walk_read_source(self, source);
+        }
+    }
+    let mut h = HasInlineRead(false);
+    h.visit_val(v);
+    h.0
 }
 
 /// The join form of an each's insert body: `(k, w, body)`, or `None` where the body is not one.
@@ -83,8 +106,8 @@ fn as_join(body: &[Write]) -> Option<(KindId, FieldId, Vec<Write>)> {
     Some((k, w, out))
 }
 
-/// Rewrites each deed's joined inserts and adds their `perRow` locks; returns `deed i: kind perRow
-/// read z [w]` per lock added.
+/// Rewrites each deed's joined inserts into `Write::Each` with `joins` (their `perRow` locks are
+/// owned by `lockplan`); returns `deed i: kind perRow read z [w]` per rewrite.
 pub fn apply(design: &mut Design, shared: &SharedIds, ix: &Index) -> Vec<String> {
     let name = |k: KindId| shared.kinds.iter().find(|(_, x)| **x == k).map(|(n, _)| n.clone());
     let mut done = Vec::new();
@@ -108,14 +131,11 @@ pub fn apply(design: &mut Design, shared: &SharedIds, ix: &Index) -> Vec<String>
                 continue;
             }
             let Some(kind) = design.kinds.iter().find(|x| x.kind == k) else { continue };
-            let Some(g) = kind.groupings.iter().position(|g| matches!(g, GroupingSpec::ByKey)) else { continue };
-            let c = Claim { arena: kind.arena, kind: k, grouping: g as u64, owner: ClaimOwner::PerRow { read: z, vals: vec![Val::slot(0, w)] }, shared: true, fields: None, intent: false, row_on_found: false };
+            if !kind.groupings.iter().any(|g| matches!(g, GroupingSpec::ByKey)) {
+                continue;
+            }
             let d = &mut design.deeds[di];
             d.writes[wi] = Write::Each { items: Items::Source { s: ReadSource::Top { read: z } }, joins: vec![Join { source: ReadSource::Query { q: Box::new(Query::Scan { kind: k, when: None }) }, on: vec![(-1, Val::slot(0, w))] }], cond: None, body };
-            if !d.protections.pessimistic.contains(&c) {
-                d.protections.pessimistic.push(c);
-            }
-            d.claimed = true;
             done.push(format!("deed {di}: {kn} perRow read {z} [{w}]"));
         }
     }

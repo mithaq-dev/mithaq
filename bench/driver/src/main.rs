@@ -26,7 +26,7 @@ const USAGE: &str = "usage: mithaq-bench [--scenario cloud|flash-sale|hot-cap] [
   modes: ref-naive ref-for-update ref-serializable mithaq-planned mithaq-locking mithaq-serializable mithaq-unprotected
   modes of hot-cap: ref-naive ref-for-update ref-serializable mithaq-planned mithaq-pool mithaq-unprotected
   With DATABASE_URL set, runs in that database and DROPS the venue desk's tables there first.
-  Otherwise starts a private durable Postgres under target/bench-pgdata and deletes it afterwards.";
+  Otherwise starts a private durable Postgres in a temporary directory and deletes it afterwards.";
 
 const ALL_MODES: &[&str] = &["ref-naive", "ref-for-update", "ref-serializable", "mithaq-planned", "mithaq-locking", "mithaq-serializable", "mithaq-unprotected"];
 
@@ -118,8 +118,16 @@ struct Opts {
     parts: usize,
 }
 
-fn opts() -> Result<Opts, String> {
+enum ParsedOpts {
+    Help,
+    Run(Opts),
+}
+
+fn opts() -> Result<ParsedOpts, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        return Ok(ParsedOpts::Help);
+    }
     // the scenario first: its workers and round trip are the defaults the other flags change
     let scenario = match args.iter().position(|a| a == "--scenario").map(|i| args.get(i + 1).map(String::as_str)) {
         None | Some(Some("cloud")) => CLOUD,
@@ -128,7 +136,8 @@ fn opts() -> Result<Opts, String> {
         Some(other) => return Err(format!("--scenario is cloud, flash-sale or hot-cap, not {}", other.unwrap_or("nothing"))),
     };
     let modes = if scenario.name == HOT_CAP.name { hot_cap::MODES } else { ALL_MODES };
-    let mut o = Opts { scenario, seconds: 10, warmup: 2, workers: scenario.workers, rtt: Duration::from_micros(scenario.rtt_us), modes: modes.iter().map(|s| s.to_string()).collect(), port: 55442, parts: 16 };
+    let mut explicit_port: Option<u16> = None;
+    let mut o = Opts { scenario, seconds: 10, warmup: 2, workers: scenario.workers, rtt: Duration::from_micros(scenario.rtt_us), modes: modes.iter().map(|s| s.to_string()).collect(), port: 0, parts: 16 };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut num = || it.next().and_then(|v| v.parse::<u64>().ok()).ok_or(format!("{a} needs a number"));
@@ -140,7 +149,7 @@ fn opts() -> Result<Opts, String> {
             "--warmup" => o.warmup = num()?,
             "--workers" => o.workers = num()? as usize,
             "--rtt-us" => o.rtt = Duration::from_micros(num()?),
-            "--port" => o.port = num()? as u16,
+            "--port" => explicit_port = Some(num()? as u16),
             "--cap" => o.scenario.first_coupon_cap = num()?.max(1) as i64,
             "--parts" => o.parts = num()?.max(1) as usize,
             "--modes" => {
@@ -152,7 +161,8 @@ fn opts() -> Result<Opts, String> {
             _ => return Err(format!("unknown argument {a}")),
         }
     }
-    Ok(o)
+    o.port = explicit_port.unwrap_or_else(mithaq_pg::pg_process::free_port);
+    Ok(ParsedOpts::Run(o))
 }
 
 /// xorshift64*: a load generator needs no better, and no dependency.
@@ -383,18 +393,32 @@ fn percentile(sorted: &[u32], p: f64) -> f64 {
 
 fn main() -> std::process::ExitCode {
     let o = match opts() {
-        Ok(o) => o,
+        Ok(ParsedOpts::Help) => {
+            println!("{USAGE}");
+            return std::process::ExitCode::SUCCESS;
+        }
+        Ok(ParsedOpts::Run(o)) => o,
         Err(e) => {
             eprintln!("mithaq-bench: {e}\n{USAGE}");
             return std::process::ExitCode::from(2);
         }
     };
+    struct DirCleanup(Option<PathBuf>);
+    impl Drop for DirCleanup {
+        fn drop(&mut self) {
+            if let Some(dir) = self.0.take() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
     let external = std::env::var("DATABASE_URL").ok();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/bench-pgdata");
-    let pg = external.is_none().then(|| {
-        std::fs::create_dir_all(&root).expect("create target/bench-pgdata");
-        Pg::start(&root.canonicalize().expect("the data directory"), o.port, true)
+    let root = std::env::temp_dir().join(format!("mithaq-bench-pg-{}", std::process::id()));
+    let _cleanup = external.is_none().then(|| {
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create bench temporary data directory");
+        DirCleanup(Some(root.clone()))
     });
+    let pg = external.is_none().then(|| Pg::start(&root.canonicalize().expect("the data directory"), o.port, true));
     if o.scenario.name == HOT_CAP.name {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hot_cap::run(&o, pg.as_ref(), external.as_deref())));
         if let Some(pg) = &pg {

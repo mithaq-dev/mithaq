@@ -1689,7 +1689,7 @@ fn val_has_free_slots(v: &Val, active: u64) -> bool {
         Val::Among { source, v } => {
             source_has_free_slots(source, active) || val_has_free_slots(v, active)
         }
-        Val::ListFold { joins, body, .. } => {
+        Val::ListFold { joins, body, extra, .. } => {
             let mut cur = active + 1;
             for j in joins {
                 if source_has_free_slots(&j.source, cur)
@@ -1699,7 +1699,7 @@ fn val_has_free_slots(v: &Val, active: u64) -> bool {
                 }
                 cur += 1;
             }
-            val_has_free_slots(body, cur)
+            val_has_free_slots(body, cur) || extra.iter().any(|x| val_has_free_slots(x, cur))
         }
     }
 }
@@ -1747,5 +1747,32 @@ fn pred_has_free_slots(p: &Pred, active: u64) -> bool {
             }
             pred_has_free_slots(body, cur)
         }
+    }
+}
+
+#[cfg(test)]
+mod list_fold_extra_tests {
+    use super::*;
+
+    #[test]
+    fn val_has_free_slots_walks_list_fold_extra() {
+        let list = mithaq_ir::ListSpec { count: 0, base: 100, width: 1 };
+        let closed = Val::ListFold {
+            list: list.clone(),
+            joins: vec![],
+            body: Box::new(Val::slot(0, 0)),
+            summary: None,
+            extra: vec![Val::slot(0, 1)],
+        };
+        assert!(!val_has_free_slots(&closed, 0));
+
+        let free_in_extra = Val::ListFold {
+            list,
+            joins: vec![],
+            body: Box::new(Val::slot(0, 0)),
+            summary: None,
+            extra: vec![Val::slot(1, 0)],
+        };
+        assert!(val_has_free_slots(&free_in_extra, 0));
     }
 }

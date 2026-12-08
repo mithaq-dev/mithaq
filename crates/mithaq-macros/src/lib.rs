@@ -362,12 +362,18 @@ pub fn app(input: TokenStream) -> TokenStream {
 }
 
 /// Derives `Stored` (plus `Request`, `Answer`, `HasSym`, and equality/ordering operators) for a
-/// single-field domain newtype wrapping `i64`, `String`, or `Instant`.
+/// single-field domain newtype wrapping `i64`, `String`, `Instant`, or `uuid::Uuid` (with
+/// `mithaq`'s `uuid` feature).
+///
+/// A plain `String` newtype defaults to `Ty::Text` (regular text column). Mark it `#[stored(key)]`
+/// (or `#[stored(uuid)]` / `#[stored(fresh)]`) when it maps to a PostgreSQL `uuid` key column.
 ///
 /// # Optional `#[stored(..)]` flags
 ///
 /// - `#[stored(fresh)]`: marks an id type whose callers mint a fresh, never-reused id per insert
-///   (required for `#[kind(.., ids = fresh)]`).
+///   (required for `#[kind(.., ids = fresh)]`; implies `Ty::Key` on `String` newtypes).
+/// - `#[stored(key)]` / `#[stored(uuid)]`: marks a `String` newtype as a PostgreSQL `uuid` key
+///   (`Ty::Key`) without implying `FreshId`.
 /// - `#[stored(ordered)]`: implements `Ordered`, enabling `<`, `<=`, `>`, `>=`, `.min()`, `.max()`
 ///   (for `i64` or `Instant` newtypes).
 /// - `#[stored(arithmetic)]`: implies `ordered` and implements `Arithmetic`, enabling `+`, `-`,

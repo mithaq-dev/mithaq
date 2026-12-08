@@ -73,6 +73,8 @@ macro_rules! scalar_answer {
 }
 
 scalar_answer!(i64, bool, String, Instant);
+#[cfg(feature = "uuid")]
+scalar_answer!(uuid::Uuid);
 
 /// An absent value (`None` built in the deed, a literal null) answers nothing, as a 0.1 `Option`
 /// answer does: the tracer asked whether it is there, a question of the decision.

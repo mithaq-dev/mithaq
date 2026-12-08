@@ -1,22 +1,22 @@
 ## whole
 deed open_wallet
-  Claim { arena: 0, kind: 17, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 1, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
 deed top_up_wallet
-  Claim { arena: 0, kind: 17, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 1, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
 deed book_room
-  Claim { arena: 0, kind: 19, grouping: 1, owner: Values { vals: [Atom { a: Input { field: 2 } }, Atom { a: Input { field: 1 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 19, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 18, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 1 } }] }, shared: true, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 17, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 3 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 20, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 4 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: Values { vals: [Atom { a: Input { field: 2 } }, Atom { a: Input { field: 1 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 4, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 3, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 1 } }] }, shared: true, fields: None, intent: false }
+  Claim { arena: 0, kind: 1, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 3 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 5, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 4 } }] }, shared: false, fields: None, intent: false }
 deed cancel_booking
-  Claim { arena: 0, kind: 19, grouping: 1, owner: GroupOf { kind: 19, key: Atom { a: Input { field: 0 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 19, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 17, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 2 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 20, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 1 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: GroupOf { kind: 4, key: Atom { a: Input { field: 0 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 4, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 1, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 2 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 5, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 1 } }] }, shared: false, fields: None, intent: false }
 deed set_coupon_cap
-  Claim { arena: 0, kind: 20, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 5, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
 deed set_room_open
-  Claim { arena: 0, kind: 18, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 3, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
 deed room_schedule
-  Claim { arena: 0, kind: 19, grouping: 1, owner: Values { vals: [Atom { a: Input { field: 1 } }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: Values { vals: [Atom { a: Input { field: 1 } }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }

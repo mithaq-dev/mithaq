@@ -13,7 +13,7 @@ fn claim(fields: Option<Vec<i64>>) -> Claim {
         grouping: 0,
         owner: ClaimOwner::Values { vals: Vec::new() },
         shared: false,
-        fields, intent: false, row_on_found: false
+        fields, intent: false,
     }
 }
 
@@ -303,4 +303,50 @@ fn a_control_of_one_deed_of_a_whole_design_leaves_the_others() {
     let mut sneak = locks.clone();
     sneak.design.deeds[0].writes.clear();
     assert!(audit_control(&base, &sneak).unwrap_err().contains("other deeds"));
+}
+
+#[test]
+fn audit_control_catches_hidden_sagas_bounds_folds_tombs_predicates_answers_and_deed_fields() {
+    use mithaq_ir::ir::{
+        AggregateOp, Answers, ArenaPredicate, CmpOp, Ends, EndsAs, FoldOther, GroupFold,
+        OnRejection, PredicateTrust, RecordBound, Saga, TombDecl, Unreached,
+    };
+    let base = rich();
+    let cs = generate_controls("d", 0, &base);
+    let c = find(&cs, "without its validation");
+
+    let sample_saga = || Saga {
+        outbox: 0,
+        name: 1,
+        kind: 0,
+        mark: false,
+        lease: 1000,
+        unreached: Unreached::None,
+        on_rejection: OnRejection::None,
+        open: None,
+        ends_when_step_lands: false,
+        if_version: None,
+    };
+
+    let tweaks: Vec<(&str, Box<dyn Fn(&mut Design)>)> = vec![
+        ("sagas", Box::new(move |d| d.sagas.push(sample_saga()))),
+        ("record bounds", Box::new(|d| d.record_bounds.push(RecordBound { kind: 0, terms: vec![], rels: vec![] }))),
+        ("group folds", Box::new(|d| d.group_folds.push(GroupFold { kind: 0, grouping: 0, fold: AggregateOp::Count, rel: CmpOp::Le, other: FoldOther::Const { n: 1 } }))),
+        ("tombs", Box::new(|d| d.tombs.push(TombDecl { kind: 0, tomb: 1, exempt: vec![] }))),
+        ("arena predicates", Box::new(|d| d.arena_predicates.push(ArenaPredicate { id: "p".into(), arena: 0, kinds: vec![0], label: "l".into(), trust: PredicateTrust::StoreAssumed { mechanism: "check".into() }, code: None }))),
+        ("arenas", Box::new(|d| d.arenas[0].answers = Some(Answers { kind: 0, lifetime: 60 }))),
+        ("deed sagas", Box::new(move |d| d.deeds[0].sagas.push(sample_saga()))),
+        ("deed ends", Box::new(|d| d.deeds[0].ends = Some(Ends { saga: 1, as_: EndsAs::Completion }))),
+        ("deed key", Box::new(|d| d.deeds[0].key = Some(0))),
+    ];
+
+    for (expected, tweak) in tweaks {
+        let mut bad = c.clone();
+        tweak(&mut bad.design);
+        let err = audit_control(&base, &bad).unwrap_err();
+        assert!(
+            err.contains(expected),
+            "expected audit_control error to mention {expected:?}, got: {err}"
+        );
+    }
 }

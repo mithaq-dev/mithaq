@@ -25,7 +25,7 @@ use mithaq::inspect::Value;
 use mithaq::prelude::*;
 use mithaq_objects::object_store::PutPayload;
 use mithaq_objects::Objects;
-use mithaq_pg::pg::{Pg, Pool};
+use mithaq_pg::pg::{Pg, Pool, TempPg};
 use mithaq_pg::PostgresStore;
 use mithaq_runtime::outside::{Answer, Fields, Landing, OutsideStore};
 
@@ -38,6 +38,7 @@ pub struct Shop;
 pub struct Media;
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+#[stored(key)]
 pub struct FileKey(pub String);
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
@@ -344,27 +345,17 @@ async fn scenarios(pg: &Pg, db_name: &str, objects: Objects<Media>) {
 
 #[test]
 fn files_go_through_the_relay_on_postgres() {
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
+    let Some(pg) = TempPg::try_start("objects-relay") else {
         return;
-    }
-    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("objects-relay-pg");
-    std::fs::create_dir_all(&root).unwrap();
-    let pg = Pg::start(&root.canonicalize().unwrap(), 55453, false);
+    };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        tokio::task::LocalSet::new().block_on(&rt, async {
-            scenarios(&pg, "objects_memory", Objects::in_memory()).await;
-            let dir = root.join("files");
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            scenarios(&pg, "objects_files", Objects::local(&dir).unwrap()).await;
-        });
-    }));
-    pg.stop();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
-    }
+    tokio::task::LocalSet::new().block_on(&rt, async {
+        scenarios(&pg, "objects_memory", Objects::in_memory()).await;
+        let dir = pg.root().join("files");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        scenarios(&pg, "objects_files", Objects::local(&dir).unwrap()).await;
+    });
 }
 
 /// Every deed of the design passes the checker in its whole design (skipped where `mithaq-check`

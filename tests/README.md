@@ -6,7 +6,7 @@ checker, and run them on Postgres.
 | crate | what it is | suite name |
 |---|---|---|
 | [`bench/`](bench) | classical benchmarks written as deeds: SmallBank, a courseware application, TPC-C. 15 deeds, 3 whole applications, 39 controls | `mithaq-classics` |
-| [`features/`](features) | feature cases: the smallest deeds that need one feature of the checker each, with their run on Postgres. 34 deeds, 11 whole applications, 85 controls | `mithaq-features` |
+| [`features/`](features) | feature cases: the smallest deeds that need one feature of the checker each, with their run on Postgres. 38 deeds, 12 whole applications, 95 controls | `mithaq-features` |
 | [`races/`](races) (`mithaq-races`) | forced-order race tests on the Postgres adapter: two requests driven into the interleaving that breaks check-then-act | — |
 
 The third conformance suite, the venue desk (`venue-desk`), lives in [`bench/mithaq-app`](../bench).

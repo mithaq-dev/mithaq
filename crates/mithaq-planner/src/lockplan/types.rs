@@ -176,8 +176,6 @@ pub struct PlannedLock {
     pub phase: LockPhase,
     pub store: StoreForm,
     pub exported: Exported,
-    /// Lean's `rowOnFound`.
-    pub row_on_found: bool,
     /// The traced paths whose landing takes it (a deed's plan is their union).
     pub branches: BTreeSet<usize>,
     pub role: Role,

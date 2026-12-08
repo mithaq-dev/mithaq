@@ -7,7 +7,7 @@
 Double-booked rooms, overspent coupons, and overdrawn wallets pass unit tests because tests run one request at a time. Mithaq moves concurrency verification into your build:
 
 - **Store-agnostic plain Rust:** write commands (*deeds*) over any store or arena (SQL databases, object stores, payment gateways, or custom adapters); Mithaq traces every branch and synthesizes locks, commit-time validations, or lock-free routes.
-- **Unbounded verification in milliseconds (zero SMT):** proves safety for *any* number of clients, records, and steps—unlike bounded model checkers (e.g. 3 clients, depth 10)—backed by **6,193 Lean 4 theorems**, with no solver timeouts or flaky seeds (**94 ms** across SmallBank, Courseware, and TPC-C).
+- **Unbounded verification in milliseconds (zero SMT):** proves safety for *any* number of clients, records, and steps—unlike bounded model checkers (e.g. 3 clients, depth 10)—backed by **6,258 Lean 4 theorems** ([what is proved vs. TCB](docs/FAQ.md#q7-proved-but-what-isnt-can-bugs-still-slip-through-outside-lean)), with no solver timeouts or flaky seeds (**94 ms** across SmallBank, Courseware, and TPC-C) and **no quadratic pairwise race-test matrix** (40 commands = 820 handler pairs checked automatically on every build).
 - **Fast Postgres execution (5×–15× vs. `FOR UPDATE`):** compiles every commit into one statement—zero locks held across network RTTs—plus opt-in sharded counters (`hooks::Pool`, up to **12,905 takes/s**).
 - **Build-time contention & zero-PII traces:** inspect waiting command pairs before deploy, and log lock waits, retries, and store trips while redacting request fields by default.
 
@@ -150,7 +150,7 @@ Measured on durable Postgres 18.7 (`fsync = on`, 64 concurrent workers, [full ta
 ```text
 your commands (Rust) ──trace & plan──▶ IR: reads, guards, writes, plan ──▶ mithaq-check (Lean 4) ──▶ ok / REFUSED
         │             (untrusted Rust)          (mithaq-ir 1.0)                     ▲
-        └── store execution ──▶ keeper (Postgres / SQLite / objects / gateways)     └── proved sound: 6,193 theorems
+        └── store execution ──▶ keeper (Postgres / SQLite / objects / gateways)     └── proved sound: 6,258 theorems
 ```
 
 Mithaq separates **optimization** from **soundness**:
@@ -171,7 +171,7 @@ A planner bug can hurt throughput or cause a refusal, but it can never pass a ra
 
 | Metric | Measured |
 |---|---|
-| Pure Lean 4 core (`Init`/`Std` only) | **314** modules · **45,993** constants · **6,193** public theorems |
+| Pure Lean 4 core (`Init`/`Std` only) | **334** modules · **6,258** public theorems ([TCB comparison](docs/FAQ.md#q7-proved-but-what-isnt-can-bugs-still-slip-through-outside-lean)) |
 | Proof hygiene | **0** `sorry` / `admit` / `native_decide` · axioms strictly `{propext, Quot.sound, Classical.choice}` |
 | Strategy & rule coverage | 3 protection families (**pessimistic**, **optimistic**, **structural**) · 8 orthogonal rule families |
 | Independent re-check | Lean's `leanchecker` + generated axiom audit before every release |
@@ -230,7 +230,7 @@ deed=redeem decided=case:ok landing=compiled attempts=1 trips=4 took=1981us lock
 deed=redeem decided=refused:Exhausted landing=- attempts=1 trips=1 took=55us locks=[] logged=[coupon:c1,amount:300]
 ```
 
-- **Per-call telemetry:** decision, landing path, attempts, store round trips (1 trip / 0 locks on refusal; 2 trips on steady-state Postgres commits after initial setup), and per-lock wait times.
+- **Per-call telemetry:** decision, landing path, attempts, store round trips (`trips=1` with 0 locks on refusal; `trips=4` on a connection's first call when auto-creating `land_<hash>` + `PREPARE`, dropping to steady-state **`trips=2`** on warm connections—1 read trip + 1 commit trip), and per-lock wait times.
 - **Zero-PII by default:** request fields are redacted unless explicitly opted in with `#[logged]`:
 
 ```rust
@@ -303,7 +303,7 @@ Hardware: Intel Core 5 210H (12 threads), NVMe SSD, Linux, PostgreSQL 18.7 (`fsy
 | Mithaq, single-record deed | 7.7 s | 650 | 0.2 s | 1,361 | 0 | 0 |
 | **Mithaq, `hooks::Pool` (16 parts)** | **1.0 s** | **4,868** | 0.6 s | 64 | **0** | **0** |
 
-- **Apples-to-apples (1 row):** holding the lock only during the commit gives **5.2×** (`650/s` vs. `125/s`; slowest take `0.2 s` vs. `38.9 s`).
+- **Apples-to-apples (1 row, starvation fix):** hand-written `SELECT … FOR UPDATE` suffered a **38.9 s** slowest-take starvation tail under unqueued Postgres row waiters; holding locks only at commit cuts that tail **194×** (`0.2 s` vs. `38.9 s`) and raises throughput **5.2×** (`650/s` vs. `125/s`).
 - **Opt-in sharding (`hooks::Pool`):** reaches **4,868 takes/s** at 16 parts (**7.5×** over Mithaq's single-row command) and **12,905 takes/s** at 64 parts, with an exact cap of 5,000.
 
 ### `mithaq-check` latency (medians of 31 runs)
@@ -313,7 +313,7 @@ Hardware: Intel Core 5 210H (12 threads), NVMe SSD, Linux, PostgreSQL 18.7 (`fsy
 | Binary size & startup | **10.0 MiB** native · **3 ms** startup | `mithaq-check --help` |
 | 3 whole applications (15 deeds: SmallBank, Courseware, TPC-C) | **96 ms** (`--all`: **94 ms**) | `mithaq-check batch --all < target/classics/whole.miq` |
 | 39 broken control variants (`--all`) | **1.1 s** | `mithaq-check batch --all < target/classics/controls.miq` |
-| Full release proof gate (build, `leanchecker`, axiom audit, 172 checks) | **5 m 26 s** clean · **94 s** cached | run on private Lean source before each release |
+| Full release proof gate (build, `leanchecker`, axiom audit, 187 checks) | **5 m 26 s** clean · **94 s** cached | run on private Lean source before each release |
 
 - **Caveat:** hand-written stored procedures or custom sharded SQL can match these numbers—Mithaq's value is synthesizing and proving them from plain Rust.
 - **Repeat variance:** reference runs shift as lock queues move (`cloud` repeat: `FOR UPDATE` 453, naive 189); Mithaq stayed within ~1% (`cloud` 4,824, `flash-sale` 1,991, `hot-cap` 5,439 / 5,478). See [bench/README.md](bench/README.md).
@@ -324,7 +324,7 @@ Hardware: Intel Core 5 210H (12 threads), NVMe SSD, Linux, PostgreSQL 18.7 (`fsy
 |---|---|
 | **Start Here** | [ONBOARDING.md](docs/ONBOARDING.md) (first command in 10 min, idioms, lock-free playbook) · [FAQ.md](docs/FAQ.md) (objections & trade-offs) · [CHECKER.md](docs/CHECKER.md) (install & platforms) · [COMPARED.md](docs/COMPARED.md) (vs. hand-written SQL, TLA+, SSI, Temporal) |
 | **Theory & Systems** | [ARCHITECTURE.md](docs/ARCHITECTURE.md) (Lean 4 core, 3-phase lock planner, 2-trip Postgres, TCB matrix) · [ASSUMPTIONS.md](docs/ASSUMPTIONS.md) (named store & relay hypotheses) · [MITHAQ-IR.md](docs/MITHAQ-IR.md) (`mithaq-ir 1.0` & checker CLI) · [ROADMAP-0.3.md](docs/ROADMAP-0.3.md) (0.2 limits & 0.3 plan) |
-| **Guides & Reference** | [MULTI-STORE-AND-OUTBOX.md](docs/MULTI-STORE-AND-OUTBOX.md) (gateways, webhooks, `mithaq-objects`, relay) · [KEEPERS-AND-ADAPTERS.md](docs/KEEPERS-AND-ADAPTERS.md) (`mithaq-pg`, `mithaq-sqlite`, custom keepers) · [PORTING-AND-GAP-REPORT.md](docs/PORTING-AND-GAP-REPORT.md) · [DESIGNING-FOR-MITHAQ.md](docs/DESIGNING-FOR-MITHAQ.md) · [TESTING.md](docs/TESTING.md) · [GLOSSARY.md](docs/GLOSSARY.md) |
+| **Guides & Reference** | [PRODUCTION-POSTGRES.md](docs/PRODUCTION-POSTGRES.md) (PgBouncer, TLS, `no_ddl`, `ReadPool`, relay ops, deploys) · [ERROR-HANDLING.md](docs/ERROR-HANDLING.md) (exhaustive refusals, `FaultKind`, `run_keyed`, RFC 9457) · [LISTEN-AND-NOTIFY.md](docs/LISTEN-AND-NOTIFY.md) (direct-URL `Listener`, reconnect catch-up, SSE hub) · [MULTI-STORE-AND-OUTBOX.md](docs/MULTI-STORE-AND-OUTBOX.md) (gateways, webhooks, `mithaq-objects`, relay) · [KEEPERS-AND-ADAPTERS.md](docs/KEEPERS-AND-ADAPTERS.md) (`mithaq-pg`, `mithaq-sqlite`, custom keepers) · [PORTING-AND-GAP-REPORT.md](docs/PORTING-AND-GAP-REPORT.md) · [DESIGNING-FOR-MITHAQ.md](docs/DESIGNING-FOR-MITHAQ.md) · [TESTING.md](docs/TESTING.md) · [GLOSSARY.md](docs/GLOSSARY.md) |
 
 ## License
 

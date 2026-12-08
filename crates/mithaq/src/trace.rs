@@ -185,7 +185,7 @@ pub(crate) fn binder<R>(kind: &str, depth: u32, at: &str, f: impl FnOnce() -> R,
     if mode() != Mode::Trace || depth == u32::MAX {
         return f();
     }
-    // ponytail: a fixed bound; tracing a nested selection costs about twice the one around it
+    // Fixed nesting bound: tracing each nested selection roughly doubles tracing cost.
     if BINDERS.with(|b| b.borrow().len()) >= MAX_NESTED_SELECTIONS {
         // named for the export (`NESTED_SELECTIONS`), then the run cut short: tracing deeper would
         // not end in time, or would overflow the stack

@@ -1526,8 +1526,9 @@ pub fn written_by_address(m: &Model, written: &[Option<Value>]) -> HashMap<usize
 pub fn owed_texts(m: &Model, dep: &mithaq_planner::Deployment) -> Vec<String> {
     let mut out = Vec::new();
     let vals = |v: &[(String, Expr)]| -> Vec<(String, Value)> { v.iter().filter_map(|(f, e)| e.val().map(|x| (f.clone(), x))).collect() };
+    let primary = crate::cx::primary_arena(dep);
     for w in &m.2 {
-        if dep.arena_of(w.write.kind()) == "Records" && !matches!(w.step, Step::Outbox { .. } | Step::Before) {
+        if dep.arena_of(w.write.kind()) == primary && !matches!(w.step, Step::Outbox { .. } | Step::Before) {
             continue;
         }
         let (key, fields) = match &w.write {
@@ -1778,7 +1779,7 @@ pub fn stand_ins(slots: &Slots, pinned: &dyn Fn(usize) -> bool, alt: bool, extra
         .collect();
     let mut keys: HashMap<String, Value> = HashMap::new();
     for i in 0..slots.vals.len() {
-        if slots.lists[i].is_none() && tag(&slots.vals[i]) == Tag::Uuid {
+        if slots.lists[i].is_none() && matches!(tag(&slots.vals[i]), Tag::Uuid | Tag::Int | Tag::Text) {
             keys.entry(format!("{:?}", slots.vals[i])).or_insert_with(|| out[i].clone());
         }
     }
@@ -1800,7 +1801,7 @@ pub fn stand_ins(slots: &Slots, pinned: &dyn Fn(usize) -> bool, alt: bool, extra
             let t = tag(it);
             let v = match t {
                 Tag::Null | Tag::False | Tag::True | Tag::Label(_) | Tag::List => it.clone(),
-                Tag::Uuid if keys.contains_key(&format!("{it:?}")) => {
+                Tag::Uuid | Tag::Int | Tag::Text if keys.contains_key(&format!("{it:?}")) => {
                     let v = keys[&format!("{it:?}")].clone();
                     marks.insert(format!("{v:?}"));
                     st.push(v);

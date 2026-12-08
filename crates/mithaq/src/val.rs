@@ -85,7 +85,7 @@ pub struct Val<T> {
     slot: u32,
     #[cfg(debug_assertions)]
     scope: u32,
-    _ty: PhantomData<fn() -> T>,
+    _ty: PhantomData<(*const (), fn() -> T)>,
 }
 
 /// A boolean condition value: composes lazily without asking the tracer until branched on via

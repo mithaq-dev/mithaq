@@ -5,6 +5,8 @@
 //! Needs `initdb`, `pg_ctl` and `psql` on `PATH`; skipped with a note when `initdb` is missing.
 
 use std::future::Future;
+use std::net::TcpListener;
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Barrier};
@@ -64,14 +66,37 @@ fn race(url: &str, cx: &Arc<Cx>, job: Job) -> Vec<Vec<Got>> {
     (0..ROUNDS).map(|r| per_worker.iter().map(|w| w.iter().nth(r).map(|g| Got { out: g.out.clone(), fault: g.fault.clone() }).unwrap()).collect()).collect()
 }
 
-fn cluster() -> Option<Pg> {
+struct TempPg {
+    pg: Pg,
+    root: PathBuf,
+}
+
+impl Deref for TempPg {
+    type Target = Pg;
+    fn deref(&self) -> &Pg {
+        &self.pg
+    }
+}
+
+impl Drop for TempPg {
+    fn drop(&mut self) {
+        self.pg.stop();
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn cluster() -> Option<TempPg> {
     if std::process::Command::new("initdb").arg("--version").output().is_err() {
         eprintln!("skipped: initdb is not on PATH");
         return None;
     }
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/venue-desk-pg");
+    let port = TcpListener::bind("127.0.0.1:0").expect("free local TCP port").local_addr().unwrap().port();
+    let root = std::env::temp_dir().join(format!("miq-pg-vd-races-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    Some(Pg::start(&root.canonicalize().unwrap(), 55441, false))
+    let canonical = root.canonicalize().unwrap();
+    let pg = Pg::start(&canonical, port, false);
+    Some(TempPg { pg, root: canonical })
 }
 
 /// Users 1 to `WORKERS`, each with a full wallet; one open hall; `extra` is more seed SQL.
@@ -212,28 +237,22 @@ fn cancel_and_book_with_the_same_wallet_and_coupon(pg: &Pg) {
 #[test]
 fn races_under_the_planned_strategy() {
     let Some(pg) = cluster() else { return };
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // VENUE_RACE=<fn name> runs one race only (with VENUE_STRATEGY=unprotected: the control)
-        let only = std::env::var("VENUE_RACE").ok();
-        let on = |n: &str| only.as_deref().map_or(true, |o| o == n);
-        if on("room") {
-            two_users_one_room_one_day(&pg);
-        }
-        if on("coupon") {
-            several_users_one_coupon_use(&pg);
-        }
-        if on("cap") {
-            a_booking_and_a_cap_change(&pg);
-        }
-        if on("cancel") {
-            the_same_booking_cancelled_twice(&pg);
-        }
-        if on("deadlock") {
-            cancel_and_book_with_the_same_wallet_and_coupon(&pg);
-        }
-    }));
-    pg.stop();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
+    // VENUE_RACE=<fn name> runs one race only (with VENUE_STRATEGY=unprotected: the control)
+    let only = std::env::var("VENUE_RACE").ok();
+    let on = |n: &str| only.as_deref().map_or(true, |o| o == n);
+    if on("room") {
+        two_users_one_room_one_day(&pg);
+    }
+    if on("coupon") {
+        several_users_one_coupon_use(&pg);
+    }
+    if on("cap") {
+        a_booking_and_a_cap_change(&pg);
+    }
+    if on("cancel") {
+        the_same_booking_cancelled_twice(&pg);
+    }
+    if on("deadlock") {
+        cancel_and_book_with_the_same_wallet_and_coupon(&pg);
     }
 }

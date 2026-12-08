@@ -16,8 +16,7 @@
 //! 3. **Lean's(a)–(e)**, re-checked deed-wide after marking (below); a deed that fails any of them
 //!    keeps none of its candidates marked.
 //!
-//! The deed-wide conditions are Lean's `proposalWellFormed`
-//! (`lean/Mithaq/Check/Isolation/Proposal.lean`), one for one:
+//! The deed-wide conditions match the checker's proposal well-formedness rules, one for one:
 //!
 //! * **(a)** shape: `.select` reading no other declared read (never `.byKey`), and **(e)**: every
 //!   field of it read in the preconditions, the writes or the outbox is the key (`-1`) or a fixed
@@ -119,7 +118,11 @@ fn val_has_every(v: &Val, z: ReadId) -> bool {
         Val::Bin { l, r, .. } => val_has_every(l, z) || val_has_every(r, z),
         Val::Apply { args, .. } => args.iter().any(|a| val_has_every(a, z)),
         Val::Among { v, .. } => val_has_every(v, z),
-        Val::ListFold { body, .. } => val_has_every(body, z),
+        Val::ListFold { joins, body, extra, .. } => {
+            joins.iter().any(|j| source_has_every(&j.source, z) || j.on.iter().any(|(_, v)| val_has_every(v, z)))
+                || val_has_every(body, z)
+                || extra.iter().any(|v| val_has_every(v, z))
+        }
         _ => false,
     }
 }
@@ -182,9 +185,7 @@ fn well_formed(d: &Design, j: usize) -> bool {
         return false;
     }
     // `dependent`
-    if dd.staged.iter().any(|s| {
-        is_proposal(dd, s.read) || s.source.as_ref().is_some_and(|v| any_proposal(dd, &mithaq_ir::reads_of_val(v)))
-    }) {
+    if dd.staged.iter().any(|s| staged_has_proposal(dd, s)) {
         return false;
     }
     // `validations`
@@ -231,6 +232,37 @@ fn read_kind_reads(spec: &ReadKind) -> BTreeSet<ReadId> {
 
 fn before_has_proposal(dd: &Deed, b: &mithaq_ir::BeforeMsg) -> bool {
     bundle_reads(b).iter().any(|z| is_proposal(dd, *z))
+}
+
+fn staged_has_proposal(dd: &Deed, s: &mithaq_ir::Staged) -> bool {
+    if let Some(v) = &s.source {
+        return any_proposal(dd, &mithaq_ir::reads_of_val(v));
+    }
+    if is_proposal(dd, s.read) {
+        return true;
+    }
+    match &s.pick {
+        None => false,
+        Some(mithaq_ir::PickOp::Order(mithaq_ir::OrderStatisticOp::Nth { index })) => {
+            any_proposal(dd, &mithaq_ir::reads_of_val(index))
+        }
+        Some(mithaq_ir::PickOp::Aggregate(agg)) => match agg {
+            mithaq_ir::AggregateOp::Count
+            | mithaq_ir::AggregateOp::Sum { .. }
+            | mithaq_ir::AggregateOp::Max { .. }
+            | mithaq_ir::AggregateOp::Min { .. } => false,
+            mithaq_ir::AggregateOp::SumJoined { joins, body } => {
+                any_proposal(dd, &mithaq_ir::reads_of_val(body))
+                    || joins.iter().any(|j| {
+                        let src_hit = match &j.source {
+                            ReadSource::Top { read } => is_proposal(dd, *read),
+                            ReadSource::Query { q } => any_proposal(dd, &mithaq_ir::reads_of_query(q)),
+                        };
+                        src_hit || j.on.iter().any(|(_, v)| any_proposal(dd, &mithaq_ir::reads_of_val(v)))
+                    })
+            }
+        },
+    }
 }
 
 fn bundle_reads(b: &mithaq_ir::BeforeMsg) -> BTreeSet<ReadId> {
@@ -381,6 +413,11 @@ fn fields_fixed(d: &Design, dd: &Deed, z: ReadId, kind: i64) -> bool {
     for w in dd.writes.iter().chain(&dd.owed) {
         uses_write(w, &mut Vec::new(), &mut used);
     }
+    for c in &dd.cases {
+        for w in c.writes.iter().chain(c.owed.iter().flatten()) {
+            uses_write(w, &mut Vec::new(), &mut used);
+        }
+    }
     // a proposal read must be used by the shape the marking rests on; Lean's
     // `fieldsOfRead` is `some` only then, and the deed-wide checks above ensure the shapes
     used.iter().filter(|(r, _)| *r == z).all(|(_, f)| kind_fixed(d, kind, *f))
@@ -410,7 +447,9 @@ fn uses_pred(p: &Pred, bind: &mut Vec<Option<ReadId>>, out: &mut Vec<(ReadId, Fi
         Pred::Found { source } | Pred::CountAtLeast { source, .. } => uses_source(source, bind, out),
         Pred::Follow { key, when, .. } => {
             uses_val(key, bind, out);
+            bind.push(None);
             uses_pred(when, bind, out);
+            bind.pop();
         }
         Pred::Diffs { key, terms, .. } => {
             uses_val(key, bind, out);
@@ -467,7 +506,9 @@ fn uses_query(q: &Query, bind: &mut Vec<Option<ReadId>>, out: &mut Vec<(ReadId, 
         }
         Query::Filter { inner, when } => {
             uses_query(inner, bind, out);
-            uses_pred(when, &mut bind.clone(), out);
+            bind.push(None);
+            uses_pred(when, bind, out);
+            bind.pop();
         }
         Query::AsWritten { inner, .. } => uses_query(inner, bind, out),
     }
@@ -550,13 +591,22 @@ fn uses_val(v: &Val, bind: &mut Vec<Option<ReadId>>, out: &mut Vec<(ReadId, Fiel
             }
             uses_val(v, bind, out);
         }
-        Val::ListFold { joins, body, .. } => {
+        Val::ListFold { joins, body, extra, .. } => {
+            bind.push(None);
             for j in joins {
+                uses_source(&j.source, bind, out);
                 for (_, v) in &j.on {
                     uses_val(v, bind, out);
                 }
+                bind.push(None);
             }
             uses_val(body, bind, out);
+            for v in extra {
+                uses_val(v, bind, out);
+            }
+            for _ in 0..=joins.len() {
+                bind.pop();
+            }
         }
         Val::Carries { read, field, .. } => out.push((*read, field.unwrap_or(-1))),
     }
@@ -610,6 +660,7 @@ fn uses_write(w: &Write, bind: &mut Vec<Option<ReadId>>, out: &mut Vec<(ReadId, 
                 uses_source(s, bind, out);
             }
             for j in joins {
+                uses_source(&j.source, bind, out);
                 for (_, v) in &j.on {
                     uses_val(v, bind, out);
                 }
@@ -768,7 +819,6 @@ mod tests {
             shared: false,
             fields: None,
             intent: false,
-            row_on_found: false,
         }];
         apply("test", &mut d);
         assert!(!d.deeds[0].reads[0].proposal);
@@ -794,4 +844,145 @@ mod tests {
         assert!(!d.deeds[0].reads[0].proposal);
     }
 
+    #[test]
+    fn list_fold_extra_and_join_source_are_walked() {
+        let list = mithaq_ir::ListSpec { count: 0, base: 100, width: 1 };
+        let fold_with_extra = Val::ListFold {
+            list: list.clone(),
+            joins: vec![mithaq_ir::Join {
+                source: ReadSource::Query {
+                    q: Box::new(Query::scan(
+                        20,
+                        Some(Pred::Cmp {
+                            l: Box::new(Val::fact(0, 1)),
+                            op: mithaq_ir::CmpOp::Eq,
+                            r: Box::new(Val::constant(1)),
+                        }),
+                    )),
+                },
+                on: vec![],
+            }],
+            body: Box::new(Val::constant(0)),
+            summary: None,
+            extra: vec![Val::fact(1, 2)],
+        };
+        let mut out = Vec::new();
+        uses_val(&fold_with_extra, &mut Vec::new(), &mut out);
+        assert!(out.contains(&(0, 1)), "expected join source read use (0, 1), got: {out:?}");
+        assert!(out.contains(&(1, 2)), "expected extra read use (1, 2), got: {out:?}");
+
+        let fold_with_every_in_extra = Val::ListFold {
+            list,
+            joins: vec![],
+            body: Box::new(Val::constant(0)),
+            summary: None,
+            extra: vec![Val::Ite {
+                cond: Box::new(every(0)),
+                t: Box::new(Val::constant(1)),
+                f: Box::new(Val::constant(0)),
+            }],
+        };
+        assert!(val_has_every(&fold_with_every_in_extra, 0));
+    }
+
+    /// Regression tests for R2-P1-9:
+    /// 1. `Staged` with `source: Some(..)` ignores dummy `read: 0`, and `source: None` inspects `pick`.
+    /// 2. `fields_fixed` walks `cases[i].writes` and `cases[i].owed`.
+    /// 3. `Follow`, `Filter`, and `ListFold` push binder frames so inner `Slot { depth: 0 }` is
+    ///    not misattributed to an enclosing proposal read.
+    #[test]
+    fn staged_cases_and_inner_binders_are_checked_precisely() {
+        // 1a. A `source`-form `Staged` entry with dummy `read: 0` must not block proposal read 0.
+        let mut d = design(vec![select(20)], vec![every(0)], Vec::new());
+        d.deeds[0].staged.push(mithaq_ir::Staged {
+            input: 99,
+            read: 0,
+            field: 0,
+            pick: None,
+            source: Some(Val::constant(7)),
+        });
+        apply("test", &mut d);
+        assert!(d.deeds[0].reads[0].proposal, "source-form Staged should ignore dummy read: 0");
+
+        // 1b. A field-form `Staged` entry whose `pick` (`Nth { index }`) references proposal read 0
+        // must block proposal marking.
+        let mut d2 = design(vec![select(20), select(10)], vec![every(0)], Vec::new());
+        d2.deeds[0].staged.push(mithaq_ir::Staged {
+            input: 99,
+            read: 1,
+            field: 0,
+            pick: Some(mithaq_ir::PickOp::Order(mithaq_ir::OrderStatisticOp::Nth {
+                index: Box::new(Val::fact(0, 1)),
+            })),
+            source: None,
+        });
+        apply("test", &mut d2);
+        assert!(!d2.deeds[0].reads[0].proposal, "pick index mentioning proposal read must block marking");
+
+        // 2. Mutable field of proposal read used inside `cases[0].writes` must stay unmarked.
+        let mut d3 = design(vec![select(20)], vec![], vec![]);
+        d3.kinds[1].raise = vec![2];
+        d3.deeds[0].cases.push(mithaq_ir::DeedCase {
+            when: Pred::Cmp { l: Box::new(Val::input(0)), op: mithaq_ir::CmpOp::Eq, r: Box::new(Val::constant(1)) },
+            writes: vec![Write::Each {
+                items: Items::Source { s: ReadSource::Top { read: 0 } },
+                joins: vec![],
+                cond: None,
+                body: vec![Write::Insert {
+                    kind: 10,
+                    key: Val::slot(0, 0),
+                    fields: vec![(1, Val::slot(0, 2))],
+                    on_conflict: mithaq_ir::InsertConflict::Refuse,
+                }],
+            }],
+            payload: vec![],
+            before: None,
+            owed: None,
+            sagas: vec![],
+            ends: None,
+        });
+        apply("test", &mut d3);
+        assert!(!d3.deeds[0].reads[0].proposal, "mutable field used in cases[0].writes must block marking");
+
+        // 3. Inside `Every` over proposal read 0, inner `Follow`, `Filter`, and `ListFold` bind
+        // their own `Slot { depth: 0 }`; field 2 (mutable on kind 20) at depth 0 inside those
+        // binders belongs to the inner binder, NOT proposal read 0!
+        let mut out = Vec::new();
+        let mut bind = vec![Some(0u64)];
+        let follow = Pred::Follow {
+            kind: 10,
+            key: Box::new(Val::slot(0, 0)), // outer proposal read 0, field 0
+            when: Box::new(Pred::Cmp {
+                l: Box::new(Val::slot(0, 2)), // inner followed record, NOT read 0!
+                op: mithaq_ir::CmpOp::Eq,
+                r: Box::new(Val::slot(1, 0)), // outer proposal read 0, field 0
+            }),
+        };
+        uses_pred(&follow, &mut bind, &mut out);
+        assert!(!out.contains(&(0, 2)), "Follow inner slot(0, 2) must not be attributed to read 0: {out:?}");
+        assert!(out.contains(&(0, 0)));
+
+        out.clear();
+        let filter = Query::Filter {
+            inner: Box::new(Query::scan(10, None)),
+            when: Box::new(Pred::Cmp {
+                l: Box::new(Val::slot(0, 2)), // inner filtered row
+                op: mithaq_ir::CmpOp::Eq,
+                r: Box::new(Val::constant(1)),
+            }),
+        };
+        uses_query(&filter, &mut bind, &mut out);
+        assert!(!out.contains(&(0, 2)), "Filter inner slot(0, 2) must not be attributed to read 0: {out:?}");
+
+        out.clear();
+        let fold = Val::ListFold {
+            list: mithaq_ir::ListSpec { count: 0, base: 100, width: 1 },
+            joins: vec![],
+            body: Box::new(Val::slot(0, 2)), // list item slot(0, 2)
+            summary: None,
+            extra: vec![],
+        };
+        uses_val(&fold, &mut bind, &mut out);
+        assert!(!out.contains(&(0, 2)), "ListFold body slot(0, 2) must not be attributed to read 0: {out:?}");
+    }
 }

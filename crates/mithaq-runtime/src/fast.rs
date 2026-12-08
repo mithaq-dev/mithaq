@@ -13,7 +13,7 @@
 //!    request (counted in `Stats::fallback`).
 
 use crate::cx::{self as pgm, Cx, Stats};
-use crate::store::Store;
+use crate::store::{as_send_rec, to_send_rec, SendCSnap, SendSnapshot, Store};
 use crate::Memory;
 use mithaq::*; use mithaq::inspect::*;
 use mithaq_planner::Compiled;
@@ -21,23 +21,26 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+#[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
     /// Requests held between their reads and their landing, by deed: the next request of the deed
     /// on this thread signals `reached` once it has read and decided, and lands when `go` is
     /// signalled. Used once, then gone.
-    static PAUSES: std::cell::RefCell<HashMap<String, (Rc<tokio::sync::Notify>, Rc<tokio::sync::Notify>)>> = Default::default();
+    static PAUSES: std::cell::RefCell<HashMap<String, (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>> = Default::default();
 }
 
 /// Hold the next request of `deed` on this thread before its landing, so a race test can force an
 /// order: `(reached, go)`.
-pub fn pause_before_landing(deed: &str) -> (Rc<tokio::sync::Notify>, Rc<tokio::sync::Notify>) {
-    let p = (Rc::new(tokio::sync::Notify::new()), Rc::new(tokio::sync::Notify::new()));
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn pause_before_landing(deed: &str) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+    let p = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
     PAUSES.with(|m| m.borrow_mut().insert(deed.to_string(), p.clone()));
     p
 }
 
 /// Holds a request of `deed` here if a test asked for it ([`pause_before_landing`]): the request
 /// has read and decided, and has not started its landing.
+#[cfg(any(test, feature = "test-hooks"))]
 pub async fn hold_before_landing(deed: &str) {
     if let Some((reached, go)) = PAUSES.with(|m| m.borrow_mut().remove(deed)) {
         reached.notify_one();
@@ -45,28 +48,26 @@ pub async fn hold_before_landing(deed: &str) {
     }
 }
 
-/// The request's values by the names their stand-ins have.
-pub struct Inputs(pub HashMap<&'static str, Value>, pub HashMap<&'static str, Value>);
+/// Upper cap on per-plan compiled template caches so dynamic workloads cannot grow memory
+/// unboundedly.
+const MAX_PLAN_TEMPLATES: usize = 2048;
 
-/// A request list's per-item name (`assets[*].upload`), kept once for the process.
-fn intern(n: String) -> &'static str {
-    static NAMES: std::sync::Mutex<Option<std::collections::HashSet<&'static str>>> = std::sync::Mutex::new(None);
-    let mut g = NAMES.lock().unwrap();
-    let set = g.get_or_insert_with(Default::default);
-    if let Some(x) = set.get(n.as_str()) {
-        return x;
+fn bounded_insert<K: Eq + std::hash::Hash, V>(m: &mut HashMap<K, V>, k: K, v: V) {
+    if m.len() >= MAX_PLAN_TEMPLATES && !m.contains_key(&k) {
+        m.clear();
     }
-    let x: &'static str = Box::leak(n.into_boxed_str());
-    set.insert(x);
-    x
+    m.insert(k, v);
 }
+
+/// The request's values by the names their stand-ins have.
+pub struct Inputs(pub HashMap<&'static str, Value>, pub HashMap<String, Value>);
 
 impl Inputs {
     pub fn of<R: RawRequest>(req: &R) -> Inputs {
         let m: HashMap<&'static str, Value> = req.inputs().into_iter().map(|(n, e)| (n, e.val().unwrap_or(Value::Null))).collect();
         // each list's values per item, apart: bound to a read plan's arrays only (an item's value
         // in the trace is one item's, never the list)
-        let items = req.items().into_iter().map(|(n, v)| (intern(n), v)).collect();
+        let items: HashMap<String, Value> = req.items().into_iter().collect();
         Inputs(m, items)
     }
     /// A list's values per item (`name[*]`, `name[*].field`): an empty list has none of its fields'
@@ -311,21 +312,21 @@ pub fn put_rec(snap: &mut CSnap, kind: &'static KindInfo, r: &RecVals) {
 }
 
 /// A miss of another keeper (the fakes), served into the rows fetched.
-fn fake_miss(mem: &Memory, snap: &mut CSnap, m: &Miss) {
+fn fake_miss_send(mem: &Memory, snap: &mut SendCSnap, m: &Miss) {
     match m {
         Miss::Rec { kind, key } => {
             if let Some(info) = kind_info(kind) {
-                snap.recs.insert((info.name, CSnap::key_vals(info, key)), mem.find(kind, key));
+                snap.recs.insert((info.name, CSnap::key_vals(info, key)), mem.find(kind, key).as_ref().map(to_send_rec));
             }
         }
         Miss::Sel { sel } | Miss::SelDerived { sel } => {
-            let rows = mem.select(sel);
+            let rows: Vec<_> = mem.select(sel).iter().map(to_send_rec).collect();
             if let Some(info) = kind_info(&sel.kind) {
                 for r in &rows {
-                    put_rec(snap, info, r);
+                    snap.put_rec(info, r);
                 }
             }
-            snap.sels.insert(sel_sig(sel), Rc::new(rows));
+            snap.sels.insert(sel_sig(sel), Arc::new(rows));
         }
         _ => {}
     }
@@ -376,12 +377,9 @@ fn writes_text(writes: &[W]) -> String {
     ws.join(" ; ")
 }
 
-
-
-
 /// A miss in an outside store (its adapter's records), or a selection of its records this store filters: read
 /// into the snapshot.
-async fn other_keeper<S: Store>(cx: &Cx, conn: &mut S, a: &str, m: &Miss, s: &mut CSnap, st: &mut Stats) -> Result<(), String> {
+async fn other_keeper<S: Store>(cx: &Cx, conn: &mut S, a: &str, m: &Miss, s: &mut SendCSnap, st: &mut Stats) -> Result<(), String> {
     if let Miss::Sel { sel } | Miss::SelDerived { sel } = m {
         if pgm::reads_another_keeper(sel) {
             return conn.cross(cx, a, sel, s, st).await;
@@ -391,21 +389,30 @@ async fn other_keeper<S: Store>(cx: &Cx, conn: &mut S, a: &str, m: &Miss, s: &mu
     if let Miss::Rec { kind, key } = m {
         let found = adapter.read(kind, key, cx.now()).await?;
         if let Some(info) = kind_info(kind) {
-            s.recs.insert((info.name, CSnap::key_vals(info, key)), found.map(crate::outside::as_rec));
+            s.recs.insert((info.name, CSnap::key_vals(info, key)), found.map(as_send_rec));
         }
         return Ok(());
     }
     let mem = adapter.records(cx.now()).await?;
-    fake_miss(&mem, s, m);
+    fake_miss_send(&mem, s, m);
     Ok(())
 }
 
 /// Run one request of `D` under `Planned`, as plain Rust (see the module's head).
 pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> (Stats, Option<Result<D::Answer, D::Rejection>>) {
+    execute_with::<D, S, crate::cx::DirectReq<'_, D>, crate::cx::TypedOutcome>(cx, conn, &crate::cx::DirectReq(req)).await
+}
+
+/// Run one request of `D` under `Planned` using a custom request source `Q` and outcome mode `M`.
+pub async fn execute_with<D: Deed, S: Store, Q: crate::cx::ReqSource<D>, M: crate::cx::OutcomeMode<D>>(
+    cx: &Cx,
+    conn: &mut S,
+    req: &Q,
+) -> (Stats, Option<Result<M::Ok, M::Err>>) {
     // a request outside its type is refused at the boundary (in `cx::execute`, the entry of every
     // strategy and engine)
     let Some((compiled, plan)) = plan_of::<S>(cx, D::NAME) else {
-        return conn.engine::<D>(cx, req, pgm::Strategy::Planned).await;
+        return conn.engine_with::<D, Q, M>(cx, req, pgm::Strategy::Planned).await;
     };
     let start = conn.trips();
     let start_prep = conn.prepares();
@@ -413,12 +420,11 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
     let mut db_us: u64 = 0;
     let mut st = Stats { concrete: true, ..Default::default() };
     let decides_in = D::In::NAME;
-    let ins = Inputs::of(req);
-    let mut answer = None;
-    let mut refused_same: Option<(String, String)> = None;
+    let ins = req.with_req(Inputs::of);
+    let mut answer: Option<Result<M::Ok, M::Err>> = None;
     // a hot key: the locking form from the start (the engine's, its keys locked first)
     if conn.starts_locked(D::NAME, &ins) {
-        let (mut st2, a) = conn.engine::<D>(cx, req, pgm::Strategy::Planned).await;
+        let (mut st2, a) = conn.engine_with::<D, Q, M>(cx, req, pgm::Strategy::Planned).await;
         st2.hot = true;
         st2.concrete = true;
         st2.trips = conn.trips() - start;
@@ -435,13 +441,9 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
             // plain re-read can see the same state while the other landing is still in flight) the
             // conflicts these attempts met travel with the retry: the engine starts its stats with
             // them, so a `lock timeout` already waited out is not waited out a third time
-            let carried = true;
-            let prior = if carried { st.conflicts.clone() } else { Vec::new() };
-            let (mut st2, a) = conn.retry::<D>(cx, req, &prior).await;
+            let prior = st.conflicts.clone();
+            let (mut st2, a) = conn.retry_with::<D, Q, M>(cx, req, &prior).await;
             st2.fallback = Some(format!("after {attempt} conflicts: {}", st.conflicts.join(", ")));
-            if !carried {
-                st2.conflicts.splice(0..0, st.conflicts.clone());
-            }
             st2.retries += attempt;
             st2.concrete = true;
             st2.trips = conn.trips() - start;
@@ -449,80 +451,103 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
             st2.rust_us = (t_req.elapsed().as_micros() as u64).saturating_sub(db_us);
             return (st2, a);
         }
-        let mut snap = CSnap::default();
+        let mut snap = SendCSnap::default();
         if let Err(e) = conn.read_plan(&plan.reads, &ins, &mut snap, &mut st, &mut db_us).await {
             st.fault = Some(e);
             break;
         }
         // the concrete run; each miss fetched and the deed run again
-        let mut snap = Rc::new(snap);
         let mut rounds = 0;
         // the store's misses fetched so far (each later round reads them again, with the plan's, in
         // its own snapshot), and the other keepers' (read again after it)
         let mut fetched: Vec<Miss> = Vec::new();
         let mut others: Vec<(String, Miss)> = Vec::new();
-        let moment = true;
         let r = loop {
-            let t = std::time::Instant::now();
-            let r = run_concrete::<D>(req, snap.clone());
-            pgm::tick(&mut st, "decide", t);
-            st.runs += 1;
-            // a declared `value` read's rows, read in this trip's own snapshot even where the
-            // decision did not read them (or where the plan fetched only their figure): check
-            // BEFORE `r.misses.is_empty` so a round satisfied by `plan.reads` still fetches the
-            // rows into `_ar` inside one `REPEATABLE READ` snapshot.
-            let mut missing_val = Vec::new();
-            for (sel, _, _) in cx.value_reads.get(D::NAME).map(|v| v.as_slice()).unwrap_or(&[]) {
-                let mut sel = sel.clone();
-                let f = |e: &mithaq::inspect::Expr| ins.0.iter().find(|(n, _)| *e == mithaq::inspect::Expr::Input(n.to_string())).map(|(_, v)| mithaq::inspect::Expr::Lit(v.clone()));
-                for l in sel.pred.iter_mut().flatten() {
-                    l.atom = l.atom.map(&f);
-                }
-                if !snap.sels.contains_key(&mithaq::inspect::sel_sig(&sel)) {
-                    let m = Miss::Sel { sel };
-                    if !missing_val.contains(&m) {
-                        missing_val.push(m);
-                    }
-                }
-            }
-            if r.misses.is_empty() && missing_val.is_empty() {
-                break r;
-            }
-            rounds += 1;
-            if rounds > 16 {
-                st.fault = Some(format!("reads that never resolve: {:?}", r.misses.iter().map(pgm::miss_kind).collect::<Vec<_>>()));
-                break 'attempt;
-            }
-            // every read of this round: the look-ahead over the rows fetched so far (the paths the
-            // concrete run did not take, and those its missing read cut short)
-            let mut misses = r.misses;
-            if !misses.is_empty() {
+            let step = {
+                let csnap = Rc::new(snap.to_csnap());
                 let t = std::time::Instant::now();
-                let (ahead, _, n) = misses_ahead::<D>(req, as_snapshot(&snap), 64, None);
-                st.runs += n as u64;
-                for m in ahead {
-                    // a form of a site the plan fetched is drawn from the site's rows (the concrete
-                    // run's `select`, the symbolic run's misses): no read of its own
-                    if let Miss::Sel { sel } | Miss::SelDerived { sel } = &m {
-                        if snap.sites.contains_key(sel.site.split('+').next().unwrap_or(&sel.site)) {
-                            continue;
+                let r = req.with_req(|r| run_concrete::<D>(r, csnap.clone()));
+                pgm::tick(&mut st, "decide", t);
+                st.runs += 1;
+                // a declared `value` read's rows, read in this trip's own snapshot even where the
+                // decision did not read them (or where the plan fetched only their figure): check
+                // BEFORE `r.misses.is_empty` so a round satisfied by `plan.reads` still fetches the
+                // rows into `_ar` inside one `REPEATABLE READ` snapshot.
+                let mut missing_val = Vec::new();
+                for (sel, _, _) in cx.value_reads.get(D::NAME).map(|v| v.as_slice()).unwrap_or(&[]) {
+                    let mut sel = sel.clone();
+                    let f = |e: &mithaq::inspect::Expr| ins.0.iter().find(|(n, _)| *e == mithaq::inspect::Expr::Input(n.to_string())).map(|(_, v)| mithaq::inspect::Expr::Lit(v.clone()));
+                    for l in sel.pred.iter_mut().flatten() {
+                        l.atom = l.atom.map(&f);
+                    }
+                    if !csnap.sels.contains_key(&mithaq::inspect::sel_sig(&sel)) {
+                        let m = Miss::Sel { sel };
+                        if !missing_val.contains(&m) {
+                            missing_val.push(m);
                         }
                     }
-                    if !misses.contains(&m) {
-                        misses.push(m);
-                    }
                 }
-                pgm::tick(&mut st, "ahead", t);
-            }
-            let s = Rc::make_mut(&mut snap);
+                if r.misses.is_empty() && missing_val.is_empty() {
+                    let mapped_out: Result<Result<M::Ok, M::Err>, String> = r.out.map(|res| match res {
+                        Ok(a) => Ok(M::ok(a)),
+                        Err(e) => Err(M::err(e)),
+                    });
+                    Ok(ConcreteRun {
+                        out: mapped_out,
+                        misses: r.misses,
+                        writes: r.writes,
+                        locks: r.locks,
+                        named: r.named,
+                        tape: r.tape,
+                        subtape: r.subtape,
+                    })
+                } else if rounds + 1 > 16 {
+                    Err(Err(format!("reads that never resolve: {:?}", r.misses.iter().map(pgm::miss_kind).collect::<Vec<_>>())))
+                } else {
+                    // every read of this round: the look-ahead over the rows fetched so far (the paths the
+                    // concrete run did not take, and those its missing read cut short)
+                    let mut misses = r.misses;
+                    if !misses.is_empty() {
+                        let t = std::time::Instant::now();
+                        let (ahead, _, n) = req.with_req(|r| misses_ahead::<D>(r, as_snapshot(&csnap), 64, None));
+                        st.runs += n as u64;
+                        for m in ahead {
+                            // a form of a site the plan fetched is drawn from the site's rows (the concrete
+                            // run's `select`, the symbolic run's misses): no read of its own
+                            if let Miss::Sel { sel } | Miss::SelDerived { sel } = &m {
+                                if csnap.sites.contains_key(sel.site.split('+').next().unwrap_or(&sel.site)) {
+                                    continue;
+                                }
+                            }
+                            if !misses.contains(&m) {
+                                misses.push(m);
+                            }
+                        }
+                        pgm::tick(&mut st, "ahead", t);
+                    }
+                    Err(Ok((misses, missing_val)))
+                }
+            };
+            let (misses, missing_val) = match step {
+                Ok(r) => break r,
+                Err(Err(fault)) => {
+                    st.fault = Some(fault);
+                    break 'attempt;
+                }
+                Err(Ok(pair)) => {
+                    rounds += 1;
+                    pair
+                }
+            };
+            let primary = pgm::primary_arena(&cx.dep);
             let mut ours = Vec::new();
             for m in misses {
                 let a = cx.dep.arena_of(pgm::miss_kind(&m));
-                if a == "Records" {
+                if a == primary {
                     ours.push(m);
                     continue;
                 }
-                if let Err(e) = other_keeper(cx, conn, &a, &m, s, &mut st).await {
+                if let Err(e) = other_keeper(cx, conn, &a, &m, &mut snap, &mut st).await {
                     st.fault = Some(e);
                     break 'attempt;
                 }
@@ -536,15 +561,15 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
             if ours.is_empty() {
                 continue;
             }
-            let again = moment.then_some((&plan.reads, &ins, &fetched[..]));
-            if let Err(e) = conn.fetch(cx, &ours, again, s, &mut st, &mut db_us).await {
+            let again = Some((&plan.reads, &ins, &fetched[..]));
+            if let Err(e) = conn.fetch(cx, &ours, again, &mut snap, &mut st, &mut db_us).await {
                 st.fault = Some(e);
                 break 'attempt;
             }
             if again.is_some() {
                 // the store's records rebuilt from this round: the other keepers' read again
                 for (a, m) in &others {
-                    if let Err(e) = other_keeper(cx, conn, a, m, s, &mut st).await {
+                    if let Err(e) = other_keeper(cx, conn, a, m, &mut snap, &mut st).await {
                         st.fault = Some(e);
                         break 'attempt;
                     }
@@ -559,13 +584,14 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
                 break;
             }
             Ok(Err(rej)) => {
-                st.outcome = format!("refused {}", rej.code());
+                st.outcome = format!("refused {}", M::rej_code(&rej));
                 answer = Some(Err(rej));
                 break;
             }
             Ok(Ok(a)) => a,
         };
-        if decides_in != "Records" {
+        let primary = pgm::primary_arena(&cx.dep);
+        if decides_in != primary {
             let read = |kind: &str, key: &[(String, Value)]| {
                 let info = kind_info(kind)?;
                 snap.recs.get(&(info.name, CSnap::key_vals(info, key))).cloned().flatten().map(|r| r.iter().map(|(f, v)| (f.clone(), v.clone())).collect())
@@ -579,7 +605,7 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
                 Err(e) => match e.strip_prefix("clause:").and_then(|c| crate::clause_refusal::<D::Rejection>(&cx.guarantees, c)) {
                     Some(rej) => {
                         st.outcome = format!("refused {}", rej.code());
-                        answer = Some(Err(rej));
+                        answer = Some(Err(M::err(rej)));
                     }
                     None => st.fault = Some(format!("{decides_in}: {e}")),
                 },
@@ -591,6 +617,7 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
             answer = Some(Ok(out));
             break;
         }
+        #[cfg(any(test, feature = "test-hooks"))]
         hold_before_landing(D::NAME).await;
         // the landing: the traced path the tape names; its values from the path's program (`prog`),
         // the model built only on a landing's first sight; else the build, from the same request's
@@ -598,195 +625,228 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
         // sample of requests, the path's prediction filled with this request's values against the
         // concrete run; a path whose trace differs lands through the slow path, this request and
         // every later one
-        let mut trace_bad: Option<String> = None;
-        if let Some((i, paths)) = plan.paths.as_ref().and_then(|ps| ps.by_tape.get(&r.tape).map(|i| (*i, ps))) {
-            // (the guard dropped before the else: an `if let`'s temporaries live through its else)
-            let bad = plan.trace_bad.lock().unwrap().get(&i).cloned();
-            if let Some(why) = bad {
-                trace_bad = Some(why);
-            } else if trace_due(&plan, i) {
-                let t0 = std::time::Instant::now();
-                let env = crate::landing::Env { ins: &ins, snap: &snap, named: &r.named, why: Default::default(), concrete: &r.writes, written: Default::default(), memo: Default::default(), ids: &paths.ids, bodies: &paths.bodies, filled: Default::default(), per_record: Default::default() };
-                crate::landing::LABELS.with(|l| *l.borrow_mut() = plan.labels.clone());
-                st.trace_checked = true;
-                if let Some(d) = trace_differs(&compiled.paths[i], &env, &r.locks, &r.writes) {
-                    let line = format!("TRACE DIFFERS {} path {i}: {d}; values: {}", D::NAME, values_text(&ins));
-                    eprintln!("{line}");
-                    plan.trace_bad.lock().unwrap().insert(i, d.clone());
-                    st.trace_diff = Some(line);
-                    trace_bad = Some(d);
-                }
-                *st.prof.entry("trace:check").or_default() += t0.elapsed().as_micros() as u64;
-            }
-        }
-        let t = std::time::Instant::now();
-        let check = false;
-        let mut prof: Vec<(&'static str, u64)> = Vec::new();
-        let mut prog_note: Option<String> = None;
-        let traced: Result<Traced<S>, String> = (|| {
-            if let Some(d) = &trace_bad {
-                return Err(format!("the trace of this path differs from a concrete run ({d}): the slow path"));
-            }
-            let paths = plan.paths.as_ref().ok_or("the trace was cut short")?;
-            let i = *paths.by_tape.get(&r.tape).ok_or("a path the trace does not know")?;
-            let p = &compiled.paths[i];
-            let env = crate::landing::Env { ins: &ins, snap: &snap, named: &r.named, why: Default::default(), concrete: &r.writes, written: Default::default(), memo: Default::default(), ids: &paths.ids, bodies: &paths.bodies, filled: Default::default(), per_record: Default::default() };
-            crate::landing::LABELS.with(|l| *l.borrow_mut() = plan.labels.clone());
-            let owed_of = |m: &crate::landing::Model| crate::landing::owed_texts(m, &cx.dep);
-            let model = |prof: &mut Vec<(&'static str, u64)>| -> Result<crate::landing::Model, String> {
-                let t0 = std::time::Instant::now();
-                let m = crate::landing::fill_path(p, &env)?;
-                prof.push(("fill:model", t0.elapsed().as_micros() as u64));
-                let sites = |ws: &[W]| ws.iter().filter(|w| !matches!(w.write, Write::Each { .. })).map(|w| w.site.clone()).collect::<Vec<_>>();
-                if sites(&m.2) != sites(&r.writes) {
-                    return Err("its writes are per item or per record".to_string());
-                }
-                Ok(m)
-            };
-            // the program's slots
-            let t0 = std::time::Instant::now();
-            let prog = plan.prog(i, p, &paths.ids, &cx.dep);
-            crate::prog::ROWS_NS.with(|c| c.set(0));
-            let ps = prog.as_ref().and_then(|g| g.run(&env, &r.writes));
-            prof.push(("fill:prog", t0.elapsed().as_micros() as u64));
-            prof.push(("fill:prog:rows", crate::prog::ROWS_NS.with(|c| c.get()) / 1000));
-            if let Some(ps) = ps {
-                let t0 = std::time::Instant::now();
-                let key = (i, ps.key());
-                prof.push(("fill:key", t0.elapsed().as_micros() as u64));
-                let known = plan.ptemplates.lock().unwrap().get(&key).cloned();
-                if let (Some(Some(tpl)), false) = (&known, check) {
+        let traced: Result<Traced<S>, String> = {
+            let csnap = snap.to_csnap();
+            let mut trace_bad: Option<String> = None;
+            if let Some((i, paths)) = plan.paths.as_ref().and_then(|ps| ps.by_tape.get(&r.tape).map(|i| (*i, ps))) {
+                // (the guard dropped before the else: an `if let`'s temporaries live through its else)
+                let bad = plan.trace_bad.lock().unwrap_or_else(|e| e.into_inner()).get(&i).cloned();
+                if let Some(why) = bad {
+                    trace_bad = Some(why);
+                } else if trace_due(&plan, i) {
                     let t0 = std::time::Instant::now();
-                    let args = S::bind(tpl, &ps, &ps.owed);
-                    prof.push(("fill:bind", t0.elapsed().as_micros() as u64));
-                    if args.is_some() {
-                        return Ok(Traced { model: None, tpl: Some(tpl.clone()), args, grouped: false, prog: true });
+                    let env = crate::landing::Env { ins: &ins, snap: &csnap, named: &r.named, why: Default::default(), concrete: &r.writes, written: Default::default(), memo: Default::default(), ids: &paths.ids, bodies: &paths.bodies, filled: Default::default(), per_record: Default::default() };
+                    crate::landing::LABELS.with(|l| *l.borrow_mut() = plan.labels.clone());
+                    st.trace_checked = true;
+                    if let Some(d) = trace_differs(&compiled.paths[i], &env, &r.locks, &r.writes) {
+                        let line = format!("TRACE DIFFERS {} path {i}: {d}; values: {}", D::NAME, values_text(&ins));
+                        eprintln!("{line}");
+                        plan.trace_bad.lock().unwrap_or_else(|e| e.into_inner()).insert(i, d.clone());
+                        st.trace_diff = Some(line);
+                        trace_bad = Some(d);
                     }
+                    *st.prof.entry("trace:check").or_default() += t0.elapsed().as_micros() as u64;
                 }
-                // first sight of this landing (or the check): the model, the program checked against it
-                let m = model(&mut prof)?;
-                let slots = crate::landing::collect_slots(&m);
-                let n = slots.vals.len() * 2;
-                let same = slots.vals == ps.values() && slots.key()[..] == key.1[..n] && owed_of(&m) == ps.owed;
-                if same {
-                    let tpl = match known {
-                        Some(t) if t.as_ref().is_none_or(|t| S::fits(t, &ps)) => t,
-                        _ => {
-                            let t = S::compile_landing(cx, D::NAME, &m)?;
-                            plan.ptemplates.lock().unwrap().insert(key, t.clone());
-                            t
-                        }
-                    };
-                    let args = tpl.as_ref().and_then(|t| S::bind(t, &ps, &ps.owed));
-                    return Ok(Traced { model: Some(m), tpl, args, grouped: false, prog: true });
-                }
-                // the program is not the fill here: dropped for this path, for good
-                prog_note = Some(format!("the program of path {i} differs from its fill: dropped"));
-                plan.drop_prog(i);
             }
-            // The way: the model, its slots
-            let m = model(&mut prof)?;
-            // a loop's writes grouped first, as the symbolic run's landing is: one landing for any
-            // number of records, compiled once per grouped model
-            if let Some(g) = (true).then(|| crate::landing::group_model(&m, &plan.loops)).flatten() {
-                let (gs, _, _) = crate::landing::slots_of(&g, None);
-                let key = crate::landing::model_key(&g, &gs);
-                let known = plan.stemplates.lock().unwrap().get(&key).cloned();
-                let tpl = match known {
-                    Some(t) if t.as_ref().is_none_or(|t| S::fits(t, &gs)) => Ok(t),
-                    _ => S::compile_landing(cx, D::NAME, &g).inspect(|t| {
-                        plan.stemplates.lock().unwrap().insert(key, t.clone());
-                    }),
+            let t = std::time::Instant::now();
+            let mut prof: Vec<(&'static str, u64)> = Vec::new();
+            let traced: Result<Traced<S>, String> = (|| {
+                if let Some(d) = &trace_bad {
+                    return Err(format!("the trace of this path differs from a concrete run ({d}): the slow path"));
+                }
+                let paths = plan.paths.as_ref().ok_or("the trace was cut short")?;
+                let i = *paths.by_tape.get(&r.tape).ok_or("a path the trace does not know")?;
+                let p = &compiled.paths[i];
+                let env = crate::landing::Env { ins: &ins, snap: &csnap, named: &r.named, why: Default::default(), concrete: &r.writes, written: Default::default(), memo: Default::default(), ids: &paths.ids, bodies: &paths.bodies, filled: Default::default(), per_record: Default::default() };
+                crate::landing::LABELS.with(|l| *l.borrow_mut() = plan.labels.clone());
+                let owed_of = |m: &crate::landing::Model| crate::landing::owed_texts(m, &cx.dep);
+                let model = |prof: &mut Vec<(&'static str, u64)>| -> Result<crate::landing::Model, String> {
+                    let t0 = std::time::Instant::now();
+                    let m = crate::landing::fill_path(p, &env)?;
+                    prof.push(("fill:model", t0.elapsed().as_micros() as u64));
+                    let sites = |ws: &[W]| ws.iter().filter(|w| !matches!(w.write, Write::Each { .. })).map(|w| w.site.clone()).collect::<Vec<_>>();
+                    if sites(&m.2) != sites(&r.writes) {
+                        return Err("its writes are per item or per record".to_string());
+                    }
+                    Ok(m)
                 };
-                if let Ok(Some(tpl)) = tpl {
-                    if let Some(args) = S::bind(&tpl, &gs, &owed_of(&g)) {
-                        return Ok(Traced { model: Some(g), tpl: Some(tpl), args: Some(args), grouped: true, prog: false });
+                // When the path has dynamic loop/bulk writes (`InsertAll`, `ReplaceAll`, `Each`,
+                // or per-item loops) AND the concrete run produced at least one insert/set/delete,
+                // route through `group_model` below so 1, 2, ..., N rows all share ONE
+                // array-parameterized `unnest(...)` landing function (required for
+                // `Connect::no_ddl()` and avoids per-cardinality template bloat).
+                let path_has_loop = !plan.loops.is_empty()
+                    && matches!(&p.outcome, Outcome::Done { writes } if writes.iter().any(|w| {
+                        matches!(
+                            w.write,
+                            Write::Each { .. } | Write::InsertAll { .. } | Write::ReplaceAll { .. }
+                        ) || plan.loops.contains(&w.at)
+                    }));
+                let has_loop_write = path_has_loop
+                    && r.writes.iter().any(|w| {
+                        matches!(
+                            w.write,
+                            Write::Insert { .. } | Write::Set { .. } | Write::Delete { .. }
+                        )
+                    });
+                // the program's slots
+                let t0 = std::time::Instant::now();
+                let prog = (!has_loop_write).then(|| plan.prog(i, p, &paths.ids, &cx.dep)).flatten();
+                crate::prog::ROWS_NS.with(|c| c.set(0));
+                let ps = prog.as_ref().and_then(|g| g.run(&env, &r.writes));
+                prof.push(("fill:prog", t0.elapsed().as_micros() as u64));
+                prof.push(("fill:prog:rows", crate::prog::ROWS_NS.with(|c| c.get()) / 1000));
+                if let Some(ps) = ps {
+                    let t0 = std::time::Instant::now();
+                    let key = (i, ps.key());
+                    prof.push(("fill:key", t0.elapsed().as_micros() as u64));
+                    let known = plan.ptemplates.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+                    if let Some(Some(tpl)) = &known {
+                        let t0 = std::time::Instant::now();
+                        let args = S::bind(tpl, &ps, &ps.owed);
+                        prof.push(("fill:bind", t0.elapsed().as_micros() as u64));
+                        if args.is_some() {
+                            return Ok(Traced { model: None, tpl: Some(tpl.clone()), args, prog: true });
+                        }
+                    }
+                    // first sight of this landing: the model, the program checked against it
+                    let m = model(&mut prof)?;
+                    let slots = crate::landing::collect_slots(&m);
+                    let n = slots.vals.len() * 2;
+                    let same = slots.vals == ps.values() && slots.key()[..] == key.1[..n] && owed_of(&m) == ps.owed;
+                    if same {
+                        let tpl = match known {
+                            Some(t) if t.as_ref().is_none_or(|t| S::fits(t, &ps)) => t,
+                            _ => {
+                                let t = S::compile_landing(cx, D::NAME, &m)?;
+                                bounded_insert(&mut plan.ptemplates.lock().unwrap_or_else(|e| e.into_inner()), key, t.clone());
+                                t
+                            }
+                        };
+                        let args = tpl.as_ref().and_then(|t| S::bind(t, &ps, &ps.owed));
+                        return Ok(Traced { model: Some(m), tpl, args, prog: true });
+                    }
+                    // the program is not the fill here: dropped for this path, for good
+                    plan.drop_prog(i);
+                }
+                // The way: the model, its slots
+                let m = model(&mut prof)?;
+                // a loop's writes grouped first, as the symbolic run's landing is: one landing for any
+                // number of records, compiled once per grouped model
+                if let Some(g) = crate::landing::group_model(&m, &plan.loops) {
+                    let (gs, _, _) = crate::landing::slots_of(&g, None);
+                    let key = crate::landing::model_key(&g, &gs);
+                    let known = plan.stemplates.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+                    let tpl = match known {
+                        Some(t) if t.as_ref().is_none_or(|t| S::fits(t, &gs)) => Ok(t),
+                        _ => S::compile_landing(cx, D::NAME, &g).inspect(|t| {
+                            bounded_insert(&mut plan.stemplates.lock().unwrap_or_else(|e| e.into_inner()), key, t.clone());
+                        }),
+                    };
+                    if let Ok(Some(tpl)) = tpl {
+                        if let Some(args) = S::bind(&tpl, &gs, &owed_of(&g)) {
+                            return Ok(Traced { model: Some(g), tpl: Some(tpl), args: Some(args), prog: false });
+                        }
                     }
                 }
+                let t0 = std::time::Instant::now();
+                let slots = crate::landing::collect_slots(&m);
+                let key = (i, slots.key());
+                prof.push(("fill:key", t0.elapsed().as_micros() as u64));
+                let known = plan.templates.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+                let tpl = match known {
+                    Some(t) if t.as_ref().is_none_or(|t| S::fits(t, &slots)) => t,
+                    _ => {
+                        let t = S::compile_landing(cx, D::NAME, &m)?;
+                        bounded_insert(&mut plan.templates.lock().unwrap_or_else(|e| e.into_inner()), key, t.clone());
+                        t
+                    }
+                };
+                let args = tpl.as_ref().and_then(|t| S::bind(t, &slots, &owed_of(&m)));
+                Ok(Traced { model: Some(m), tpl, args, prog: false })
+            })();
+            for (k, v) in prof {
+                *st.prof.entry(k).or_default() += v;
             }
-            let t0 = std::time::Instant::now();
-            let slots = crate::landing::collect_slots(&m);
-            if check && slots.vals != crate::landing::slots_of(&m, None).0.vals {
-                return Err("the slots collected are not the model's (a defect)".into());
-            }
-            let key = (i, slots.key());
-            prof.push(("fill:key", t0.elapsed().as_micros() as u64));
-            let known = plan.templates.lock().unwrap().get(&key).cloned();
-            let tpl = match known {
-                Some(t) if t.as_ref().is_none_or(|t| S::fits(t, &slots)) => t,
-                _ => {
-                    let t = S::compile_landing(cx, D::NAME, &m)?;
-                    plan.templates.lock().unwrap().insert(key, t.clone());
-                    t
-                }
-            };
-            let args = tpl.as_ref().and_then(|t| S::bind(t, &slots, &owed_of(&m)));
-            Ok(Traced { model: Some(m), tpl, args, grouped: false, prog: false })
-        })();
-        for (k, v) in prof {
-            *st.prof.entry(k).or_default() += v;
-        }
-        if let Some(n) = prog_note {
-            if check {
-                st.mismatch = Some(n);
-            }
-        }
-        pgm::tick(&mut st, "fill", t);
-        let symbolic: Option<RealRun<Result<D::Answer, D::Rejection>>> = if traced.is_err() || check {
-            let mut ts = as_snapshot(&snap);
+            pgm::tick(&mut st, "fill", t);
+            traced
+        };
+        let t = std::time::Instant::now();
+        let symbolic: Option<RealRun<Result<(), &'static str>>> = if traced.is_err() {
+            let mut ts = snap.to_send_snapshot();
             let mut real = None;
             let mut held_tried = false;
-            let mut before_held: Option<Snapshot> = None;
+            let mut before_held: Option<SendSnapshot> = None;
             for _ in 0..8 {
-                let rr = run_real::<D>(req, ts.clone());
-                st.runs += 1;
-                if rr.misses.is_empty() {
-                    if let Some(b) = before_held.take() {
-                        if !(matches!(&rr.out, Ok(Ok(_))) && writes_text(&rr.writes) == writes_text(&r.writes)) {
-                            ts = b;
-                            continue;
+                let outcome = {
+                    let sym_snap = ts.to_snapshot();
+                    let rr = req.with_req(|r| run_real::<D>(r, sym_snap.clone()));
+                    st.runs += 1;
+                    if rr.misses.is_empty() {
+                        let mapped_out = rr.out.map(|res| match res {
+                            Ok(_) => Ok(()),
+                            Err(e) => Err(e.code()),
+                        });
+                        Ok(RealRun {
+                            out: mapped_out,
+                            asked: rr.asked,
+                            answered: rr.answered,
+                            misses: rr.misses,
+                            locks: rr.locks,
+                            writes: rr.writes,
+                            tape: rr.tape,
+                        })
+                    } else {
+                        // a selection the plan fetched by its site: those rows, as reads them
+                        let mut served = false;
+                        for m in &rr.misses {
+                            if let Miss::Sel { sel } | Miss::SelDerived { sel } = m {
+                                let base = sel.site.split('+').next().unwrap_or(&sel.site);
+                                if let Some((rows, _)) = snap.sites.get(base) {
+                                    let mut mem = Memory::default();
+                                    mem.recs.insert(sel.kind.clone(), rows.iter().map(crate::store::from_send_rec).collect());
+                                    ts.sels.insert(sel_sig(sel), mem.select(sel).iter().map(to_send_rec).collect());
+                                    served = true;
+                                }
+                            }
                         }
-                        *st.prof.entry("symbolic:held").or_default() += 1;
-                    }
-                    real = Some(rr);
-                    break;
-                }
-                // a selection the plan fetched by its site: those rows, as reads them
-                let mut served = false;
-                for m in &rr.misses {
-                    if let Miss::Sel { sel } | Miss::SelDerived { sel } = m {
-                        let base = sel.site.split('+').next().unwrap_or(&sel.site);
-                        if let Some((rows, _)) = snap.sites.get(base) {
-                            let mut mem = Memory::default();
-                            mem.recs.insert(sel.kind.clone(), (**rows).clone());
-                            ts.sels.insert(sel_sig(sel), mem.select(sel));
-                            served = true;
+                        if !served && !held_tried {
+                            held_tried = true;
+                            let mem = Memory::of_snapshot(&sym_snap);
+                            let got: Option<Vec<(String, Vec<crate::store::SendRec>)>> = rr.misses.iter().map(|m| match m {
+                                Miss::Sel { sel } | Miss::SelDerived { sel } => mem.select_deep(sel).map(|rows| (sel_sig(sel), rows.iter().map(to_send_rec).collect())),
+                                _ => None,
+                            }).collect();
+                            if let Some(got) = got {
+                                before_held = Some(ts.clone());
+                                ts.sels.extend(got);
+                                served = true;
+                            }
                         }
+                        Err((served, rr.misses))
                     }
-                }
-                if !served && !held_tried {
-                    held_tried = true;
-                    let mem = Memory::of_snapshot(&ts);
-                    let got: Option<Vec<(String, Vec<RecVals>)>> = rr.misses.iter().map(|m| match m {
-                        Miss::Sel { sel } | Miss::SelDerived { sel } => mem.select_deep(sel).map(|rows| (sel_sig(sel), rows)),
-                        _ => None,
-                    }).collect();
-                    if let Some(got) = got {
-                        before_held = Some(ts.clone());
-                        ts.sels.extend(got);
-                        continue;
-                    }
-                }
-                if !served {
-                    // what the plan did not fetch as reads it (its figures only, a selection by
-                    // another signature): the statements, one more round
-                    if !conn.fetch_symbolic(cx, D::NAME, &rr.misses, &mut ts).await {
+                };
+                match outcome {
+                    Ok(rr) => {
+                        if let Some(b) = before_held.take() {
+                            if !(matches!(&rr.out, Ok(Ok(_))) && writes_text(&rr.writes) == writes_text(&r.writes)) {
+                                ts = b;
+                                continue;
+                            }
+                            *st.prof.entry("symbolic:held").or_default() += 1;
+                        }
+                        real = Some(rr);
                         break;
                     }
+                    Err((true, _)) => continue,
+                    Err((false, misses)) => {
+                        // what the plan did not fetch as reads it (its figures only, a selection by
+                        // another signature): the statements, one more round
+                        if !conn.fetch_symbolic(cx, D::NAME, &misses, &mut ts).await {
+                            break;
+                        }
+                    }
                 }
-            }
-            if real.is_none() && check {
-                st.mismatch = Some("unverified: the symbolic run of this request could not be made".into());
             }
             real
         } else {
@@ -802,7 +862,7 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
             }
             (Err(_), None) => {
                 // reads the symbolic run names otherwise: the engine, for this request
-                let (mut st2, a) = conn.engine::<D>(cx, req, pgm::Strategy::Planned).await;
+                let (mut st2, a) = conn.engine_with::<D, Q, M>(cx, req, pgm::Strategy::Planned).await;
                 st2.fallback = Some(format!("the engine ({})", traced.err().unwrap_or_default()));
                 st2.concrete = true;
                 st2.runs += st.runs;
@@ -812,43 +872,15 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
                 return (st2, a);
             }
         };
-        if let (Some(real), true) = (&symbolic, false) {
-            S::learn_keys(cx, D::NAME, &ins, (&real.asked, &real.locks, &real.writes));
-        }
         if let Some(real) = &symbolic {
             let c_out = format!("ok {}", writes_text(&r.writes));
             let r_out = match &real.out {
-                Ok(Ok(_)) => format!("ok {}", writes_text(&real.writes)),
-                Ok(Err(e)) => format!("refused {}", e.code()),
+                Ok(Ok(())) => format!("ok {}", writes_text(&real.writes)),
+                Ok(Err(code)) => format!("refused {code}"),
                 Err(p) => format!("fault {p}"),
             };
             if c_out != r_out {
                 st.mismatch = Some(format!("concrete: {c_out}\n  symbolic: {r_out}"));
-            }
-            // the answer, field by field: the concrete run's and the symbolic run's
-            if let (true, Ok(Ok(a))) = (check, &real.out) {
-                let vals = |x: &D::Answer| {
-                    let mut v = Vec::new();
-                    x.answer_values("answer", "", &mut v);
-                    v.iter().map(|(n, _, e)| format!("{n}={:?}", e.val())).collect::<Vec<_>>()
-                };
-                let (c, s) = (vals(&out), vals(a));
-                if c != s && st.mismatch.is_none() {
-                    st.mismatch = Some(format!("answer: concrete {c:?}\n  symbolic: {s:?}"));
-                }
-            }
-            if let (true, Ok(Traced { model: Some(m), grouped, .. })) = (check, &traced) {
-                let a = S::landing_text(cx, D::NAME, (&m.0, &m.1, &m.2));
-                // a grouped landing: the model grouped the same way
-                let rg = grouped.then(|| crate::landing::group_model(&(real.asked.clone(), real.locks.clone(), real.writes.clone()), &plan.loops)).flatten();
-                let b = match &rg {
-                    Some(g) => S::landing_text(cx, D::NAME, (&g.0, &g.1, &g.2)),
-                    None if *grouped => Err("the engine's model groups nothing".to_string()),
-                    None => S::landing_text(cx, D::NAME, (&real.asked, &real.locks, &real.writes)),
-                };
-                if a != b {
-                    st.mismatch = Some(format!("landing from the trace:\n{}\n  the engine's landing:\n{}", a.unwrap_or_else(|e| e), b.unwrap_or_else(|e| e)));
-                }
             }
         }
         // the compiled landing, its values bound; else the landing built for this request
@@ -859,25 +891,21 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
         st.filled = matches!(&traced, Ok(Traced { prog: false, .. }));
         // a path the trace's fill does not give: the symbolic run's model, its landing compiled
         // once per model with stand-in values (its structure and its values' order)
-        let mut verify_model: Option<crate::landing::Model> = None;
-        if let (Ok(Traced { grouped: true, .. }), Some(real)) = (&traced, &symbolic) {
-            verify_model = crate::landing::group_model(&(real.asked.clone(), real.locks.clone(), real.writes.clone()), &plan.loops);
-        }
-        if let (Err(_), Some(real), None, true) = (&traced, &symbolic, &bound_fn, true) {
+        if let (Err(_), Some(real), None) = (&traced, &symbolic, &bound_fn) {
             let t0 = std::time::Instant::now();
             let plain: crate::landing::Model = (real.asked.clone(), real.locks.clone(), real.writes.clone());
             crate::landing::LABELS.with(|l| *l.borrow_mut() = plan.labels.clone());
             // the loops' writes grouped first (one landing for any number of records); the model as
             // it is where the grouped one has no compiled landing
-            let grouped = { crate::landing::group_model(&plain, &plan.loops) };
+            let grouped = crate::landing::group_model(&plain, &plan.loops);
             for m in grouped.iter().chain(std::iter::once(&plain)) {
             let (slots, _, _) = crate::landing::slots_of(m, None);
             let key = crate::landing::model_key(m, &slots);
-            let known = plan.stemplates.lock().unwrap().get(&key).cloned();
+            let known = plan.stemplates.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
             let tpl = match known {
                 Some(t) if t.as_ref().is_none_or(|t| S::fits(t, &slots)) => Ok(t),
                 _ => S::compile_landing(cx, D::NAME, m).inspect(|t| {
-                    plan.stemplates.lock().unwrap().insert(key, t.clone());
+                    bounded_insert(&mut plan.stemplates.lock().unwrap_or_else(|e| e.into_inner()), key, t.clone());
                 }),
             };
             if let Ok(Some(tpl)) = tpl {
@@ -886,7 +914,6 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
                     bound_fn = Some((args, tpl));
                     if grouped.as_ref().is_some_and(|g| std::ptr::eq(g, m)) {
                         st.symbolic = st.symbolic.take().map(|s| format!("{s}; its loops grouped"));
-                        verify_model = grouped.clone();
                     }
                     break;
                 }
@@ -908,28 +935,32 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
                     st.fault = Some("a landing with neither a compiled form nor a model (a defect)".into());
                     break;
                 };
-                let built = match S::build_landing(cx, D::NAME, (asked, claims, writes)) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        st.fault = Some(e);
-                        break;
-                    }
+                let grouped_fallback = if plan.loops.is_empty() {
+                    None
+                } else {
+                    crate::landing::group_model(
+                        &(asked.clone(), claims.clone(), writes.clone()),
+                        &plan.loops,
+                    )
+                };
+                let built = match grouped_fallback
+                    .as_ref()
+                    .and_then(|g| S::build_landing(cx, D::NAME, (&g.0, &g.1, &g.2)).ok())
+                {
+                    Some(b) => b,
+                    None => match S::build_landing(cx, D::NAME, (asked, claims, writes)) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            st.fault = Some(e);
+                            break;
+                        }
+                    },
                 };
                 st.rechecks = built.rechecks;
                 (built.call, built.text, built.owed)
             }
         };
         pgm::tick(&mut st, "landing", t);
-        // (the soundness test) bound, the compiled landing is the for this request: the same
-        // function (the same statements and conditions), called with the same values
-        if let (true, Some(real), Some(f)) = (check, &symbolic, &f) {
-            // a grouped landing: the landing of the same grouped model
-            let vm = verify_model.as_ref().map(|m| (&m.0[..], &m.1[..], &m.2[..])).unwrap_or((&real.asked, &real.locks, &real.writes));
-            match S::verify(cx, D::NAME, vm, f) {
-                Ok(()) => st.verified = true,
-                Err(e) => st.mismatch = Some(e),
-            }
-        }
         st.owed = owed;
         st.landing = Some(sql_text.clone());
         let t_db = std::time::Instant::now();
@@ -937,10 +968,9 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
             None => Ok(()),
             Some(f) => {
                 st.landing_fn = Some(S::shown(f));
-                st.replay.extend(S::replay_landing(f));
                 // a keyed request's answer, stored in the landing's transaction
                 if let Some(k) = conn.key().cloned() {
-                    conn.carry_answer(Some(crate::keyed::row_of::<D::Answer, D::Rejection>(&k, Ok(&out))));
+                    conn.carry_answer(M::row_of_with(req, &k, &out));
                 }
                 conn.land(f).await
             }
@@ -953,20 +983,26 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
                 break;
             }
             Err(e) => {
-                if e.same_matters {
-                    let now = (sql_text.clone(), e.conflict.clone());
-                    if refused_same.as_ref() == Some(&now) {
-                        st.conflicts.push(now.1);
-                        st.fault = Some(format!("landing: {} (decided the same after a retry: the decision cannot change)", e.text));
-                        break;
-                    }
-                    refused_same = Some(now);
-                }
                 if e.retry {
                     // a lock wait ended by its deadline twice: named, not retried
                     if e.conflict == "lock timeout" && st.conflicts.iter().any(|c| c == "lock timeout") {
                         st.conflicts.push(e.conflict);
-                        st.fault = Some(format!("lockTimeout: a lock wait ended by its deadline twice ({})", e.text));
+                        let msg = format!("lockTimeout: a lock wait ended by its deadline twice ({})", e.text);
+                        st.fault_detail = Some(match e.detail {
+                            Some(mut d) => {
+                                d.kind = crate::app::FaultKind::Capacity;
+                                d.message = msg.clone();
+                                d
+                            }
+                            None => crate::app::FaultDetail {
+                                kind: crate::app::FaultKind::Capacity,
+                                sqlstate: Some("55P03".into()),
+                                constraint: None,
+                                during_commit: true,
+                                message: msg.clone(),
+                            },
+                        });
+                        st.fault = Some(msg);
                         break;
                     }
                     st.conflicts.push(e.conflict);
@@ -976,7 +1012,7 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
                     match crate::clause_refusal::<D::Rejection>(&cx.guarantees, c) {
                         Some(rej) => {
                             st.outcome = format!("refused {c} (clause)");
-                            answer = Some(Err(rej));
+                            answer = Some(Err(M::err(rej)));
                         }
                         None if D::Rejection::VARIANTS.contains(&c.as_str()) => {
                             st.conflicts.push(format!("clause:{c}"));
@@ -986,7 +1022,12 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req) -> 
                     }
                     break;
                 }
-                st.fault = Some(format!("landing: {}", e.text));
+                let msg = format!("landing: {}", e.text);
+                if let Some(mut d) = e.detail {
+                    d.message = msg.clone();
+                    st.fault_detail = Some(d);
+                }
+                st.fault = Some(msg);
                 break;
             }
         }
@@ -1007,7 +1048,7 @@ fn trace_due<S: Store>(plan: &Plan<S>, i: usize) -> bool {
     static SEEN: AtomicU64 = AtomicU64::new(0);
     let n = *N.get_or_init(|| std::env::var("MITHAQ_TRACE_SAMPLE").ok().and_then(|v| v.parse().ok()).unwrap_or(1000));
     let first = *FIRST.get_or_init(|| std::env::var("MITHAQ_TRACE_FIRST").as_deref() != Ok("0"));
-    let new = plan.trace_seen.lock().unwrap().insert(i);
+    let new = plan.trace_seen.lock().unwrap_or_else(|e| e.into_inner()).insert(i);
     let k = SEEN.fetch_add(1, Ordering::Relaxed) + 1;
     (first && new) || (n > 0 && k % n == 0)
 }
@@ -1059,8 +1100,6 @@ struct Traced<S: Store> {
     model: Option<crate::landing::Model>,
     tpl: Option<Arc<S::Landing>>,
     args: Option<S::Call>,
-    /// The model is the filled one with its loops' writes grouped.
-    grouped: bool,
     /// Its values are the path's program's (else the fill's model's).
     prog: bool,
 }
@@ -1070,18 +1109,18 @@ struct Traced<S: Store> {
 impl<S: Store> Plan<S> {
     /// The program of path `i`, compiled on its first request.
     pub(crate) fn prog(&self, i: usize, p: &PathModel, ids: &HashMap<usize, u32>, dep: &mithaq_planner::Deployment) -> Option<Arc<crate::prog::Prog>> {
-        if let Some(g) = self.progs.lock().unwrap().get(&i) {
+        if let Some(g) = self.progs.lock().unwrap_or_else(|e| e.into_inner()).get(&i) {
             return g.clone();
         }
         let g = match crate::prog::Prog::compile(p, ids, dep) {
             Ok(g) => Some(Arc::new(g)),
             Err(_) => None,
         };
-        self.progs.lock().unwrap().insert(i, g.clone());
+        self.progs.lock().unwrap_or_else(|e| e.into_inner()).insert(i, g.clone());
         g
     }
 
     pub(crate) fn drop_prog(&self, i: usize) {
-        self.progs.lock().unwrap().insert(i, None);
+        self.progs.lock().unwrap_or_else(|e| e.into_inner()).insert(i, None);
     }
 }

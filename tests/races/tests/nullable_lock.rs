@@ -11,7 +11,6 @@
 //! Needs `initdb`, `pg_ctl` and `psql` on `PATH`; skipped with a note when `initdb` is missing.
 
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
@@ -19,7 +18,7 @@ use std::time::Duration;
 use mithaq_features::nullable_lock::api::{add_part, set_cap, Answer, Delete};
 use mithaq_features::nullable_lock::{catalog, Refuse, INVARIANTS};
 use mithaq_features::{SCHEMA, TABLES};
-use mithaq_races::{cluster, count, forced, Conn, Cx, Pg, Strategy};
+use mithaq_races::{count, forced, temp_cluster, Conn, Cx, Pg, Strategy};
 
 /// Part 1 names parent 7 (cap 2, count 1); part 2 names no parent.
 const SEED: &str = "
@@ -116,58 +115,51 @@ fn broken(pg: &Pg, db: &str) -> Vec<&'static str> {
 
 #[test]
 fn forced_orders_then_four_workers() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/races-pg");
-    let Some(pg) = cluster(&root, 55443) else { return };
+    let Some(pg) = temp_cluster("races-nl") else { return };
     let cx = Arc::new(mithaq_pg::context(&catalog(), mithaq_pg::deployment(TABLES, &[])));
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let p = Strategy::Planned;
-        let none: Vec<&str> = Vec::new();
+    let p = Strategy::Planned;
+    let none: Vec<&str> = Vec::new();
 
-        // 1. The order that breaks N1: `set_cap(7, 1)` decides on count 1 and is held; a part is
-        //    added under parent 7 (count 2, within the old cap 2); the cap then lands as 1.
-        let (lower, add) = (Ask::SetCap(7, 1), Ask::Add(9, Some(7)));
-        assert_eq!(race(&pg, "cap", &cx, p, lower, add), (Some(Err(Refuse::CapUnderCount)), Some(Ok(()))), "planned: the held request must see the part added meanwhile");
-        assert_eq!((state(&pg, "cap"), broken(&pg, "cap")), ((2, 2, 3), none.clone()));
-        assert_eq!(race(&pg, "cap", &cx, Strategy::Unprotected, lower, add), (Some(Ok(())), Some(Ok(()))), "unprotected: both are told yes");
-        assert_eq!((state(&pg, "cap"), broken(&pg, "cap")), ((1, 2, 3), vec![INVARIANTS[0].0]), "unprotected: the count is over the cap");
+    // 1. The order that breaks N1: `set_cap(7, 1)` decides on count 1 and is held; a part is
+    //    added under parent 7 (count 2, within the old cap 2); the cap then lands as 1.
+    let (lower, add) = (Ask::SetCap(7, 1), Ask::Add(9, Some(7)));
+    assert_eq!(race(&pg, "cap", &cx, p, lower, add), (Some(Err(Refuse::CapUnderCount)), Some(Ok(()))), "planned: the held request must see the part added meanwhile");
+    assert_eq!((state(&pg, "cap"), broken(&pg, "cap")), ((2, 2, 3), none.clone()));
+    assert_eq!(race(&pg, "cap", &cx, Strategy::Unprotected, lower, add), (Some(Ok(())), Some(Ok(()))), "unprotected: both are told yes");
+    assert_eq!((state(&pg, "cap"), broken(&pg, "cap")), ((1, 2, 3), vec![INVARIANTS[0].0]), "unprotected: the count is over the cap");
 
-        for d in Delete::ALL {
-            // 2. `delete_part` against `set_cap`, a part that names parent 7. Held delete: the cap
-            //    request still sees count 1 and is refused; the delete then lowers the count.
-            assert_eq!(race(&pg, "with_parent", &cx, p, Ask::Delete(d, 1), Ask::SetCap(7, 0)), (Some(Ok(())), Some(Err(Refuse::CapUnderCount))));
-            assert_eq!((state(&pg, "with_parent"), broken(&pg, "with_parent")), ((2, 0, 1), none.clone()), "{d:?}");
-            //    Held cap request (decided on count 1): the delete lowers the count to 0 meanwhile; the
-            //    cap request is decided again on count 0, which cap 1 still covers.
-            assert_eq!(race(&pg, "with_parent", &cx, p, Ask::SetCap(7, 1), Ask::Delete(d, 1)), (Some(Ok(())), Some(Ok(()))));
-            assert_eq!((state(&pg, "with_parent"), broken(&pg, "with_parent")), ((1, 0, 1), none.clone()), "{d:?}");
+    for d in Delete::ALL {
+        // 2. `delete_part` against `set_cap`, a part that names parent 7. Held delete: the cap
+        //    request still sees count 1 and is refused; the delete then lowers the count.
+        assert_eq!(race(&pg, "with_parent", &cx, p, Ask::Delete(d, 1), Ask::SetCap(7, 0)), (Some(Ok(())), Some(Err(Refuse::CapUnderCount))));
+        assert_eq!((state(&pg, "with_parent"), broken(&pg, "with_parent")), ((2, 0, 1), none.clone()), "{d:?}");
+        //    Held cap request (decided on count 1): the delete lowers the count to 0 meanwhile; the
+        //    cap request is decided again on count 0, which cap 1 still covers.
+        assert_eq!(race(&pg, "with_parent", &cx, p, Ask::SetCap(7, 1), Ask::Delete(d, 1)), (Some(Ok(())), Some(Ok(()))));
+        assert_eq!((state(&pg, "with_parent"), broken(&pg, "with_parent")), ((1, 0, 1), none.clone()), "{d:?}");
 
-            // 3. The same pairs, a part that names no parent: parent 7 is not touched by the delete.
-            assert_eq!(race(&pg, "no_parent", &cx, p, Ask::Delete(d, 2), Ask::SetCap(7, 0)), (Some(Ok(())), Some(Err(Refuse::CapUnderCount))));
-            assert_eq!((state(&pg, "no_parent"), broken(&pg, "no_parent")), ((2, 1, 1), none.clone()), "{d:?}");
-            assert_eq!(race(&pg, "no_parent", &cx, p, Ask::SetCap(7, 1), Ask::Delete(d, 2)), (Some(Ok(())), Some(Ok(()))));
-            assert_eq!((state(&pg, "no_parent"), broken(&pg, "no_parent")), ((1, 1, 1), none.clone()), "{d:?}");
+        // 3. The same pairs, a part that names no parent: parent 7 is not touched by the delete.
+        assert_eq!(race(&pg, "no_parent", &cx, p, Ask::Delete(d, 2), Ask::SetCap(7, 0)), (Some(Ok(())), Some(Err(Refuse::CapUnderCount))));
+        assert_eq!((state(&pg, "no_parent"), broken(&pg, "no_parent")), ((2, 1, 1), none.clone()), "{d:?}");
+        assert_eq!(race(&pg, "no_parent", &cx, p, Ask::SetCap(7, 1), Ask::Delete(d, 2)), (Some(Ok(())), Some(Ok(()))));
+        assert_eq!((state(&pg, "no_parent"), broken(&pg, "no_parent")), ((1, 1, 1), none.clone()), "{d:?}");
 
-            // 4. One part deleted twice: the held request must find it gone, and the parent's count is
-            //    lowered once (N2).
-            assert_eq!(race(&pg, "twice", &cx, p, Ask::Delete(d, 1), Ask::Delete(d, 1)), (Some(Err(Refuse::NoPart)), Some(Ok(()))));
-            assert_eq!((state(&pg, "twice"), broken(&pg, "twice")), ((2, 0, 1), none.clone()), "{d:?}");
-            assert_eq!(race(&pg, "twice", &cx, p, Ask::Delete(d, 2), Ask::Delete(d, 2)), (Some(Err(Refuse::NoPart)), Some(Ok(()))));
-            assert_eq!((state(&pg, "twice"), broken(&pg, "twice")), ((2, 1, 1), none.clone()), "{d:?}");
-        }
-
-        // 5. Order 1 again, held by the connection's own pause (`Conn::pause`), which is all a
-        //    project outside this repository has: the same answers and the same state.
-        assert_eq!(paused(&pg, "paused", &cx, p), (Some(Err(Refuse::CapUnderCount)), Some(Ok(()))));
-        assert_eq!((state(&pg, "paused"), broken(&pg, "paused")), ((2, 2, 3), none.clone()));
-        assert_eq!(paused(&pg, "paused", &cx, Strategy::Unprotected), (Some(Ok(())), Some(Ok(()))));
-        assert_eq!((state(&pg, "paused"), broken(&pg, "paused")), ((1, 2, 3), vec![INVARIANTS[0].0]));
-
-        rounds(&pg, &cx);
-    }));
-    pg.stop();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
+        // 4. One part deleted twice: the held request must find it gone, and the parent's count is
+        //    lowered once (N2).
+        assert_eq!(race(&pg, "twice", &cx, p, Ask::Delete(d, 1), Ask::Delete(d, 1)), (Some(Err(Refuse::NoPart)), Some(Ok(()))));
+        assert_eq!((state(&pg, "twice"), broken(&pg, "twice")), ((2, 0, 1), none.clone()), "{d:?}");
+        assert_eq!(race(&pg, "twice", &cx, p, Ask::Delete(d, 2), Ask::Delete(d, 2)), (Some(Err(Refuse::NoPart)), Some(Ok(()))));
+        assert_eq!((state(&pg, "twice"), broken(&pg, "twice")), ((2, 1, 1), none.clone()), "{d:?}");
     }
+
+    // 5. Order 1 again, held by the connection's own pause (`Conn::pause`), which is all a
+    //    project outside this repository has: the same answers and the same state.
+    assert_eq!(paused(&pg, "paused", &cx, p), (Some(Err(Refuse::CapUnderCount)), Some(Ok(()))));
+    assert_eq!((state(&pg, "paused"), broken(&pg, "paused")), ((2, 2, 3), none.clone()));
+    assert_eq!(paused(&pg, "paused", &cx, Strategy::Unprotected), (Some(Ok(())), Some(Ok(()))));
+    assert_eq!((state(&pg, "paused"), broken(&pg, "paused")), ((1, 2, 3), vec![INVARIANTS[0].0]));
+
+    rounds(&pg, &cx);
 }
 
 const WORKERS: usize = 4;

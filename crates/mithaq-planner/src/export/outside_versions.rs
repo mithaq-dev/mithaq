@@ -21,8 +21,8 @@
 //! checker judges it with neither a lock nor a validation: a delete (no conditional delete), two
 //! records, a selection, a write the read does not name are each refused.
 //!
-//! ponytail: one read, one record replaced. Several records would need every replace to land
-//! together, which an object store does not do; widen only with a store that does.
+//! Limitation: one read, one record replaced. Several records would require atomic multi-replace,
+//! which an object store does not provide; widen only for a store that does.
 
 use mithaq_ir::{ArenaId, Atom, Deed, Design, OnRejection, OptimisticCheck, ReadKind, SagaVersion, SetOp, UpdateMode, Val, Write};
 

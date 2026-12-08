@@ -7,7 +7,7 @@ Issues and ideas are very welcome, and they shape the project.
 
 | you have | where it goes |
 |---|---|
-| **a soundness problem**: the checker passes a design that can break | an issue, first, before anything else. It is the most important report there is |
+| **a security vulnerability or P0 soundness bypass**: the checker passes a broken design or an adapter/export mismatch breaks safety | **GitHub Private Vulnerability Reporting** ([SECURITY.md](SECURITY.md)) — never a public issue |
 | **a correct command Mithaq refuses**, or a shape it can't express | Issues → New issue → **Gap Report**. Follow [docs/PORTING-AND-GAP-REPORT.md](docs/PORTING-AND-GAP-REPORT.md) |
 | **a bug**: a crash, a wrong message, a command that doesn't work | Issues → New issue → **Bug** |
 | **an idea**: a feature, an API change, a use case | **Discussions → Ideas**, or Issues → New issue → **Idea** |

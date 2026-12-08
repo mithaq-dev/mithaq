@@ -15,7 +15,7 @@ use mithaq_pg::PostgresStore as _;
 pub struct Hotel;
 
 #[derive(Stored, Clone, Copy, Debug, PartialEq, Eq)]
-#[stored(fresh)]
+#[stored(fresh)] // fresh, never-reused id (`int8` for `i64`, or `uuid` for a `String` newtype)
 pub struct BookingId(pub i64);
 
 #[derive(Stored, Clone, Copy, Debug, PartialEq, Eq)]

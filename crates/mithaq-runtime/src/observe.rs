@@ -25,6 +25,8 @@ pub struct Outcome<'a> {
     pub took: Duration,
     /// The request's fields marked `#[logged]`, by name, in their order, and nothing else of it.
     pub logged: &'a [(&'static str, Value)],
+    /// Structured metadata for a backing-store fault when `decided` is [`Decided::Failed`].
+    pub fault: Option<&'a crate::app::FaultDetail>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,4 +161,312 @@ pub fn lock_wait(raw: &str) -> Option<LockWait> {
         m => LockMode::Row(m.to_string()),
     };
     Some(LockWait { key: key.to_string(), mode, waited: Duration::from_micros(us.parse::<i64>().ok()?.max(0) as u64) })
+}
+
+/// Strictly PII-free structured telemetry observer for Mithaq deeds.
+///
+/// Enabled when either the `tracing` or `metrics` crate feature is active (with optional
+/// OpenTelemetry semantic conventions under `feature = "otel"`). Never logs request bind values,
+/// `#[logged]` payloads, or raw PostgreSQL error details — only static deed names, outcome
+/// classifications, refusal codes, counts, and durations.
+#[cfg(any(feature = "tracing", feature = "metrics"))]
+#[derive(Clone, Debug)]
+pub struct TelemetryObserver {
+    lock_waits: bool,
+    slow_lock_threshold: Duration,
+    db_system: &'static str,
+}
+
+#[cfg(any(feature = "tracing", feature = "metrics"))]
+impl Default for TelemetryObserver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(any(feature = "tracing", feature = "metrics"))]
+impl TelemetryObserver {
+    /// Creates a new [`TelemetryObserver`] with lock-wait collection enabled (`true`), a
+    /// default slow-lock warning threshold of `100ms`, and OTel `db.system = "postgresql"`.
+    pub fn new() -> Self {
+        Self {
+            lock_waits: true,
+            slow_lock_threshold: Duration::from_millis(100),
+            db_system: "postgresql",
+        }
+    }
+
+    /// Configures whether the runtime should execute timed landing twins (`land_*_t`) to collect
+    /// per-lock wait timings (`wants_lock_waits`).
+    pub fn with_lock_waits(mut self, enabled: bool) -> Self {
+        self.lock_waits = enabled;
+        self
+    }
+
+    /// Configures the cumulative lock-wait duration above which a deed emits a `WARN` event under
+    /// `feature = "tracing"` (default `100ms`).
+    pub fn slow_lock_threshold(mut self, threshold: Duration) -> Self {
+        self.slow_lock_threshold = threshold;
+        self
+    }
+
+    /// Configures the OpenTelemetry `db.system` attribute emitted when `feature = "otel"` is
+    /// enabled (default `"postgresql"`).
+    pub fn db_system(mut self, system: &'static str) -> Self {
+        self.db_system = system;
+        self
+    }
+}
+
+#[cfg(any(feature = "tracing", feature = "metrics"))]
+impl Observer for TelemetryObserver {
+    fn wants_lock_waits(&self) -> bool {
+        self.lock_waits
+    }
+
+    fn decided(&self, outcome: &Outcome<'_>) {
+        let deed_name = outcome.deed;
+        let (outcome_label, refusal_code, is_fault): (&'static str, &'static str, bool) =
+            match outcome.decided {
+                Decided::Case(_) => ("committed", "", false),
+                Decided::Refused(code) => ("refused", code, false),
+                Decided::OutsideType => ("refused", "outside_type", false),
+                Decided::Failed(_) => ("faulted", "", true),
+            };
+        let retries = outcome.attempts.saturating_sub(1);
+        let trips = outcome.trips;
+        let duration_secs = outcome.took.as_secs_f64();
+        let lock_wait: Duration = outcome.locks.iter().map(|l| l.waited).sum();
+        let lock_wait_secs = lock_wait.as_secs_f64();
+        let fault_kind: &'static str = if is_fault {
+            outcome.fault.map(|d| d.kind.as_str()).unwrap_or("defect")
+        } else {
+            ""
+        };
+        let fault_sqlstate: &str = if is_fault {
+            outcome.fault.and_then(|d| d.sqlstate.as_deref()).unwrap_or("")
+        } else {
+            ""
+        };
+
+        #[cfg(feature = "tracing")]
+        {
+            let duration_ms = duration_secs * 1000.0;
+            let lock_wait_ms = lock_wait_secs * 1000.0;
+            let is_warn = is_fault || retries > 0 || lock_wait >= self.slow_lock_threshold;
+
+            #[cfg(feature = "otel")]
+            {
+                let otel_status = if is_fault { "ERROR" } else { "OK" };
+                let db_system = self.db_system;
+                if is_warn {
+                    tracing::event!(
+                        target: "mithaq::deed",
+                        tracing::Level::WARN,
+                        {
+                            deed.name = deed_name,
+                            deed.outcome = outcome_label,
+                            deed.refusal_code = refusal_code,
+                            deed.retries = retries,
+                            deed.trips = trips,
+                            duration_ms = duration_ms,
+                            lock_wait_ms = lock_wait_ms,
+                            fault.kind = fault_kind,
+                            fault.sqlstate = fault_sqlstate,
+                            db.system = db_system,
+                            db.operation.name = deed_name,
+                            otel.status_code = otel_status
+                        },
+                        "deed completed"
+                    );
+                } else if outcome_label == "refused" {
+                    tracing::event!(
+                        target: "mithaq::deed",
+                        tracing::Level::DEBUG,
+                        {
+                            deed.name = deed_name,
+                            deed.outcome = outcome_label,
+                            deed.refusal_code = refusal_code,
+                            deed.retries = retries,
+                            deed.trips = trips,
+                            duration_ms = duration_ms,
+                            lock_wait_ms = lock_wait_ms,
+                            fault.kind = fault_kind,
+                            fault.sqlstate = fault_sqlstate,
+                            db.system = db_system,
+                            db.operation.name = deed_name,
+                            otel.status_code = otel_status
+                        },
+                        "deed completed"
+                    );
+                } else {
+                    tracing::event!(
+                        target: "mithaq::deed",
+                        tracing::Level::INFO,
+                        {
+                            deed.name = deed_name,
+                            deed.outcome = outcome_label,
+                            deed.refusal_code = refusal_code,
+                            deed.retries = retries,
+                            deed.trips = trips,
+                            duration_ms = duration_ms,
+                            lock_wait_ms = lock_wait_ms,
+                            fault.kind = fault_kind,
+                            fault.sqlstate = fault_sqlstate,
+                            db.system = db_system,
+                            db.operation.name = deed_name,
+                            otel.status_code = otel_status
+                        },
+                        "deed completed"
+                    );
+                }
+            }
+
+            #[cfg(not(feature = "otel"))]
+            {
+                let _ = self.db_system;
+                if is_warn {
+                    tracing::event!(
+                        target: "mithaq::deed",
+                        tracing::Level::WARN,
+                        {
+                            deed.name = deed_name,
+                            deed.outcome = outcome_label,
+                            deed.refusal_code = refusal_code,
+                            deed.retries = retries,
+                            deed.trips = trips,
+                            duration_ms = duration_ms,
+                            lock_wait_ms = lock_wait_ms,
+                            fault.kind = fault_kind,
+                            fault.sqlstate = fault_sqlstate
+                        },
+                        "deed completed"
+                    );
+                } else if outcome_label == "refused" {
+                    tracing::event!(
+                        target: "mithaq::deed",
+                        tracing::Level::DEBUG,
+                        {
+                            deed.name = deed_name,
+                            deed.outcome = outcome_label,
+                            deed.refusal_code = refusal_code,
+                            deed.retries = retries,
+                            deed.trips = trips,
+                            duration_ms = duration_ms,
+                            lock_wait_ms = lock_wait_ms,
+                            fault.kind = fault_kind,
+                            fault.sqlstate = fault_sqlstate
+                        },
+                        "deed completed"
+                    );
+                } else {
+                    tracing::event!(
+                        target: "mithaq::deed",
+                        tracing::Level::INFO,
+                        {
+                            deed.name = deed_name,
+                            deed.outcome = outcome_label,
+                            deed.refusal_code = refusal_code,
+                            deed.retries = retries,
+                            deed.trips = trips,
+                            duration_ms = duration_ms,
+                            lock_wait_ms = lock_wait_ms,
+                            fault.kind = fault_kind,
+                            fault.sqlstate = fault_sqlstate
+                        },
+                        "deed completed"
+                    );
+                }
+            }
+        }
+
+        #[cfg(feature = "metrics")]
+        {
+            metrics::histogram!(
+                "mithaq_deed_duration_seconds",
+                "deed" => deed_name,
+                "outcome" => outcome_label
+            )
+            .record(duration_secs);
+            if self.lock_waits || !outcome.locks.is_empty() {
+                metrics::histogram!(
+                    "mithaq_deed_lock_wait_seconds",
+                    "deed" => deed_name
+                )
+                .record(lock_wait_secs);
+            }
+            metrics::counter!(
+                "mithaq_deed_total",
+                "deed" => deed_name,
+                "outcome" => outcome_label,
+                "refusal_code" => refusal_code
+            )
+            .increment(1);
+            if retries > 0 {
+                metrics::counter!(
+                    "mithaq_deed_retries_total",
+                    "deed" => deed_name
+                )
+                .increment(retries);
+            }
+        }
+
+        #[cfg(not(feature = "tracing"))]
+        let _ = (trips, is_fault, fault_kind, fault_sqlstate, self.db_system);
+    }
+}
+
+#[cfg(all(test, any(feature = "tracing", feature = "metrics")))]
+mod telemetry_tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_observer_config_and_outcomes() {
+        let obs = TelemetryObserver::new()
+            .with_lock_waits(false)
+            .slow_lock_threshold(Duration::from_millis(25))
+            .db_system("sqlite");
+        assert!(!obs.wants_lock_waits());
+        assert_eq!(obs.db_system, "sqlite");
+
+        let obs_default = TelemetryObserver::default();
+        assert!(obs_default.wants_lock_waits());
+        assert_eq!(obs_default.db_system, "postgresql");
+
+        let locks = [LockWait {
+            key: "Item#row|1".into(),
+            mode: LockMode::Exclusive,
+            waited: Duration::from_millis(50),
+        }];
+        let logged = [("secret", Value::Text("do-not-emit".into()))];
+        let detail = crate::app::FaultDetail {
+            kind: crate::app::FaultKind::Constraint,
+            sqlstate: Some("23505".into()),
+            constraint: Some("items_pkey".into()),
+            during_commit: true,
+            message: "duplicate key".into(),
+        };
+
+        for decided in [
+            Decided::Case("ok"),
+            Decided::Refused("OutOfStock"),
+            Decided::OutsideType,
+            Decided::Failed("detail=secret-pii"),
+        ] {
+            let o = Outcome {
+                deed: "reserve_item",
+                decided,
+                locks: &locks,
+                trips: 2,
+                statements: 3,
+                attempts: 2,
+                retried: &["recheck:qty".into()],
+                landing: Landing::Compiled,
+                took: Duration::from_millis(75),
+                logged: &logged,
+                fault: matches!(decided, Decided::Failed(_)).then_some(&detail),
+            };
+            obs.decided(&o);
+        }
+    }
 }

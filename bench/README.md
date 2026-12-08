@@ -276,8 +276,8 @@ These are baselines the adapter offers so that the planned protection can be com
 something on the same runtime.
 
 - **What `mithaq-locking` does:** it locks every row a request reads, in the order read; requests
-  then wait on each other's row locks until the adapter's 2 s lock timeout ends the wait and the
-  request starts again (34 and 19 requests/s).
+  then wait on each other's row locks until the adapter's 5 s lock timeout ends the wait and the
+  request starts again (34 and 10 requests/s).
 - **What is not known:** the cause was not investigated further for this release; the port's
   report traces one pair of commands that take a coupon and a wallet in opposite orders.
 - **Why it is kept:** as the baseline that shows why the planner derives narrow locks instead of
@@ -311,11 +311,11 @@ something on the same runtime.
   [docs/PORTING-AND-GAP-REPORT.md](../docs/PORTING-AND-GAP-REPORT.md), the rustdoc of the kit and
   the checker binary.
 - **What it was told:** not to read the planner, the runtime, the adapter or the proofs.
-- **Its unedited report** is [mithaq-app/FRICTION.md](mithaq-app/FRICTION.md):
+- **Its unedited report** was `bench/mithaq-app/FRICTION.md` (core checkout only):
   - seven of seven commands ported, one of them with a changed shape;
   - fifteen places where the guide or the tools got in its way;
   - one gap filed with a reproduction
-    ([mithaq-app/gaps/gap-nullable-dependent-lock](mithaq-app/gaps/gap-nullable-dependent-lock/REPORT.md)).
+    (`bench/mithaq-app/gaps/gap-nullable-dependent-lock/REPORT.md` in the core checkout).
 - **Afterwards** the guide and the tools were fixed for each point; the report keeps the names the
   tools had when it was written.
 

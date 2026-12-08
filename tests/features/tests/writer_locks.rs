@@ -18,7 +18,6 @@
 //! where `initdb` is not on `PATH`.
 
 use std::future::Future;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,7 +25,7 @@ use mithaq::inspect::Catalog;
 use mithaq::{Out, Req};
 use mithaq_features::nullable_lock::api::part_id as id;
 use mithaq_features::{copied_value, count_own_writes, insert_from_selection, list_compare_delete, name_per_owner, one_marked, unique_name, whole_lock, SCHEMA, TABLES};
-use mithaq_pg::pg::{execute, Conn, Cx, Pg, Strategy};
+use mithaq_pg::pg::{execute, Conn, Cx, Strategy, TempPg};
 
 fn exported(cat: &Catalog) -> mithaq_cli::Exported {
     mithaq_cli::export(cat, &mithaq_pg::deployment(TABLES, &[])).unwrap_or_else(|e| panic!("the case must export: {e:?}"))
@@ -308,13 +307,9 @@ fn cx(cat: &Catalog) -> Arc<Cx> {
 
 #[test]
 fn the_forced_orders_keep_each_invariant_on_postgres() {
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
+    let Some(pg) = TempPg::try_start("features-locks") else {
         return;
-    }
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/features-locks-pg");
-    std::fs::create_dir_all(&root).unwrap();
-    let pg = Pg::start(&root.canonicalize().unwrap(), 55447, false);
+    };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let on = |db: &str, seed: &str| {
         pg.fresh_db(db, &format!("{SCHEMA}\n{seed}"));

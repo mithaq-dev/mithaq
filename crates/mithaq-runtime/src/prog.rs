@@ -628,9 +628,10 @@ impl Prog {
             }
         }
         let Outcome::Done { writes } = &p.outcome else { return Err("a path that writes nothing".into()) };
+        let primary = crate::cx::primary_arena(dep);
         let mut wps = Vec::new();
         for w in writes {
-            let owed = dep.arena_of(w.write.kind()) != "Records" || matches!(w.step, Step::Outbox { .. } | Step::Before);
+            let owed = dep.arena_of(w.write.kind()) != primary || matches!(w.step, Step::Outbox { .. } | Step::Before);
             let item_fields = |c: &mut C, fields: &[(String, Expr)]| -> Res<Vec<ItemF>> { fields.iter().map(|(n, e)| if has_item(e) { Ok(ItemF::Item(n.clone())) } else { c.field(n, e).map(ItemF::Expr) }).collect() };
             wps.push(match &w.write {
                 Write::ReplaceAll { sel, kind, over: Over::List(_), fields } => {

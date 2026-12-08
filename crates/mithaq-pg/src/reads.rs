@@ -420,7 +420,8 @@ pub struct Reads {
 /// Compile a deed's read plan from its traced paths.
 pub fn compile(c: &Compiled, cx: &Cx) -> Reads {
     let mut plan = Reads::default();
-    let keeper = match cx.dep.keeper("Records") {
+    let pg_arena = crate::pg_arena(&cx.dep);
+    let keeper = match crate::pg_keeper(&cx.dep) {
         Some(k) => k,
         None => return plan,
     };
@@ -529,7 +530,7 @@ pub fn compile(c: &Compiled, cx: &Cx) -> Reads {
     let mut rec_sels: Vec<(String, SelRef)> = Vec::new();
     for (kind, key) in &keys {
         let Some(info) = kind_info(kind) else { continue };
-        if cx.dep.arena_of(kind) != "Records" {
+        if cx.dep.arena_of(kind) != pg_arena {
             plan.later.push(format!("{kind}: another keeper's records"));
             continue;
         }
@@ -542,7 +543,7 @@ pub fn compile(c: &Compiled, cx: &Cx) -> Reads {
                 let mut fixed: Vec<String> = Vec::new();
                 for (c, e) in key {
                     let ty = sql::ty_of(kind, c);
-                    let col = sql::native_col(ty, &format!("t.\"{c}\""));
+                    let col = sql::native_field_col(kind, c, &format!("t.\"{c}\""));
                     match e {
                         Expr::Input(n) if n.contains("[*]") => {
                             let b = n.split("[*]").next().unwrap_or("").to_string();
@@ -636,7 +637,7 @@ pub fn compile(c: &Compiled, cx: &Cx) -> Reads {
         let forms = &sites[site];
         let kind = &forms[0].kind;
         let Some(info) = kind_info(kind) else { continue };
-        if cx.dep.arena_of(kind) != "Records" {
+        if cx.dep.arena_of(kind) != pg_arena {
             plan.later.push(format!("{site}: another keeper's records"));
             continue;
         }
@@ -1059,7 +1060,7 @@ pub fn compile(c: &Compiled, cx: &Cx) -> Reads {
             for (c, e) in key {
                 let ty = sql::ty_of(kind, c);
                 let x = subst(e, &mut sent).ok_or("a key part with no stand-in")?;
-                lhs.push(sql::native_col(ty, &format!("t.\"{c}\"")));
+                lhs.push(sql::native_field_col(kind, c, &format!("t.\"{c}\"")));
                 let r = match x.val() {
                     Some(v) if !matches!(x, Expr::Field { .. }) => sql::col_lit(kind, c, &v),
                     _ => pg.nexpr(&x, Some(ty), &ctx).ok_or("a key part the planner cannot state")?,
@@ -1167,24 +1168,13 @@ pub fn merge_plan(plan: &Reads, results: &[Vec<Vec<Value>>], ins: &Inputs, snap:
                     }
                 }
             }
-            What::PerItem { kind, parts } => {
+            What::PerItem { kind, .. } => {
                 let info = kind_info(kind).expect("a kind");
                 for row in rows {
                     if let Some(rec) = rec_of(kind, row) {
                         put_rec(snap, info, &rec);
                     }
                 }
-                let lists: Vec<(&String, Vec<Value>)> = parts
-                    .iter()
-                    .filter_map(|(c, p)| match p {
-                        ItemPart::List(n) => match ins.item_list(n) {
-                            Value::List(v) => Some((c, v)),
-                            _ => None,
-                        },
-                        ItemPart::Expr(_) => None,
-                    })
-                    .collect();
-                let _ = lists;
             }
             What::ItemSel { .. } => {}
             What::RecSel { .. } => {}

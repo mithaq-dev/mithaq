@@ -19,6 +19,7 @@
 
 use mithaq_runtime::cx::*;
 
+use mithaq_runtime::store::{from_send_rec, to_send_rec, SendRec, SendSnapshot};
 use mithaq_runtime::{key_of, Memory};
 use mithaq::*; use mithaq::inspect::*;
 use crate::sql::{self, Part, Protect};
@@ -30,7 +31,39 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 
-static AHEAD: std::sync::LazyLock<Mutex<std::collections::HashMap<String, (Vec<Vec<usize>>, bool)>>> = std::sync::LazyLock::new(Default::default);
+const MAX_AHEAD_ENTRIES: usize = 4096;
+
+#[derive(Default)]
+struct AheadCache {
+    map: std::collections::HashMap<String, (Vec<Vec<usize>>, bool)>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl AheadCache {
+    fn insert(&mut self, key: String, val: (Vec<Vec<usize>>, bool)) {
+        if !self.map.contains_key(&key) {
+            while self.map.len() >= MAX_AHEAD_ENTRIES {
+                if let Some(old) = self.order.pop_front() {
+                    self.map.remove(&old);
+                } else {
+                    break;
+                }
+            }
+            self.order.push_back(key.clone());
+        }
+        self.map.insert(key, val);
+    }
+
+    fn remove(&mut self, key: &str) {
+        if self.map.remove(key).is_some() {
+            if let Some(pos) = self.order.iter().position(|k| k == key) {
+                self.order.remove(pos);
+            }
+        }
+    }
+}
+
+static AHEAD: std::sync::LazyLock<Mutex<AheadCache>> = std::sync::LazyLock::new(Default::default);
 
 /// What a request's run of a round shows of the request: where it asked a question it could answer
 /// and the answer, and what it missed (kinds, selections' sites).
@@ -80,6 +113,10 @@ pub mod hot {
         seen: VecDeque<Instant>,
         hot_until: Option<Instant>,
     }
+
+    const MAX_HEAT_ENTRIES: usize = 8192;
+    const MAX_SHAPE_DEEDS: usize = 1024;
+    const MAX_SHAPES_PER_DEED: usize = 256;
 
     /// Per deed, the key locks' shapes over the request's fields; per (deed, key), its conflicts.
     static SHAPES: LazyLock<Mutex<HashMap<String, BTreeSet<String>>>> = LazyLock::new(Default::default);
@@ -213,9 +250,38 @@ pub mod hot {
         LazyLock::force(&T0);
         for lock in exclusive(locks_sql) {
             let Some(sh) = shape(&lock, &vals) else { continue };
-            SHAPES.lock().unwrap().entry(deed.to_string()).or_default().insert(sh);
-            let mut heat = HEAT.lock().unwrap();
-            let h = heat.entry((deed.to_string(), lock.clone())).or_default();
+            {
+                let mut shapes = SHAPES.lock().unwrap_or_else(|e| e.into_inner());
+                if shapes.len() >= MAX_SHAPE_DEEDS && !shapes.contains_key(deed) {
+                    if let Some(evict) = shapes.keys().next().cloned() {
+                        shapes.remove(&evict);
+                    }
+                }
+                let set = shapes.entry(deed.to_string()).or_default();
+                if set.len() < MAX_SHAPES_PER_DEED {
+                    set.insert(sh);
+                }
+            }
+            let mut heat = HEAT.lock().unwrap_or_else(|e| e.into_inner());
+            let key = (deed.to_string(), lock.clone());
+            if heat.len() >= MAX_HEAT_ENTRIES && !heat.contains_key(&key) {
+                let win = window();
+                heat.retain(|_, h| {
+                    h.hot_until.is_some_and(|t| t > now)
+                        || h.seen.back().is_some_and(|t| now.duration_since(*t) <= win)
+                });
+                if heat.len() >= MAX_HEAT_ENTRIES {
+                    // Evict the oldest entry by last-seen timestamp (or any arbitrary cold key).
+                    if let Some(evict) = heat
+                        .iter()
+                        .min_by_key(|(_, h)| h.seen.back().copied())
+                        .map(|(k, _)| k.clone())
+                    {
+                        heat.remove(&evict);
+                    }
+                }
+            }
+            let h = heat.entry(key).or_default();
             h.seen.push_back(now);
             while h.seen.front().is_some_and(|t| now.duration_since(*t) > window()) {
                 h.seen.pop_front();
@@ -232,10 +298,10 @@ pub mod hot {
         if hot_after() == 0 {
             return None;
         }
-        let shapes = SHAPES.lock().unwrap().get(deed).cloned()?;
+        let shapes = SHAPES.lock().unwrap_or_else(|e| e.into_inner()).get(deed).cloned()?;
         let vals = values(ins);
         let now = Instant::now();
-        let heat = HEAT.lock().unwrap();
+        let heat = HEAT.lock().unwrap_or_else(|e| e.into_inner());
         let hot: BTreeSet<String> = shapes
             .iter()
             .filter_map(|sh| fill(sh, &vals))
@@ -251,32 +317,9 @@ pub mod hot {
         )])
     }
 
-    /// Per deed, the shapes of the exclusive key locks its landings took that the request alone
-    /// names, and how many of its landings' exclusive locks it does not.
-    static STATABLE: LazyLock<Mutex<std::collections::BTreeMap<String, (BTreeSet<String>, usize, usize)>>> = LazyLock::new(Default::default);
-
-    pub fn statable(deed: &str, ins: &Inputs, locks_sql: &[String]) {
-        let vals = values(ins);
-        let mut m = STATABLE.lock().unwrap();
-        let e = m.entry(deed.to_string()).or_default();
-        for lock in exclusive(locks_sql) {
-            match shape(&lock, &vals) {
-                Some(sh) => {
-                    e.0.insert(sh);
-                }
-                None => e.1 += 1,
-            }
-        }
-        e.2 += 1;
-    }
-
-    pub fn statable_all() -> Vec<(String, Vec<String>, usize, usize)> {
-        STATABLE.lock().unwrap().iter().map(|(d, (s, n, l))| (d.clone(), s.iter().cloned().collect(), *n, *l)).collect()
-    }
-
     /// The deeds and the shapes of their keys learned so far (for the report).
     pub fn learned() -> Vec<(String, Vec<String>)> {
-        SHAPES.lock().unwrap().iter().map(|(d, s)| (d.clone(), s.iter().cloned().collect())).collect()
+        SHAPES.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(d, s)| (d.clone(), s.iter().cloned().collect())).collect()
     }
 
     #[cfg(test)]
@@ -319,6 +362,23 @@ pub mod hot {
                 note("d", &ins, &sql);
             }
             assert!(locks("d", &ins).unwrap()[0].contains("('s1')"));
+        }
+
+        #[test]
+        fn ahead_cache_is_bounded() {
+            let mut cache = super::super::AheadCache::default();
+            for i in 0..(super::super::MAX_AHEAD_ENTRIES + 8) {
+                cache.insert(format!("k_{i}"), (vec![], false));
+            }
+            assert_eq!(cache.map.len(), super::super::MAX_AHEAD_ENTRIES);
+            assert_eq!(cache.order.len(), super::super::MAX_AHEAD_ENTRIES);
+            assert!(!cache.map.contains_key("k_0"));
+            assert!(cache.map.contains_key(&format!("k_{}", super::super::MAX_AHEAD_ENTRIES + 7)));
+            for i in 8..(super::super::MAX_AHEAD_ENTRIES + 8) {
+                cache.remove(&format!("k_{i}"));
+            }
+            assert!(cache.map.is_empty());
+            assert!(cache.order.is_empty(), "AheadCache::remove must also prune order deque");
         }
     }
 }
@@ -403,6 +463,19 @@ pub fn db_err(e: &tokio_postgres::Error) -> (String, String) {
     }
 }
 
+/// Extracts a PostgreSQL error's SQLSTATE code, primary message (never `DETAIL`), and violated
+/// constraint name when present.
+pub fn db_err_detail(e: &tokio_postgres::Error) -> (String, String, Option<String>) {
+    match e.as_db_error() {
+        Some(d) => (
+            d.code().code().to_string(),
+            d.message().to_string(),
+            d.constraint().map(str::to_owned),
+        ),
+        None => (String::new(), e.to_string(), None),
+    }
+}
+
 pub fn retryable(code: &str, msg: &str) -> bool {
     // a write that cannot apply as decided (`unappliable:`) means the world changed under the
     // decision: a conflict, decided again a foreign key's row gone or held under the landing
@@ -434,16 +507,34 @@ pub fn conflict(code: &str, msg: &str) -> String {
 /// its records; one statement asks the database every literal it can state over them, sent as a
 /// `VALUES` list (`s`); the rest (a hatch over a field: `in_swept_folder`) is evaluated here; then
 /// the selection's order and limit. One round trip (none when the fake holds no record).
-pub(crate) async fn cross_select(cx: &Cx, conn: &mut Conn, pg: &sql::Pg<'_>, arena: &str, sel: &SelRef, open: &[String]) -> Result<(Option<String>, Vec<RecVals>, Vec<String>), String> {
+pub(crate) async fn cross_select(
+    cx: &Cx,
+    conn: &mut Conn,
+    arena: &str,
+    sel: &SelRef,
+    open: &[String],
+    fault_detail: &mut Option<mithaq_runtime::FaultDetail>,
+) -> Result<(Option<String>, Vec<SendRec>, Vec<String>), String> {
     let now = cx.now();
-    let all: Vec<RecVals> = cx.outside.get(arena)?.records(now).await?
-    .recs
-    .remove(&sel.kind)
-    .unwrap_or_default();
+    let all: Vec<SendRec> = cx
+        .outside
+        .get(arena)?
+        .records(now)
+        .await?
+        .recs
+        .remove(&sel.kind)
+        .unwrap_or_default()
+        .iter()
+        .map(to_send_rec)
+        .collect();
     let info = kind_info(&sel.kind).ok_or("a kind with no fields")?;
-    let ctx = sql::Ctx { elems: vec![(sel.depth, "s".into())], current: true };
-    // every literal: its column in the statement, or `None` (evaluated here)
-    let cols: Vec<Vec<Option<String>>> = sel.pred.iter().map(|alt| alt.iter().map(|l| pg.atom(&l.atom, l.answer, &ctx)).collect()).collect();
+    let cols: Vec<Vec<Option<String>>> = {
+        let keeper = crate::pg_keeper(&cx.dep).expect("postgres keeper");
+        let pg = sql::Pg::with_ix(keeper, &cx.ix);
+        let ctx = sql::Ctx { elems: vec![(sel.depth, "s".into())], current: true };
+        // every literal: its column in the statement, or `None` (evaluated here)
+        sel.pred.iter().map(|alt| alt.iter().map(|l| pg.atom(&l.atom, l.answer, &ctx)).collect()).collect()
+    };
     let stated: Vec<&String> = cols.iter().flatten().flatten().collect();
     let mut sql_text = None;
     let mut answers: Vec<Vec<bool>> = vec![vec![]; all.len()];
@@ -475,11 +566,27 @@ pub(crate) async fn cross_select(cx: &Cx, conn: &mut Conn, pg: &sql::Pg<'_>, are
             names.join(", ")
         );
         let stmt = crate::conn::Stmt::of(&q)?;
-        let mut batch: Vec<crate::conn::Stmt> = open.iter().map(|x| if x.starts_with("DO ") { Ok(crate::conn::Stmt::Raw(x.clone())) } else { crate::conn::Stmt::of(x) }).collect::<Result<_, _>>()?;
+        let mut batch: Vec<crate::conn::Stmt> = open
+            .iter()
+            .map(|x| {
+                if x.starts_with("DO ") || x.starts_with("BEGIN") {
+                    Ok(crate::conn::Stmt::Raw(x.clone()))
+                } else {
+                    crate::conn::Stmt::of(x)
+                }
+            })
+            .collect::<Result<_, _>>()?;
         batch.push(stmt.clone());
+        if !open.is_empty() {
+            conn.set_in_tx(true);
+        }
         let res = conn.send(&batch).await.map_err(|e| {
-            let (code, msg) = db_err(&e);
-            format!("read: {code} {msg}")
+            let (code, msg) = e.code_and_message();
+            let text = format!("read: {code} {msg}");
+            let mut d = e.fault_detail(false);
+            d.message = text.clone();
+            *fault_detail = Some(d);
+            text
         })?;
         for row in res.last().cloned().unwrap_or_default() {
             let i = row[0].as_int().ok_or("a row index")? as usize - 1;
@@ -525,14 +632,15 @@ pub(crate) async fn cross_select(cx: &Cx, conn: &mut Conn, pg: &sql::Pg<'_>, are
             }
             kept
         })
-        .map(|(r, _)| r)
+        .map(|(r, _)| from_send_rec(&r))
         .collect();
     // the order and the limit, over the records accepted
     let mut mem = Memory::default();
     mem.recs.insert(sel.kind.clone(), keep);
     let mut every = sel.clone();
     every.pred = vec![vec![]];
-    Ok((sql_text, mem.select(&every), empty))
+    let ordered: Vec<SendRec> = mem.select(&every).iter().map(to_send_rec).collect();
+    Ok((sql_text, ordered, empty))
 }
 
 
@@ -542,23 +650,27 @@ pub(crate) async fn cross_select(cx: &Cx, conn: &mut Conn, pg: &sql::Pg<'_>, are
 /// moment (in read committed each statement is its own);
 pub fn opening(strat: Strategy, escalate: &Option<Vec<String>>, writes_nothing: bool) -> Option<Vec<String>> {
     match (strat, escalate) {
-        // its locks already held at the session's level (`session_locks`, sent before): taken again
-        // for the transaction (granted at once), the session's let go; the snapshot is the first
-        // statement's, taken once every key is held
-        (Strategy::Serializable, Some(locks)) => Some(std::iter::once("BEGIN ISOLATION LEVEL SERIALIZABLE".to_string()).chain(locks.iter().cloned()).chain(std::iter::once("SELECT pg_advisory_unlock_all()".to_string())).collect()),
-        (Strategy::Planned, None) => None,
-        (Strategy::Planned, Some(_)) if writes_nothing && true => Some(vec!["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY".into()]),
-        (Strategy::Planned | Strategy::Narrow | Strategy::NarrowChecked, Some(locks)) => Some(std::iter::once("BEGIN".to_string()).chain(locks.iter().cloned()).collect()),
         (Strategy::Serializable, _) => Some(vec!["BEGIN ISOLATION LEVEL SERIALIZABLE".into()]),
+        (Strategy::Planned, None) => None,
+        (Strategy::Planned, Some(_)) if writes_nothing => Some(vec!["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY".into()]),
+        (Strategy::Planned | Strategy::Narrow | Strategy::NarrowChecked, Some(locks)) => Some(std::iter::once("BEGIN".to_string()).chain(locks.iter().cloned()).collect()),
         _ => Some(vec!["BEGIN".into()]),
     }
 }
 
-
-/// A landing's lock statements (`locks_sql`) at the session's level: each key waited for and held
-/// past the statement (row locks and reads in them end with it).
-pub fn session_locks(locks: &[String]) -> String {
-    locks.iter().map(|l| l.replace("pg_advisory_xact_lock_shared(", "pg_advisory_lock_shared(").replace("pg_advisory_xact_lock(", "pg_advisory_lock(")).collect::<Vec<_>>().join(";\n")
+pub(crate) fn opening_with_timeouts(
+    strat: Strategy,
+    escalate: &Option<Vec<String>>,
+    writes_nothing: bool,
+    timeouts: &crate::conn::PerTxTimeouts,
+) -> Option<Vec<String>> {
+    let mut stmts = opening(strat, escalate, writes_nothing)?;
+    if !timeouts.is_empty() {
+        if let Some(first) = stmts.first_mut() {
+            timeouts.append_to_begin(first);
+        }
+    }
+    Some(stmts)
 }
 
 /// Merge one Postgres fetch's results into the snapshot.
@@ -639,6 +751,7 @@ pub fn merge(pg: &sql::Pg, snap: &mut Snapshot, taken: &mut Taken, m: &Miss, par
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
     /// The next request of a deed through the engine on this thread: starts as a retry does (reads
     /// in a transaction, read committed) and holds on a shared advisory key a race test holds after
@@ -646,6 +759,7 @@ thread_local! {
     static HOLD_IN_READS: std::cell::RefCell<Option<(String, i64)>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn hold_in_reads(deed: &str, key: i64) {
     HOLD_IN_READS.with(|h| *h.borrow_mut() = Some((deed.to_string(), key)));
 }
@@ -657,15 +771,16 @@ pub fn hold_in_reads(deed: &str, key: i64) {
 enum Settled {
     Committed,
     Retry(String, Vec<String>),
-    Fault(String),
+    Fault(String, Option<mithaq_runtime::FaultDetail>),
 }
 
 async fn settle_reads(cx: &Cx, conn: &mut Conn, deed: &str, asked: &[Asked], claims: &[LockRef], taken: &Taken) -> Settled {
-    let landing = match sql::landing(&cx.ix, &cx.dep, deed, "Records", &cx.guarantees, asked, &[], &[], &[], claims, &[], Protect::Planned, &|a, n| taken.covers(a, n)) {
+    let pg_arena = crate::pg_arena(&cx.dep);
+    let landing = match sql::landing(&cx.ix, &cx.dep, deed, pg_arena, &cx.guarantees, asked, &[], &[], &[], claims, &[], Protect::Planned, &|a, n| taken.covers(a, n)) {
         Ok(l) => l,
         Err(e) => {
             let _ = conn.exec("ROLLBACK").await;
-            return Settled::Fault(format!("landing (re-checks only): {e}"));
+            return Settled::Fault(format!("landing (re-checks only): {e}"), None);
         }
     };
     let sent = if landing.sql.is_empty() { conn.exec("COMMIT").await } else { conn.exec(&format!("{}\nCOMMIT", landing.try_sql)).await };
@@ -673,11 +788,14 @@ async fn settle_reads(cx: &Cx, conn: &mut Conn, deed: &str, asked: &[Asked], cla
         Ok(()) => Settled::Committed,
         Err(e) => {
             let _ = conn.exec("ROLLBACK").await;
-            let (code, msg) = db_err(&e);
+            let (code, msg) = e.code_and_message();
             if retryable(&code, &msg) {
                 Settled::Retry(conflict(&code, &msg), landing.locks_sql)
             } else {
-                Settled::Fault(format!("landing (re-checks only): {code} {msg}"))
+                let text = format!("landing (re-checks only): {code} {msg}");
+                let mut d = e.fault_detail(true);
+                d.message = text.clone();
+                Settled::Fault(text, Some(d))
             }
         }
     }
@@ -692,7 +810,20 @@ pub async fn execute_symbolic<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, s
 /// the keys this request's first landing locks. `prior`: the conflicts of the attempts before this
 /// retry (empty otherwise), its stats' own from the start.
 pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, strat: Strategy, noting: bool, prior: &[String]) -> (Stats, Option<Result<D::Answer, D::Rejection>>) {
-    let ins = mithaq_runtime::fast::Inputs::of(req);
+    execute_noting_with::<D, DirectReq<'_, D>, TypedOutcome>(cx, conn, &DirectReq(req), strat, noting, prior).await
+}
+
+/// Engine entry parameterized over request source `Q` and outcome mode `M` (used by `Relay` so
+/// generic `EachDeed` runners remain `Send`).
+pub async fn execute_noting_with<D: Deed, Q: ReqSource<D>, M: OutcomeMode<D>>(
+    cx: &Cx,
+    conn: &mut Conn,
+    req: &Q,
+    strat: Strategy,
+    noting: bool,
+    prior: &[String],
+) -> (Stats, Option<Result<M::Ok, M::Err>>) {
+    let ins = req.with_req(mithaq_runtime::fast::Inputs::of);
     // the request's inputs by the names their stand-ins have: `sql::landing` fills them into a
     // declared scan whose predicate names one
     let vals: Vec<(Expr, Value)> = ins.0.iter().map(|(n, v)| (Expr::Input(n.to_string()), v.clone())).collect();
@@ -702,42 +833,29 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
     let t_req = std::time::Instant::now();
     let mut db_us: u64 = 0;
     let decides_in = D::In::NAME;
+    let pg_arena = crate::pg_arena(&cx.dep);
     let plan = cx.plans.get(D::NAME);
-    let keeper = cx.dep.keeper("Records").expect("Records");
-    let pg = sql::Pg::with_ix(keeper, &cx.ix);
     // a hot key: its locks taken with the first reads
     let mut escalate: Option<Vec<String>> = if strat == Strategy::Planned { hot::locks(D::NAME, &ins).or_else(|| false.then(Vec::new)) } else { None };
     st.hot = escalate.is_some();
+    #[cfg(any(test, feature = "test-hooks"))]
     let mut hold = HOLD_IN_READS.with(|h| h.borrow_mut().take_if(|(d, _)| d == D::NAME).map(|x| x.1));
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let mut hold: Option<i64> = None;
     if hold.is_some() && escalate.is_none() {
         escalate = Some(Vec::new());
     }
     let writes_nothing = D::sites().is_empty();
-    let mut answer = None;
+    let mut answer: Option<Result<M::Ok, M::Err>> = None;
     // the landing a unique key (or a write that cannot apply) refused, and why: a retry that
     // decides the same landing again is refused again, so it is a fault, not a third try
     let mut refused_same: Option<(String, String)> = None;
-    let mut session_held = false;
+    let mut last_retry_detail: Option<mithaq_runtime::FaultDetail> = None;
+    let tx_timeouts = conn.per_tx_timeouts();
     'attempt: for attempt in 0..MAX_TRIES {
         st.retries = attempt;
-        // a `Serializable` try after the first: its keys waited for before its snapshot
-        if strat == Strategy::Serializable {
-            if let Some(locks) = escalate.as_ref().filter(|l| !l.is_empty()) {
-                session_held = true;
-                if let Err(e) = conn.exec(&session_locks(locks)).await {
-                    let _ = conn.exec("SELECT pg_advisory_unlock_all()").await;
-                    let (code, msg) = db_err(&e);
-                    if retryable(&code, &msg) && !timed_out_twice(&st.conflicts, &conflict(&code, &msg)) {
-                        st.conflicts.push(conflict(&code, &msg));
-                        continue;
-                    }
-                    st.fault = Some(format!("serializable keys: {code} {msg}"));
-                    break;
-                }
-            }
-        }
         st.reads.clear();
-        let mut snap = Snapshot::default();
+        let mut snap = SendSnapshot::default();
         let mut taken = Taken::default();
         let mut in_tx = false;
         let mut rounds = 0;
@@ -747,75 +865,96 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
         // the look-ahead of the last round: its key, and whether it replayed remembered paths
         let mut last_ahead: Option<(String, bool)> = None;
         let r = loop {
-            let t = std::time::Instant::now();
-            let r = run_real::<D>(req, snap.clone());
-            tick(&mut st, "decide", t);
-            st.runs += 1;
-            // check BEFORE `r.misses.is_empty` so even a zero-read path fetches any declared
-            // `value` read's rows into `snap` inside the same snapshot.
-            let mut missing_val = Vec::new();
-            for (sel, _, _) in cx.value_reads.get(D::NAME).map(|v| v.as_slice()).unwrap_or(&[]) {
-                let sel = sql::subst_sel(sel, &vals);
-                if !snap.sels.contains_key(&mithaq::inspect::sel_sig(&sel)) {
-                    let m = Miss::Sel { sel };
-                    if !missing_val.contains(&m) {
-                        missing_val.push(m);
-                    }
-                }
-            }
-            if r.misses.is_empty() && missing_val.is_empty() {
-                break r;
-            }
-            // another round after a look-ahead: one its full exploration needed too (a read keyed
-            // by the deed's own computation) is noted; one the remembered paths did not foresee
-            // forgets them, and the next request like this one explores again
-            if let Some((k, replayed)) = last_ahead.take() {
-                let mut m = AHEAD.lock().unwrap();
-                match (replayed, m.get(&k).map(|x| x.1)) {
-                    (true, Some(false)) => {
-                        m.remove(&k);
-                    }
-                    (false, Some(_)) => {
-                        if let Some(x) = m.get_mut(&k) {
-                            x.1 = true;
+            let round_res = {
+                let sym_snap = snap.to_snapshot();
+                let t = std::time::Instant::now();
+                let r = req.with_req(|r| run_real::<D>(r, sym_snap.clone()));
+                tick(&mut st, "decide", t);
+                st.runs += 1;
+                // check BEFORE `r.misses.is_empty` so even a zero-read path fetches any declared
+                // `value` read's rows into `snap` inside the same snapshot.
+                let mut missing_val = Vec::new();
+                for (sel, _, _) in cx.value_reads.get(D::NAME).map(|v| v.as_slice()).unwrap_or(&[]) {
+                    let sel = sql::subst_sel(sel, &vals);
+                    if !sym_snap.sels.contains_key(&mithaq::inspect::sel_sig(&sel)) {
+                        let m = Miss::Sel { sel };
+                        if !missing_val.contains(&m) {
+                            missing_val.push(m);
                         }
                     }
-                    _ => {}
                 }
-            }
-            // the reads of this round: those the run missed, and those every other path of the
-            // decision would miss over the records read so far (the reads keyed by the request, or
-            // by records read, all in the first round)
-            let mut r = r;
-            if strat == Strategy::Planned {
-                let t = std::time::Instant::now();
-                // the paths that found reads for a request like this one, remembered (a deed, its
-                // round, and what its own run missed and answered): replayed alone
-                let key = format!("{}|{rounds}|{}", D::NAME, ahead_key(&r));
-                let known = AHEAD.lock().unwrap().get(&key).map(|(p, _)| p.clone());
-                let (ahead, useful, runs) = misses_ahead::<D>(req, snap.clone(), LOOK_AHEAD, known.as_deref());
-                if known.is_none() {
-                    AHEAD.lock().unwrap().insert(key.clone(), (useful, false));
-                }
-                last_ahead = Some((key, known.is_some()));
-                tick(&mut st, "ahead", t);
-                st.runs += runs as u64;
-                for m in ahead {
-                    if !r.misses.contains(&m) {
-                        r.misses.push(m);
+                if r.misses.is_empty() && missing_val.is_empty() {
+                    let mapped_out: Result<Result<M::Ok, M::Err>, String> = r.out.map(|res| match res {
+                        Ok(a) => Ok(M::ok(a)),
+                        Err(e) => Err(M::err(e)),
+                    });
+                    Ok(RealRun {
+                        out: mapped_out,
+                        asked: r.asked,
+                        answered: r.answered,
+                        misses: r.misses,
+                        locks: r.locks,
+                        writes: r.writes,
+                        tape: r.tape,
+                    })
+                } else {
+                    // another round after a look-ahead: one its full exploration needed too (a read keyed
+                    // by the deed's own computation) is noted; one the remembered paths did not foresee
+                    // forgets them, and the next request like this one explores again
+                    if let Some((k, replayed)) = last_ahead.take() {
+                        let mut m = AHEAD.lock().unwrap_or_else(|e| e.into_inner());
+                        match (replayed, m.map.get(&k).map(|x| x.1)) {
+                            (true, Some(false)) => {
+                                m.remove(&k);
+                            }
+                            (false, Some(_)) => {
+                                if let Some(x) = m.map.get_mut(&k) {
+                                    x.1 = true;
+                                }
+                            }
+                            _ => {}
+                        }
                     }
+                    // the reads of this round: those the run missed, and those every other path of the
+                    // decision would miss over the records read so far (the reads keyed by the request, or
+                    // by records read, all in the first round)
+                    let mut r = r;
+                    if strat == Strategy::Planned {
+                        let t = std::time::Instant::now();
+                        // the paths that found reads for a request like this one, remembered (a deed, its
+                        // round, and what its own run missed and answered): replayed alone
+                        let key = format!("{}|{rounds}|{}", D::NAME, ahead_key(&r));
+                        let known = AHEAD.lock().unwrap_or_else(|e| e.into_inner()).map.get(&key).map(|(p, _)| p.clone());
+                        let (ahead, useful, runs) = req.with_req(|r| misses_ahead::<D>(r, sym_snap, LOOK_AHEAD, known.as_deref()));
+                        if known.is_none() {
+                            AHEAD.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), (useful, false));
+                        }
+                        last_ahead = Some((key, known.is_some()));
+                        tick(&mut st, "ahead", t);
+                        st.runs += runs as u64;
+                        for m in ahead {
+                            if !r.misses.contains(&m) {
+                                r.misses.push(m);
+                            }
+                        }
+                    }
+                    Err((r.misses, missing_val))
                 }
-            }
+            };
+            let (misses, missing_val) = match round_res {
+                Ok(r) => break r,
+                Err(pair) => pair,
+            };
             rounds += 1;
             if rounds > 16 {
-                st.fault = Some(format!("reads that never resolve: {:?}", r.misses.iter().map(miss_kind).collect::<Vec<_>>()));
+                st.fault = Some(format!("reads that never resolve: {:?}", misses.iter().map(miss_kind).collect::<Vec<_>>()));
                 break 'attempt;
             }
             let mut ours = Vec::new();
             let mut by_arena: BTreeMap<String, Vec<Miss>> = BTreeMap::new();
-            for m in r.misses {
+            for m in misses {
                 let a = cx.dep.arena_of(miss_kind(&m));
-                if a == "Records" {
+                if a == pg_arena {
                     ours.push(m);
                 } else {
                     by_arena.entry(a).or_default().push(m);
@@ -831,7 +970,7 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                 }
                 // one statement per predicate: a selection ordered or limited otherwise is the same
                 // records, ordered and cut here
-                let mut base: BTreeMap<String, Vec<RecVals>> = BTreeMap::new();
+                let mut base: BTreeMap<String, Vec<SendRec>> = BTreeMap::new();
                 for m in &cross {
                     let (Miss::Sel { sel } | Miss::SelDerived { sel }) = m else { continue };
                     let mut plain = sel.clone();
@@ -840,25 +979,35 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                     let got = match base.get(&sel_sig(&plain)) {
                         Some(rows) => {
                             let mut mem = Memory::default();
-                            mem.recs.insert(sel.kind.clone(), rows.clone());
+                            mem.recs.insert(sel.kind.clone(), rows.iter().map(from_send_rec).collect());
                             let mut every = sel.clone();
                             every.pred = vec![vec![]];
-                            Ok((None, mem.select(&every), vec![]))
+                            Ok((None, mem.select(&every).iter().map(to_send_rec).collect(), vec![]))
                         }
                         None => {
-                            let open = if in_tx { vec![] } else { opening(strat, &escalate, writes_nothing).unwrap_or_default() };
-                            let got = cross_select(cx, conn, &pg, a, &plain, &open).await;
+                            let open = if in_tx {
+                                vec![]
+                            } else {
+                                opening_with_timeouts(strat, &escalate, writes_nothing, &tx_timeouts)
+                                    .unwrap_or_default()
+                            };
+                            let mut cross_detail = None;
+                            let got = cross_select(cx, conn, a, &plain, &open, &mut cross_detail).await;
                             // the transaction is open once a statement went (none, over no records)
                             in_tx |= !open.is_empty() && matches!(&got, Ok((Some(_), _, _)) | Err(_));
-                            got
+                            if let Err(e) = got {
+                                Err((e, cross_detail))
+                            } else {
+                                Ok(got.unwrap())
+                            }
                         }
                         .map(|(sql, rows, empty)| {
                             base.insert(sel_sig(&plain), rows.clone());
                             let mut mem = Memory::default();
-                            mem.recs.insert(sel.kind.clone(), rows);
+                            mem.recs.insert(sel.kind.clone(), rows.iter().map(from_send_rec).collect());
                             let mut every = sel.clone();
                             every.pred = vec![vec![]];
-                            (sql, mem.select(&every), empty)
+                            (sql, mem.select(&every).iter().map(to_send_rec).collect(), empty)
                         }),
                     };
                     match got {
@@ -867,22 +1016,27 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                                 st.reads.push(sql);
                             }
                             for r in &rows {
-                                snap.recs.insert((sel.kind.clone(), key_text(&key_of(&sel.kind, r))), Some(r.clone()));
+                                let k = key_of(&sel.kind, &from_send_rec(r));
+                                snap.recs.insert((sel.kind.clone(), key_text(&k)), Some(r.clone()));
                             }
                             snap.sels.insert(sel_sig(sel), rows);
                             for e in empty {
                                 snap.sels.entry(e).or_default();
                             }
                         }
-                        Err(e) => {
+                        Err((e, detail)) => {
                             if in_tx {
                                 let _ = conn.exec("ROLLBACK").await;
                             }
                             let code = e.strip_prefix("read: ").and_then(|r| r.split(' ').next()).unwrap_or("");
                             if retryable(code, "") {
+                                if let Some(d) = detail {
+                                    last_retry_detail = Some(d);
+                                }
                                 st.conflicts.push(conflict(code, ""));
                                 continue 'attempt;
                             }
+                            st.fault_detail = detail;
                             st.fault = Some(e);
                             break 'attempt;
                         }
@@ -903,13 +1057,15 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
             // `Planned` reads outside a transaction: one statement is one snapshot; a round of
             // several shares one, `BEGIN.. COMMIT` pipelined with them (below)
             let mut snapshot_tx = false;
+            let mut opened_now = false;
             if !in_tx {
-                match opening(strat, &escalate, writes_nothing) {
+                match opening_with_timeouts(strat, &escalate, writes_nothing, &tx_timeouts) {
                     None => snapshot_tx = true,
                     Some(open) => {
                         skip = open.len();
                         stmts.extend(open);
                         in_tx = true;
+                        opened_now = true;
                     }
                 }
             }
@@ -924,32 +1080,36 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                 }
                 earlier = fetches.len();
             }
-            for m in &ours {
-                let (row, key) = match strat {
-                    Strategy::Locking => (Some("UPDATE"), false),
-                    Strategy::Narrow | Strategy::NarrowChecked => match (m, plan) {
-                        (Miss::Rec { kind, .. } | Miss::Derived { kind, .. }, Some(p)) => (p.by_key.get(kind).copied(), p.key_locks.contains(kind)),
-                        (Miss::Sel { sel } | Miss::SelDerived { sel }, Some(p)) => match p.sels.get(&sel.site) {
-                            Some(mode) => (Some(*mode), true),
-                            None => (None, false),
+            {
+                let keeper = crate::pg_keeper(&cx.dep).expect("postgres keeper");
+                let pg = sql::Pg::with_ix(keeper, &cx.ix);
+                for m in &ours {
+                    let (row, key) = match strat {
+                        Strategy::Locking => (Some("UPDATE"), false),
+                        Strategy::Narrow | Strategy::NarrowChecked => match (m, plan) {
+                            (Miss::Rec { kind, .. } | Miss::Derived { kind, .. }, Some(p)) => (p.by_key.get(kind).copied(), p.key_locks.contains(kind)),
+                            (Miss::Sel { sel } | Miss::SelDerived { sel }, Some(p)) => match p.sels.get(&sel.site) {
+                                Some(mode) => (Some(*mode), true),
+                                None => (None, false),
+                            },
+                            _ => (None, false),
                         },
                         _ => (None, false),
-                    },
-                    _ => (None, false),
-                };
-                let Some(parts) = pg.fetch_parts(m, row, key) else {
-                    // a selection correlated to the records of another selection not fetched yet
-                    // (`answers.filter(|a| pin_of(a)..)`: the answer's fields are unknown this
-                    // round): the run asks it again, concretely, once those records are in; only a
-                    // round with nothing else to fetch is stuck
-                    if matches!(m, Miss::SelDerived { .. }) {
-                        continue;
-                    }
-                    st.fault = Some(format!("a read the keeper can't be sent: {m:?}"));
-                    break 'attempt;
-                };
-                stmts.extend(parts.iter().map(|(_, s)| s.clone()));
-                fetches.push((m.clone(), parts, row, key));
+                    };
+                    let Some(parts) = pg.fetch_parts(m, row, key) else {
+                        // a selection correlated to the records of another selection not fetched yet
+                        // (`answers.filter(|a| pin_of(a)..)`: the answer's fields are unknown this
+                        // round): the run asks it again, concretely, once those records are in; only a
+                        // round with nothing else to fetch is stuck
+                        if matches!(m, Miss::SelDerived { .. }) {
+                            continue;
+                        }
+                        st.fault = Some(format!("a read the keeper can't be sent: {m:?}"));
+                        break 'attempt;
+                    };
+                    stmts.extend(parts.iter().map(|(_, s)| s.clone()));
+                    fetches.push((m.clone(), parts, row, key));
+                }
             }
             if fetches.is_empty() {
                 st.fault = Some(format!("a read the keeper can't be sent: {:?}", ours.first()));
@@ -969,13 +1129,27 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                     }
                 }
             }
-            if snapshot_tx && fetched > 1 {
-                stmts.insert(0, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY".into());
+            let wrap_snapshot = snapshot_tx && (fetched > 1 || !tx_timeouts.is_empty());
+            if wrap_snapshot {
+                stmts.insert(
+                    0,
+                    tx_timeouts.begin_sql("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"),
+                );
                 skip = 1;
                 stmts.push("COMMIT".into());
             }
-            // a `DO` block (the locks taken again before a retry's reads) is sent as it is
-            let batch: Result<Vec<crate::conn::Stmt>, String> = stmts.iter().map(|x| if x.starts_with("DO ") { Ok(crate::conn::Stmt::Raw(x.clone())) } else { crate::conn::Stmt::of(x) }).collect();
+            // a `DO` block (the locks taken again before a retry's reads) or `BEGIN ...; SET LOCAL ...`
+            // / `COMMIT` is sent through the simple protocol (`Stmt::Raw`)
+            let batch: Result<Vec<crate::conn::Stmt>, String> = stmts
+                .iter()
+                .map(|x| {
+                    if x.starts_with("DO ") || x.starts_with("BEGIN") || x == "COMMIT" {
+                        Ok(crate::conn::Stmt::Raw(x.clone()))
+                    } else {
+                        crate::conn::Stmt::of(x)
+                    }
+                })
+                .collect();
             let batch = match batch {
                 Ok(b) => b,
                 Err(e) => {
@@ -986,6 +1160,9 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
             st.reads.push(batch.iter().map(|x| x.show()).collect::<Vec<_>>().join(";\n"));
             tick(&mut st, "fetch", t_fetch);
             let t_db = std::time::Instant::now();
+            if opened_now || wrap_snapshot {
+                conn.set_in_tx(true);
+            }
             let sent = conn.send(&batch).await;
             db_us += t_db.elapsed().as_micros() as u64;
             // observed: the locks taken before reading (a hot key's locking form, a retry), timed
@@ -996,6 +1173,9 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
             }
             match sent {
                 Ok(mut results) => {
+                    if wrap_snapshot {
+                        conn.set_in_tx(false);
+                    }
                     let t = std::time::Instant::now();
                     if let Some(at) = held_at {
                         if at < results.len() {
@@ -1003,37 +1183,57 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                         }
                     }
                     let mut it = results.into_iter().skip(skip);
-                    if again {
-                        snap.recs.retain(|(k, _), _| cx.dep.arena_of(k) != "Records");
-                    }
                     if snapshot_tx {
                         earlier_fetches.extend(fetches[earlier..].iter().map(|(m, p, _, _)| (m.clone(), p.clone())));
                     }
-                    for (m, parts, locked, key) in &fetches {
-                        let res: Vec<_> = it.by_ref().take(parts.len()).collect();
-                        merge(&pg, &mut snap, &mut taken, m, parts, &res, *locked, *key);
+                    {
+                        let keeper = crate::pg_keeper(&cx.dep).expect("postgres keeper");
+                        let pg = sql::Pg::with_ix(keeper, &cx.ix);
+                        let mut sym_snap = snap.to_snapshot();
+                        if again {
+                            sym_snap.recs.retain(|(k, _), _| cx.dep.arena_of(k) != pg_arena);
+                        }
+                        for (m, parts, locked, key) in &fetches {
+                            let res: Vec<_> = it.by_ref().take(parts.len()).collect();
+                            merge(&pg, &mut sym_snap, &mut taken, m, parts, &res, *locked, *key);
+                        }
+                        snap = SendSnapshot::from_snapshot(&sym_snap);
                     }
                     // the records as read, for the set re-checks' values
-                    conn.as_read.of_snapshot(&snap, true);
+                    conn.as_read.of_send_snapshot(&snap, true);
                     tick(&mut st, "merge", t);
                 }
                 Err(e) => {
-                    if in_tx {
+                    if in_tx || wrap_snapshot {
                         let _ = conn.exec("ROLLBACK").await;
                     }
-                    let (code, msg) = db_err(&e);
+                    let (code, msg) = e.code_and_message();
+                    if !conn.is_no_ddl() && msg.contains("land_") && crate::conn::is_missing_function_code(&code, &msg) {
+                        st.conflicts.push("dropped function".into());
+                        continue 'attempt;
+                    }
                     if retryable(&code, &msg) {
                         if timed_out_twice(&st.conflicts, &conflict(&code, &msg)) {
-                            st.fault = Some(format!("lockTimeout: a lock wait ended by its deadline twice ({code} {msg})"));
+                            let text = format!("lockTimeout: a lock wait ended by its deadline twice ({code} {msg})");
+                            let mut d = e.fault_detail(false);
+                            d.kind = mithaq_runtime::FaultKind::Capacity;
+                            d.message = text.clone();
+                            st.fault_detail = Some(d);
+                            st.fault = Some(text);
                             break 'attempt;
                         }
+                        last_retry_detail = Some(e.fault_detail(false));
                         st.conflicts.push(conflict(&code, &msg));
                         if matches!(strat, Strategy::Narrow | Strategy::NarrowChecked) {
                             escalate = Some(taken.ordered.iter().map(|(_, s)| s.clone()).collect());
                         }
                         continue 'attempt;
                     }
-                    st.fault = Some(format!("read: {code} {msg}"));
+                    let text = format!("read: {code} {msg}");
+                    let mut d = e.fault_detail(false);
+                    d.message = text.clone();
+                    st.fault_detail = Some(d);
+                    st.fault = Some(text);
                     break 'attempt;
                 }
             }
@@ -1041,7 +1241,7 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
         // A retry or a hot start: its decision re-checked even where it lands
         // nothing (a deed with no write site reads such rounds in one repeatable-read snapshot:
         // `opening`)
-        let settles = strat == Strategy::Planned && in_tx && escalate.is_some() && decides_in == "Records" && !writes_nothing;
+        let settles = strat == Strategy::Planned && in_tx && escalate.is_some() && decides_in == pg_arena && !writes_nothing;
         let out = match r.out {
             Err(panic) => {
                 if in_tx {
@@ -1056,33 +1256,70 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                         Settled::Committed => {}
                         Settled::Retry(c, locks) => {
                             if timed_out_twice(&st.conflicts, &c) {
-                                st.fault = Some("lockTimeout: a lock wait ended by its deadline twice".into());
+                                let text = "lockTimeout: a lock wait ended by its deadline twice".to_string();
+                                st.fault_detail = Some(mithaq_runtime::FaultDetail {
+                                    kind: mithaq_runtime::FaultKind::Capacity,
+                                    sqlstate: Some("55P03".into()),
+                                    constraint: None,
+                                    during_commit: true,
+                                    message: text.clone(),
+                                });
+                                st.fault = Some(text);
                                 break;
                             }
                             st.conflicts.push(c);
                             escalate = Some(locks);
                             continue;
                         }
-                        Settled::Fault(f) => {
+                        Settled::Fault(f, d) => {
+                            st.fault_detail = d;
                             st.fault = Some(f);
                             break;
                         }
                     }
                 } else if in_tx {
-                    let _ = conn.exec("COMMIT").await;
+                    if let Err(e) = conn.exec("COMMIT").await {
+                        let _ = conn.exec("ROLLBACK").await;
+                        let (code, msg) = e.code_and_message();
+                        if retryable(&code, &msg) {
+                            last_retry_detail = Some(e.fault_detail(true));
+                            st.conflicts.push(conflict(&code, &msg));
+                            continue 'attempt;
+                        }
+                        let text = format!("commit: {code} {msg}");
+                        let mut d = e.fault_detail(true);
+                        d.message = text.clone();
+                        st.fault_detail = Some(d);
+                        st.fault = Some(text);
+                        break 'attempt;
+                    }
                 }
-                st.outcome = format!("refused {}", rej.code());
+                st.outcome = format!("refused {}", M::rej_code(&rej));
                 answer = Some(Err(rej));
                 break;
             }
             Ok(Ok(a)) => a,
         };
-        if decides_in != "Records" {
+        if decides_in != pg_arena {
             // a deed that decides in a fake arena: its landing there, the reads' locks held across it
             let read = |kind: &str, key: &[(String, Value)]| snap.recs.get(&(kind.to_string(), key_text(key))).cloned().flatten().map(|r| r.iter().map(|(f, v)| (f.clone(), v.clone())).collect());
             let res = land_fake(cx, decides_in, &r.writes, &read).await;
             if in_tx {
-                let _ = conn.exec("COMMIT").await;
+                if let Err(e) = conn.exec("COMMIT").await {
+                    let _ = conn.exec("ROLLBACK").await;
+                    let (code, msg) = e.code_and_message();
+                    if retryable(&code, &msg) {
+                        last_retry_detail = Some(e.fault_detail(true));
+                        st.conflicts.push(conflict(&code, &msg));
+                        continue 'attempt;
+                    }
+                    let text = format!("commit: {code} {msg}");
+                    let mut d = e.fault_detail(true);
+                    d.message = text.clone();
+                    st.fault_detail = Some(d);
+                    st.fault = Some(text);
+                    break 'attempt;
+                }
             }
             match res {
                 Ok(()) => {
@@ -1093,7 +1330,7 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                 Err(e) => match e.strip_prefix("clause:").and_then(|c| mithaq_runtime::clause_refusal::<D::Rejection>(&cx.guarantees, c)) {
                     Some(rej) => {
                         st.outcome = format!("refused {}", rej.code());
-                        answer = Some(Err(rej));
+                        answer = Some(Err(M::err(rej)));
                     }
                     None => st.fault = Some(format!("{decides_in}: {e}")),
                 },
@@ -1104,8 +1341,9 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
             Strategy::Planned => Protect::Planned,
             Strategy::Narrow => Protect::Narrow,
             Strategy::NarrowChecked => Protect::Planned,
-            // `Serializable` lands as `Planned` does: its keys (taken before its snapshot) and
-            // re-checks
+            // `Serializable` runs inside `BEGIN ISOLATION LEVEL SERIALIZABLE` and lands with
+            // transaction-scoped `pg_advisory_xact_lock` + re-checks (PgBouncer transaction-pool
+            // safe: zero session advisory locks, zero `pg_advisory_unlock_all()`).
             Strategy::Serializable => Protect::Planned,
             Strategy::Locking => Protect::Clauses,
             Strategy::Unprotected => Protect::Bare,
@@ -1123,28 +1361,105 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                     Settled::Committed => {}
                     Settled::Retry(c, locks) => {
                         if timed_out_twice(&st.conflicts, &c) {
-                            st.fault = Some("lockTimeout: a lock wait ended by its deadline twice".into());
+                            let text = "lockTimeout: a lock wait ended by its deadline twice".to_string();
+                            st.fault_detail = Some(mithaq_runtime::FaultDetail {
+                                kind: mithaq_runtime::FaultKind::Capacity,
+                                sqlstate: Some("55P03".into()),
+                                constraint: None,
+                                during_commit: true,
+                                message: text.clone(),
+                            });
+                            st.fault = Some(text);
                             break;
                         }
                         st.conflicts.push(c);
                         escalate = Some(locks);
                         continue;
                     }
-                    Settled::Fault(f) => {
+                    Settled::Fault(f, d) => {
+                        st.fault_detail = d;
                         st.fault = Some(f);
                         break;
                     }
                 }
             } else if in_tx {
-                let _ = conn.exec("COMMIT").await;
+                if let Err(e) = conn.exec("COMMIT").await {
+                    let _ = conn.exec("ROLLBACK").await;
+                    let (code, msg) = e.code_and_message();
+                    if retryable(&code, &msg) {
+                        last_retry_detail = Some(e.fault_detail(true));
+                        st.conflicts.push(conflict(&code, &msg));
+                        continue 'attempt;
+                    }
+                    let text = format!("commit: {code} {msg}");
+                    let mut d = e.fault_detail(true);
+                    d.message = text.clone();
+                    st.fault_detail = Some(d);
+                    st.fault = Some(text);
+                    break 'attempt;
+                }
             }
             st.outcome = "ok".into();
             answer = Some(Ok(out));
             break;
         }
+        #[cfg(any(test, feature = "test-hooks"))]
         mithaq_runtime::fast::hold_before_landing(D::NAME).await;
         let t = std::time::Instant::now();
-        let landing = match sql::landing(&cx.ix, &cx.dep, D::NAME, "Records", &cx.guarantees, &r.asked, cx.sets.get(D::NAME).map(|v| v.as_slice()).unwrap_or(&[]), cx.value_reads.get(D::NAME).map(|v| v.as_slice()).unwrap_or(&[]), &vals, &r.locks, &r.writes, protect, &|a, n| taken.covers(a, n)) {
+        let grouped = cx
+            .plans
+            .get(D::NAME)
+            .and_then(|p| p.compiled.as_ref())
+            .and_then(|c| {
+                let loops = mithaq_runtime::landing::loop_sites(&c.paths);
+                if loops.is_empty() {
+                    None
+                } else {
+                    mithaq_runtime::landing::group_model(
+                        &(r.asked.clone(), r.locks.clone(), r.writes.clone()),
+                        &loops,
+                    )
+                }
+            });
+        let landing_res = grouped
+            .as_ref()
+            .and_then(|g| {
+                sql::landing(
+                    &cx.ix,
+                    &cx.dep,
+                    D::NAME,
+                    decides_in,
+                    &cx.guarantees,
+                    &g.0,
+                    cx.sets.get(D::NAME).map(|v| v.as_slice()).unwrap_or(&[]),
+                    cx.value_reads.get(D::NAME).map(|v| v.as_slice()).unwrap_or(&[]),
+                    &vals,
+                    &g.1,
+                    &g.2,
+                    protect,
+                    &|a, n| taken.covers(a, n),
+                )
+                .ok()
+            })
+            .map(Ok)
+            .unwrap_or_else(|| {
+                sql::landing(
+                    &cx.ix,
+                    &cx.dep,
+                    D::NAME,
+                    decides_in,
+                    &cx.guarantees,
+                    &r.asked,
+                    cx.sets.get(D::NAME).map(|v| v.as_slice()).unwrap_or(&[]),
+                    cx.value_reads.get(D::NAME).map(|v| v.as_slice()).unwrap_or(&[]),
+                    &vals,
+                    &r.locks,
+                    &r.writes,
+                    protect,
+                    &|a, n| taken.covers(a, n),
+                )
+            });
+        let landing = match landing_res {
             Ok(l) => l,
             Err(e) => {
                 if in_tx {
@@ -1158,37 +1473,27 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
         if noting && attempt == 0 && strat == Strategy::Planned {
             hot::note(D::NAME, &ins, &landing.locks_sql);
         }
-        // a `Serializable` first try: its keys learnt, its landing not sent
-        if strat == Strategy::Serializable && escalate.is_none() && !landing.locks_sql.is_empty() {
-            if in_tx {
-                let _ = conn.exec("ROLLBACK").await;
-            }
-            st.conflicts.push("serializable: its keys first".into());
-            escalate = Some(landing.locks_sql.clone());
-            continue;
-        }
         st.rechecks = landing.rechecks.clone();
         st.covered = landing.covered.clone();
         st.owed = landing.owed.len();
         if has_writes {
             st.landing = Some(landing.sql.clone());
         }
-        // the landing as its function, called with its values; or the `DO` block
+        // the landing as its function, called with its values
         let t_db = std::time::Instant::now();
         // a retry holds the locks it took before reading: its landing only tries the locks (one it
         // lacks may sort before one it holds); a lock held elsewhere fails it, and the next try
         // takes this landing's set first
-        let retrying = (strat == Strategy::Planned || (strat == Strategy::Serializable)) && in_tx && escalate.is_some();
-        let (body, do_sql) = if retrying { (landing.try_body.clone(), landing.try_sql.clone()) } else { (landing.body.clone(), landing.sql.clone()) };
+        let retrying = strat == Strategy::Planned && in_tx && escalate.is_some();
+        let body = if retrying { landing.try_body.clone() } else { landing.body.clone() };
         // a keyed request's answer, stored in the landing's transaction
         if let Some(k) = conn.key.clone() {
-            conn.carry = Some(mithaq_runtime::keyed::row_of::<D::Answer, D::Rejection>(&k, Ok(&out)));
+            conn.carry = M::row_of_with(req, &k, &out);
         }
-        let landed = match (landing.sql.is_empty(), false) {
-            (true, _) if in_tx => conn.exec("COMMIT").await,
-            (true, _) => Ok(()),
-            (false, true) => conn.exec(&if in_tx { format!("{do_sql}\nCOMMIT") } else { do_sql.clone() }).await,
-            (false, false) => match {
+        let landed = if landing.sql.is_empty() {
+            if in_tx { conn.exec("COMMIT").await } else { Ok(()) }
+        } else {
+            match {
                 let t = std::time::Instant::now();
                 let f = crate::conn::LandingFn::new(&landing.declare, &body);
                 tick(&mut st, "function", t);
@@ -1205,7 +1510,7 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                     st.fault = Some(format!("landing: a value of no stated type: {e}"));
                     break;
                 }
-            },
+            }
         };
         db_us += t_db.elapsed().as_micros() as u64;
         // the landing's round trip, apart
@@ -1220,7 +1525,7 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                 if in_tx {
                     let _ = conn.exec("ROLLBACK").await;
                 }
-                let (code, msg) = db_err(&e);
+                let (code, msg) = e.code_and_message();
                 if answered_elsewhere(&code, &msg) {
                     st.fault = Some(format!("{} ({code} {msg})", mithaq_runtime::keyed::ANSWERED_ELSEWHERE));
                     break;
@@ -1229,23 +1534,34 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                     let now = (landing.sql.clone(), conflict(&code, &msg));
                     if refused_same.as_ref() == Some(&now) {
                         st.conflicts.push(now.1);
-                        st.fault = Some(format!("landing: {code} {msg} (decided the same after a retry: the decision cannot change)"));
+                        let text = format!("landing: {code} {msg} (decided the same after a retry: the decision cannot change)");
+                        let mut d = e.fault_detail(true);
+                        d.message = text.clone();
+                        st.fault_detail = Some(d);
+                        st.fault = Some(text);
                         break;
                     }
                     refused_same = Some(now);
                 }
+                if !conn.is_no_ddl() && crate::conn::is_missing_function_code(&code, &msg) {
+                    st.conflicts.push("dropped function".into());
+                    continue;
+                }
                 if retryable(&code, &msg) {
                     if timed_out_twice(&st.conflicts, &conflict(&code, &msg)) {
                         st.conflicts.push(conflict(&code, &msg));
-                        st.fault = Some(format!("lockTimeout: a lock wait ended by its deadline twice ({code} {msg})"));
+                        let text = format!("lockTimeout: a lock wait ended by its deadline twice ({code} {msg})");
+                        let mut d = e.fault_detail(true);
+                        d.kind = mithaq_runtime::FaultKind::Capacity;
+                        d.message = text.clone();
+                        st.fault_detail = Some(d);
+                        st.fault = Some(text);
                         break;
                     }
+                    last_retry_detail = Some(e.fault_detail(true));
                     st.conflicts.push(conflict(&code, &msg));
                     if strat == Strategy::Planned {
                         hot::note(D::NAME, &ins, &landing.locks_sql);
-                        escalate = Some(landing.locks_sql.clone());
-                    }
-                    if strat == Strategy::Serializable {
                         escalate = Some(landing.locks_sql.clone());
                     }
                     if matches!(strat, Strategy::Narrow | Strategy::NarrowChecked) {
@@ -1258,12 +1574,14 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                         match mithaq_runtime::clause_refusal::<D::Rejection>(&cx.guarantees, c) {
                             Some(rej) => {
                                 st.outcome = format!("refused {c} (clause)");
-                                answer = Some(Err(rej));
+                                answer = Some(Err(M::err(rej)));
                             }
                             // a variant with data: decided again (as `f2`)
                             None if D::Rejection::VARIANTS.contains(&c) => {
                                 st.conflicts.push(format!("clause:{c}"));
-                                escalate = Some(landing.locks_sql.clone());
+                                if strat != Strategy::Serializable {
+                                    escalate = Some(landing.locks_sql.clone());
+                                }
                                 continue;
                             }
                             None => st.fault = Some(format!("the clause refused with {c}, which the deed lacks")),
@@ -1271,17 +1589,31 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
                         break;
                     }
                 }
-                st.fault = Some(format!("landing: {code} {msg}"));
+                let text = format!("landing: {code} {msg}");
+                let mut d = e.fault_detail(true);
+                d.message = text.clone();
+                st.fault_detail = Some(d);
+                st.fault = Some(text);
                 break;
             }
         }
     }
     if st.outcome.is_empty() && st.fault.is_none() {
-        st.fault = Some(format!("gave up after {MAX_TRIES} tries"));
-    }
-    // no key left held at the session's level (a try that ended before its opening let them go)
-    if session_held {
-        let _ = conn.exec("SELECT pg_advisory_unlock_all()").await;
+        let text = format!("gave up after {MAX_TRIES} tries");
+        if let Some(mut d) = last_retry_detail {
+            d.kind = mithaq_runtime::FaultKind::Capacity;
+            d.message = text.clone();
+            st.fault_detail = Some(d);
+        } else if !st.conflicts.is_empty() {
+            st.fault_detail = Some(mithaq_runtime::FaultDetail {
+                kind: mithaq_runtime::FaultKind::Capacity,
+                sqlstate: None,
+                constraint: None,
+                during_commit: true,
+                message: text.clone(),
+            });
+        }
+        st.fault = Some(text);
     }
     st.trips = conn.trips - start;
     st.prepares = conn.prepares - start_prep;
@@ -1298,7 +1630,7 @@ pub async fn execute_noting<D: Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, str
 /// `state` (`owed`, `landed`, `rejected`, `silent`, `ended`), `next_at` (when it is looked at again;
 /// `NULL`: never, the application ends it), `attempts` (sends), `claimed_by` and
 /// `claimed_until` (the lease of the relay sending it), `last` (the last answer or ending run).
-pub const RUNTIME_TABLES: &str = "CREATE TABLE mithaq_outbox (
+pub const RUNTIME_TABLES: &str = "CREATE TABLE IF NOT EXISTS mithaq_outbox (
   id bigserial PRIMARY KEY,
   saga text NOT NULL DEFAULT '',
   kind text NOT NULL,
@@ -1316,6 +1648,18 @@ pub const RUNTIME_TABLES: &str = "CREATE TABLE mithaq_outbox (
   claimed_until timestamptz,
   last text
 );
-CREATE INDEX mithaq_outbox_due ON mithaq_outbox (next_at) WHERE state <> 'ended';";
+CREATE INDEX IF NOT EXISTS mithaq_outbox_due ON mithaq_outbox (next_at) WHERE state <> 'ended';
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  caller_id uuid NOT NULL,
+  key text NOT NULL,
+  request_hash bytea NOT NULL,
+  response_status int2 NOT NULL,
+  response_body jsonb,
+  response_bytes bytea,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL,
+  PRIMARY KEY (caller_id, key)
+);
+CREATE INDEX IF NOT EXISTS idempotency_keys_expires ON idempotency_keys (expires_at);";
 
 

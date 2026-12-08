@@ -27,37 +27,9 @@ pub const PARENT_VERSION_CODE: CodeId = 6;
 pub const FK_CODE: CodeId = 7;
 pub const STAGED_CODE: CodeId = 8;
 
-thread_local! {
-    /// (1) The batch's numbering: every design one export thread writes (one batch file: its single
-    /// designs, its whole designs, the bodies of their other actors) takes each kind's, arena's,
-    /// text's and function's id from here, first come first numbered, so an id names the same thing
-    /// in every line of the batch. A design still lists only what it uses (its own maps).
-    static BATCH: std::cell::RefCell<SharedIds> = std::cell::RefCell::new(SharedIds::default());
-}
-
-/// (1) The batch's numbering so far, as JSON (`kinds`, `arenas`, `texts`, `fns`, `messageKinds`):
-/// written beside a batch so a tool re-exporting its designs (`ir-diff`) numbers them as the file
-/// does (`seed_batch_ids`).
-pub fn batch_ids_json() -> serde_json::Value {
-    BATCH.with(|b| {
-        let b = b.borrow();
-        serde_json::json!({"kinds": b.kinds, "arenas": b.arenas, "texts": b.texts, "fns": b.fns, "messageKinds": b.message_kinds})
-    })
-}
-
-/// (1) Replaces this thread's batch numbering by one `batch_ids_json` wrote.
-pub fn seed_batch_ids(j: &serde_json::Value) {
-    fn m<T: serde::de::DeserializeOwned + Default>(j: &serde_json::Value, k: &str) -> T {
-        serde_json::from_value(j.get(k).cloned().unwrap_or_default()).unwrap_or_default()
-    }
-    BATCH.with(|b| {
-        *b.borrow_mut() = SharedIds { kinds: m(j, "kinds"), arenas: m(j, "arenas"), texts: m(j, "texts"), fns: m(j, "fns"), message_kinds: m(j, "messageKinds"), ..Default::default() }
-    });
-}
-
-fn batch<T>(f: impl FnOnce(&mut SharedIds) -> T) -> Option<T> {
-    (true).then(|| BATCH.with(|b| f(&mut b.borrow_mut())))
-}
+/// Legacy compatibility shim (retained for `mithaq-cli` parity helper): no-op now that
+/// [`SharedIds`] keeps numbering strictly per export with no thread-local batch state.
+pub fn seed_batch_ids(_j: &serde_json::Value) {}
 
 /// Deterministic numbering shared across one deed or across a whole catalog.
 #[derive(Clone, Debug, Default)]
@@ -70,10 +42,6 @@ pub struct SharedIds {
     /// The message kinds sent (`#[message]`), in first-sent order: kind `MESSAGE_KIND_BASE + i`,
     /// numbered apart so no stored kind's number moves.
     pub message_kinds: Vec<String>,
-    /// (1) Each id this design took, by (`b'k'` kind, `b'm'` message kind, `b'a'` arena, `b't'`
-    /// text, `b'f'` function) and batch id: the id the design's own numbering gives it, for lists
-    /// kept in that numbering.
-    pub own: BTreeMap<(u8, i64), i64>,
 }
 
 /// The first message kind's number (stored kinds count up from 0).
@@ -81,28 +49,18 @@ pub const MESSAGE_KIND_BASE: KindId = 10_000;
 
 impl SharedIds {
     pub fn message_kind_id(&mut self, name: &str) -> KindId {
-        fn pos(ms: &mut Vec<String>, name: &str) -> usize {
-            ms.iter().position(|k| k == name).unwrap_or_else(|| {
-                ms.push(name.to_string());
-                ms.len() - 1
-            })
-        }
-        let i = pos(&mut self.message_kinds, name);
-        let id = MESSAGE_KIND_BASE + batch(|b| pos(&mut b.message_kinds, name)).unwrap_or(i) as KindId;
-        self.own.insert((b'm', id), MESSAGE_KIND_BASE + i as KindId);
-        id
+        let i = self.message_kinds.iter().position(|k| k == name).unwrap_or_else(|| {
+            self.message_kinds.push(name.to_string());
+            self.message_kinds.len() - 1
+        });
+        MESSAGE_KIND_BASE + i as KindId
     }
 
     pub fn kind_id(&mut self, name: &str) -> KindId {
         if let Some(&id) = self.kinds.get(name) {
             return id;
         }
-        let id = batch(|b| {
-            let n = b.kinds.len() as KindId;
-            *b.kinds.entry(name.to_string()).or_insert(n)
-        })
-        .unwrap_or(self.kinds.len() as KindId);
-        self.own.insert((b'k', id), self.kinds.len() as KindId);
+        let id = self.kinds.len() as KindId;
         self.kinds.insert(name.to_string(), id);
         self.kind_groupings
             .entry(name.to_string())
@@ -114,12 +72,7 @@ impl SharedIds {
         if let Some(&id) = self.arenas.get(name) {
             return id;
         }
-        let id = batch(|b| {
-            let n = b.arenas.len() as ArenaId;
-            *b.arenas.entry(name.to_string()).or_insert(n)
-        })
-        .unwrap_or(self.arenas.len() as ArenaId);
-        self.own.insert((b'a', id), self.arenas.len() as ArenaId);
+        let id = self.arenas.len() as ArenaId;
         self.arenas.insert(name.to_string(), id);
         id
     }
@@ -128,12 +81,7 @@ impl SharedIds {
         if let Some(&id) = self.texts.get(text) {
             return id;
         }
-        let id = batch(|b| {
-            let n = 1000 + b.texts.len() as i64;
-            *b.texts.entry(text.to_string()).or_insert(n)
-        })
-        .unwrap_or(1000 + self.texts.len() as i64);
-        self.own.insert((b't', id), 1000 + self.texts.len() as i64);
+        let id = 1000 + self.texts.len() as i64;
         self.texts.insert(text.to_string(), id);
         id
     }
@@ -142,12 +90,7 @@ impl SharedIds {
         if let Some(&id) = self.fns.get(name) {
             return id;
         }
-        let id = batch(|b| {
-            let n = 1 + b.fns.len() as FnId;
-            *b.fns.entry(name.to_string()).or_insert(n)
-        })
-        .unwrap_or(1 + self.fns.len() as FnId);
-        self.own.insert((b'f', id as i64), 1 + self.fns.len() as i64);
+        let id = 1 + self.fns.len() as FnId;
         self.fns.insert(name.to_string(), id);
         id
     }
@@ -915,5 +858,34 @@ mod keeper_generality {
         assert!(o.pessimistic.is_empty());
         assert_eq!(o.optimistic, ["readValidation", "preconditionValidation", "versionCas"]);
         assert_eq!(o.schema_evolutions, ["outbox"]);
+    }
+
+    /// Two independent exports on the same thread start from clean IDs with no cross-export leak.
+    #[test]
+    fn repeated_exports_on_same_thread_do_not_leak_ids() {
+        let mut first = SharedIds::default();
+        assert_eq!(first.kind_id("Alpha"), 0);
+        assert_eq!(first.kind_id("Beta"), 1);
+        assert_eq!(first.arena_id("StoreA"), 0);
+        assert_eq!(first.text_id("err_a"), 1000);
+        assert_eq!(first.fn_id("fn_a"), 1);
+        assert_eq!(first.message_kind_id("MsgA"), MESSAGE_KIND_BASE);
+
+        // Second independent SharedIds on the same thread must start from 0 / 1000 / 1 / BASE.
+        let mut second = SharedIds::default();
+        assert_eq!(second.kind_id("Gamma"), 0);
+        assert_eq!(second.arena_id("StoreB"), 0);
+        assert_eq!(second.text_id("err_b"), 1000);
+        assert_eq!(second.fn_id("fn_b"), 1);
+        assert_eq!(second.message_kind_id("MsgB"), MESSAGE_KIND_BASE);
+
+        // Exporting the same symbols again yields identical deterministic IDs.
+        let mut repeat = SharedIds::default();
+        assert_eq!(repeat.kind_id("Alpha"), 0);
+        assert_eq!(repeat.kind_id("Beta"), 1);
+        assert_eq!(repeat.arena_id("StoreA"), 0);
+        assert_eq!(repeat.text_id("err_a"), 1000);
+        assert_eq!(repeat.fn_id("fn_a"), 1);
+        assert_eq!(repeat.message_kind_id("MsgA"), MESSAGE_KIND_BASE);
     }
 }

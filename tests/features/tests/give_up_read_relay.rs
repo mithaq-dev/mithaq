@@ -42,9 +42,11 @@ pub struct Records;
 pub struct Ledger;
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+#[stored(key)]
 pub struct SeatId(pub String);
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+#[stored(key)]
 pub struct OrderId(pub String);
 
 #[kind(in = Records, stored_as = "seats", ids = natural)]

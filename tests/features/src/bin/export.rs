@@ -17,7 +17,7 @@ fn main() -> std::process::ExitCode {
             ("name_per_owner", &f::name_per_owner::catalog()),
             ("insert_from_selection", &f::insert_from_selection::catalog()),
             ("parent_lock_children", &f::parent_lock_children::catalog()),
-            ("pay_for_booking", &f::pay_for_booking::catalog()),
+            ("pay_for_booking", &f::pay_for_booking_send::catalog()),
         ],
         &dep,
     )

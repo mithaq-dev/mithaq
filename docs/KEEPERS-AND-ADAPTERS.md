@@ -34,6 +34,16 @@ This guide is for engineers running Mithaq on SQLite or another backend, and for
 
 The two database keepers declare different offers, and the same deeds are checked against each. `mithaq-sqlite` declares only what one writer at a time gives it and leaves out what it does not run, so the planner never plans a mechanism SQLite lacks. Its test catalog (`crates/mithaq-sqlite/tests/desk.rs`) passes `mithaq-check` on SQLite's own offer, has its broken controls refused, and keeps every invariant with 16 threads racing on one database file.
 
+### Concrete limits of shipped keepers
+
+- **`mithaq-sqlite`:**
+  - **No partial or expression `#[unique]` constraints:** startup fails (`Fault::Schema`) if a kind declares `#[unique(by = ..)]` or a conditional unique constraint (`crates/mithaq-sqlite/src/lib.rs`).
+  - **No `Value::List` fields:** storing a list-typed field fails with a SQL conversion error (`to_sql`).
+  - **No `Observer` / outbox:** `.observed_by(...)` and cross-store effects (`mithaq_outbox` + relay) are Postgres-only in 0.2.
+- **`mithaq-objects` (outside store):**
+  - **Single-column text (or integer-as-text) keys only:** `Landing::key_text` uses only the first key field (`<kind>/<key>`), so composite keys are not supported.
+  - **Behavior & scope:** `Objects::same()` streams staged and stored objects chunk-by-chunk in O(1) memory, `mithaq_objects::STAGING` (`staging/`) and `mithaq_objects::LANDED` (`landed/`) are both swept by `sweep_staged` (grant S3 IAM permissions on both prefixes alongside kind prefixes), and Postgres deciding arenas support custom `#[store]` arena names (`arena = "..."`; [MULTI-STORE-AND-OUTBOX.md#limits](MULTI-STORE-AND-OUTBOX.md#limits)).
+
 ## Proposing a new adapter
 
 Take MySQL, FoundationDB, or TiKV. An adapter is complete when it covers these seven steps:

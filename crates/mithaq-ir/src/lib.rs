@@ -5,7 +5,10 @@ pub mod analyze;
 pub mod controls;
 pub mod ir;
 pub mod text_ir;
+pub mod visit;
 pub mod wire;
+
+pub use visit::{call_only_pred, call_only_val, Visit, VisitMut};
 
 pub use analyze::{
     canonicalize_pred, fields_written_in_deed, fields_written_in_write, kinds_read_in_pred,

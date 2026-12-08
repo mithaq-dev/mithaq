@@ -8,8 +8,18 @@ authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+default = []
+test-hooks = []
+tracing = ["dep:tracing"]
+otel = ["tracing"]
+metrics = ["dep:metrics"]
+
 [dependencies]
 mithaq.workspace = true
 mithaq-planner.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
+sha2 = "0.11.1"
+tracing = { version = "0.1", optional = true }
+metrics = { version = "0.24", optional = true }

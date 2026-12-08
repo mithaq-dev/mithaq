@@ -787,7 +787,6 @@ fn an_exclusive_group_beside_an_intent_group_of_one_grouping() {
     let Some(v) = verdict("two-groups", &catalog().kind::<RunItem>().deed::<count_items>().deed::<rerun>().build()) else { return };
     all_pass("two-groups", &v);
     let locks = lock_lines("two-groups");
-    eprintln!("{locks:#?}");
     assert!(locks.iter().any(|l| l.contains("shared intent")), "the delete's intent lock is named: {locks:#?}");
     // no whole-kind lock (`lock .. g<n> []`)
     assert!(!locks.iter().any(|l| l.ends_with(" []") || l.contains(" [] ")), "no whole-kind lock: {locks:#?}");

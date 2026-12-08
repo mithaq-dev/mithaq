@@ -1,0 +1,188 @@
+error[E0599]: no method named `insert` found for struct `Whole<Item, SharedLock, App>` in the current scope
+  --> tests/ui/shared_lock_cannot_mutate.rs:46:9
+   |
+46 |     all.insert(Item::new().id(req.id).owner(req.owner).count(1));
+   |         ^^^^^^ this is an associated function, not a method
+   |
+   = note: found the following associated functions; to be used as methods, functions must have a `self` parameter
+note: the candidate is defined in the trait `mithaq::KindOps`
+  --> src/world/kinds.rs
+   |
+   |     fn insert(rec: Self) -> SpecOf<Self> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: use associated function syntax instead
+   |
+46 -     all.insert(Item::new().id(req.id).owner(req.owner).count(1));
+46 +     Whole::<Item, SharedLock, App>::insert(all, Item::new().id(req.id).owner(req.owner).count(1));
+   |
+
+error[E0277]: `Whole<Item, SharedLock, App>` is not something `world.update` / `world.delete` writes
+  --> tests/ui/shared_lock_cannot_mutate.rs:47:18
+   |
+47 |     world.update(all, |i| i.count += 1);
+   |           ------ ^^^ expected `K::key(..)`, `K::by_<unique>(..)`, a query, a `Rec`, a `Sel` or a `Group`
+   |           |
+   |           required by a bound introduced by this call
+   |
+   = help: the trait `Target<_>` is not implemented for `Whole<Item, SharedLock, App>`
+help: the following other types implement trait `Target<K>`
+  --> src/handles.rs
+   |
+   | / impl<K: KindView + FreeTarget<K::Owner, K::Via>, A> Target<K> for Whole<K, ExclusiveLock, A>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `Whole<K, ExclusiveLock, A>`
+...
+   | / impl<K: KindView + FreeTarget<K::Owner, K::Via>, A> Target<K> for &Whole<K, ExclusiveLock, A>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `&Whole<K, ExclusiveLock, A>`
+note: required by a bound in `mithaq::handles::<impl World<D>>::update`
+  --> src/handles.rs
+   |
+   |     pub fn update<K: Kind + CommitsIn<D::In> + KindView>(&self, target: impl Target<K>, f: impl Fn(&mut K::Upd))
+   |                                                                              ^^^^^^^^^ required by this bound in `mithaq::handles::<impl World<D>>::update`
+
+error[E0277]: `Whole<Item, SharedLock, App>` is not something `world.update` / `world.delete` writes
+  --> tests/ui/shared_lock_cannot_mutate.rs:48:18
+   |
+48 |     world.delete(all);
+   |           ------ ^^^ expected `K::key(..)`, `K::by_<unique>(..)`, a query, a `Rec`, a `Sel` or a `Group`
+   |           |
+   |           required by a bound introduced by this call
+   |
+   = help: the trait `Target<_>` is not implemented for `Whole<Item, SharedLock, App>`
+help: the following other types implement trait `Target<K>`
+  --> src/handles.rs
+   |
+   | / impl<K: KindView + FreeTarget<K::Owner, K::Via>, A> Target<K> for Whole<K, ExclusiveLock, A>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `Whole<K, ExclusiveLock, A>`
+...
+   | / impl<K: KindView + FreeTarget<K::Owner, K::Via>, A> Target<K> for &Whole<K, ExclusiveLock, A>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `&Whole<K, ExclusiveLock, A>`
+note: required by a bound in `mithaq::handles::<impl World<D>>::delete`
+  --> src/handles.rs
+   |
+   |     pub fn delete<K: Kind + CommitsIn<D::In> + KindView>(&self, target: impl Target<K>)
+   |                                                                              ^^^^^^^^^ required by this bound in `mithaq::handles::<impl World<D>>::delete`
+
+error[E0599]: no method named `insert` found for struct `Group<Item, SharedLock, App>` in the current scope
+  --> tests/ui/shared_lock_cannot_mutate.rs:55:9
+   |
+55 |     grp.insert(Item::new().id(req.id).owner(req.owner).count(1));
+   |         ^^^^^^ this is an associated function, not a method
+   |
+   = note: found the following associated functions; to be used as methods, functions must have a `self` parameter
+note: the candidate is defined in the trait `mithaq::KindOps`
+  --> src/world/kinds.rs
+   |
+   |     fn insert(rec: Self) -> SpecOf<Self> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: use associated function syntax instead
+   |
+55 -     grp.insert(Item::new().id(req.id).owner(req.owner).count(1));
+55 +     Group::<Item, SharedLock, App>::insert(grp, Item::new().id(req.id).owner(req.owner).count(1));
+   |
+
+error[E0599]: no method named `replace_with` found for struct `Group<Item, SharedLock, App>` in the current scope
+  --> tests/ui/shared_lock_cannot_mutate.rs:56:9
+   |
+56 |     grp.replace_with(req.lines, |l| Item::new().id(l.id).owner(req.owner).count(l.count));
+   |         ^^^^^^^^^^^^ method not found in `Group<Item, SharedLock, App>`
+   |
+   = note: the method was found for `Group<C, ExclusiveLock, A>`
+
+error[E0277]: `Group<Item, SharedLock, App>` is not something `world.update` / `world.delete` writes
+  --> tests/ui/shared_lock_cannot_mutate.rs:57:18
+   |
+57 |     world.update(grp, |i| i.count += 1);
+   |           ------ ^^^ expected `K::key(..)`, `K::by_<unique>(..)`, a query, a `Rec`, a `Sel` or a `Group`
+   |           |
+   |           required by a bound introduced by this call
+   |
+   = help: the trait `Target<_>` is not implemented for `Group<Item, SharedLock, App>`
+help: the following other types implement trait `Target<K>`
+  --> src/handles.rs
+   |
+   | / impl<K: KindView, A> Target<K> for Group<K, ExclusiveLock, A>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `Group<K, ExclusiveLock, A>`
+...
+   | / impl<K: KindView, A> Target<K> for &Group<K, ExclusiveLock, A>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `&Group<K, ExclusiveLock, A>`
+note: required by a bound in `mithaq::handles::<impl World<D>>::update`
+  --> src/handles.rs
+   |
+   |     pub fn update<K: Kind + CommitsIn<D::In> + KindView>(&self, target: impl Target<K>, f: impl Fn(&mut K::Upd))
+   |                                                                              ^^^^^^^^^ required by this bound in `mithaq::handles::<impl World<D>>::update`
+
+error[E0277]: `OwnedSel<Item, SharedLock>` is not something `world.update` / `world.delete` writes
+  --> tests/ui/shared_lock_cannot_mutate.rs:58:18
+   |
+58 |     world.delete(grp.filter(|i| i.count > 0));
+   |           ------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `K::key(..)`, `K::by_<unique>(..)`, a query, a `Rec`, a `Sel` or a `Group`
+   |           |
+   |           required by a bound introduced by this call
+   |
+   = help: the trait `Target<_>` is not implemented for `OwnedSel<Item, SharedLock>`
+help: the following other types implement trait `Target<K>`
+  --> src/handles.rs
+   |
+   | / impl<K: KindView> Target<K> for OwnedSel<K, ExclusiveLock>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `OwnedSel<K>`
+...
+   | / impl<K: KindView> Target<K> for &OwnedSel<K, ExclusiveLock>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `&OwnedSel<K>`
+note: required by a bound in `mithaq::handles::<impl World<D>>::delete`
+  --> src/handles.rs
+   |
+   |     pub fn delete<K: Kind + CommitsIn<D::In> + KindView>(&self, target: impl Target<K>)
+   |                                                                              ^^^^^^^^^ required by this bound in `mithaq::handles::<impl World<D>>::delete`
+
+error[E0277]: `mithaq::Rec<Item, SharedPinned>` is not something `world.update` / `world.delete` writes
+  --> tests/ui/shared_lock_cannot_mutate.rs:60:22
+   |
+60 |         world.delete(r);
+   |               ------ ^ expected `K::key(..)`, `K::by_<unique>(..)`, a query, a `Rec`, a `Sel` or a `Group`
+   |               |
+   |               required by a bound introduced by this call
+   |
+   = help: the trait `Target<_>` is not implemented for `mithaq::Rec<Item, SharedPinned>`
+help: the following other types implement trait `Target<K>`
+  --> src/handles.rs
+   |
+   | / impl<K: KindView + FreeTarget<K::Owner, K::Via>, A> Target<K> for Rec<K, Direct, A>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `mithaq::Rec<K, Direct, A>`
+...
+   | / impl<K: KindView + FreeTarget<K::Owner, K::Via>, A> Target<K> for &Rec<K, Direct, A>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `&mithaq::Rec<K, Direct, A>`
+...
+   | / impl<K: KindView, A> Target<K> for Rec<K, Pinned, A>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `mithaq::Rec<K, Pinned, A>`
+...
+   | / impl<K: KindView, A> Target<K> for &Rec<K, Pinned, A>
+   | | where
+   | |     K::Rec: Deref<Target = K::Fields>,
+   | |______________________________________^ `&mithaq::Rec<K, Pinned, A>`
+note: required by a bound in `mithaq::handles::<impl World<D>>::delete`
+  --> src/handles.rs
+   |
+   |     pub fn delete<K: Kind + CommitsIn<D::In> + KindView>(&self, target: impl Target<K>)
+   |                                                                              ^^^^^^^^^ required by this bound in `mithaq::handles::<impl World<D>>::delete`

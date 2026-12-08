@@ -100,8 +100,8 @@ impl<'a> Cache<'a> {
     /// The records a selection may hold: those its predicate's equalities pin (every record of
     /// the kind where an alternative pins none), and every record of each kind a predicate follows
     /// into (`world.follow(..)`, a nested selection).
-    // ponytail: a followed kind is read whole; read the followed records by the selected ones'
-    // fields when such a filter meets a large kind.
+    // Note: a followed kind is read whole; switch to targeted key reads when a filter meets a
+    // large kind.
     pub fn sel(&mut self, sel: &SelRef) -> rusqlite::Result<bool> {
         let mut sent = false;
         if let Some(w) = &sel.within {

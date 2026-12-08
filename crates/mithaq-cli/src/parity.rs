@@ -1,5 +1,5 @@
-//! Reusable byte-equality `.miq` parity harness for comparing a 0.1 baseline catalog against a
-//! 0.2 candidate catalog side by side.
+//! Reusable byte-equality `.miq` parity harness for comparing a baseline catalog against a
+//! candidate catalog side by side.
 //!
 //! Each catalog is exported inside its own [`Catalog::with_registry`] scope via
 //! [`crate::export`] so independent kind registrations never collide. On any mismatch,
@@ -34,14 +34,9 @@ pub fn compare_miq_parity(
     candidate: &Catalog,
     dep: &Deployment,
 ) -> Result<ParityReport, Vec<String>> {
-    // each export numbers its texts and ids from a fresh batch, as a `miq` run of its own does:
-    // the baseline's numbering must not leak into the candidate's
-    let fresh = || mithaq_planner::export::env::seed_batch_ids(&serde_json::json!({}));
-    fresh();
     let base = baseline
         .with_registry(|| export(baseline, dep))
         .map_err(|es| es.into_iter().map(|e| format!("baseline: {e}")).collect::<Vec<_>>())?;
-    fresh();
     let cand = candidate
         .with_registry(|| export(candidate, dep))
         .map_err(|es| es.into_iter().map(|e| format!("candidate: {e}")).collect::<Vec<_>>())?;

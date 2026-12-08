@@ -176,22 +176,17 @@ fn fills_open(ws: &[Write], k: KindId, fs: &[FieldId]) -> bool {
 /// The call inputs read by the values `ws` gives fields `fs` of kind `k`.
 fn inputs_setting(ws: &[Write], k: KindId, fs: &[FieldId], out: &mut BTreeSet<FieldId>) {
     fn atoms(v: &Val, out: &mut BTreeSet<FieldId>) {
-        let j = serde_json::to_value(v).unwrap_or_default();
-        fn rec(j: &serde_json::Value, out: &mut BTreeSet<FieldId>) {
-            match j {
-                serde_json::Value::Object(m) => {
-                    if m.get("tag").and_then(|t| t.as_str()) == Some("input") {
-                        if let Some(f) = m.get("field").and_then(|f| f.as_i64()) {
-                            out.insert(f);
-                        }
-                    }
-                    m.values().for_each(|x| rec(x, out));
+        use mithaq_ir::{visit::walk_atom, Atom, Visit};
+        struct InputCollector<'a>(&'a mut BTreeSet<FieldId>);
+        impl Visit for InputCollector<'_> {
+            fn visit_atom(&mut self, atom: &Atom) {
+                if let Atom::Input { field } = atom {
+                    self.0.insert(*field);
                 }
-                serde_json::Value::Array(a) => a.iter().for_each(|x| rec(x, out)),
-                _ => {}
+                walk_atom(self, atom);
             }
         }
-        rec(&j, out);
+        InputCollector(out).visit_val(v);
     }
     let mut f = Vec::new();
     flat(ws, &mut f);

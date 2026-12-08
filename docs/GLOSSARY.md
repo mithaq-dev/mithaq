@@ -8,9 +8,7 @@ Each entry gives the meaning, an example, and the nearest familiar term.
 
 ## The four words of its own
 
-**deed**: a command of the application, written as one Rust function (`#[deed]`) that reads, tests
-preconditions and writes. *Example:* `book_room`. *Nearest term:* a transaction's body; a
-deed differs in being traced, so the tool knows everything it can read or write.
+**deed** (also **command** in user-facing walkthroughs): a command of the application, written as one Rust function (`#[deed]`) that reads, tests preconditions and writes. *Example:* `book_room`. *Nearest term:* a transaction's body; a deed differs in being traced, so the tool knows everything it can read or write.
 
 **arena**: a consistency boundary: a set of record kinds kept by one store, inside which a commit is
 atomic. *Example:* all the tables of one Postgres database; an object store is another arena.
@@ -65,8 +63,7 @@ rather than a key).
 **precondition**: a test the decision depends on. *Example:* "the wallet's balance is at least the
 price". The guarantee is that it still holds at commit.
 
-**commit**: the atomic step in which a request's writes take effect in an arena. In Postgres, one
-transaction.
+**commit** / **landing**: **commit** is the atomic step in which a request's writes take effect in an arena (one Postgres transaction). **Landing** is a live public API term (`Landing`, `LandingFn`, `LandingFn::replay()`, `ConditionalLanding`, `land_<hash>`, `stepLandsOnlyAtItsVersion`) naming the compiled atomic execution of a commit or an outside-store step at its target store.
 
 **answer**, **rejection**: what the request returns: the deed's answer, or one of its declared
 rejections. *Example:* `Taken`, when the room is already booked.
@@ -213,15 +210,18 @@ into parts so that concurrent takers do not all contend on one record.
 **Planned**, **Locking**, **Serializable**, **Unprotected**: the four ways `mithaq-pg` can run a
 deed. `Planned` uses the derived plan and is what the checker judged; the others are baselines.
 
+**claim** / **lease**: in the IR and `mithaq-ir` (`Claim`), a lock declaration; in the outbox relay, claiming an owed `mithaq_outbox` row via `FOR UPDATE SKIP LOCKED` for a bounded **lease** duration (`Relay::holding`, or `keep_asking(lease)` retry interval).
+
+**re-check** (commit-time validation): re-reading guarded rows/predicates inside the compiled landing (`land_<hash>`) and raising `recheck:...` to retry from Trip 1 if any depended-on value changed.
+
 ## Older words you may meet in the source
 
 Some comments and internal Rust names predate this vocabulary. They mean the same things:
 
 | Older word | Means |
 |---|---|
-| claim | lock |
-| landing | commit |
+| claim (in lock plans / `mithaq-ir`) | lock |
 | premise | precondition |
-| re-check, re-test | validation |
+| re-test (re-check in runtime SQL) | validation |
 | way | strategy |
 | gap (as a declared exception) | tolerance |

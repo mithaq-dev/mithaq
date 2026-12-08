@@ -21,7 +21,7 @@
 //! # }
 //! # app! { pub Shop { kinds: [Coupon], deeds: [use_coupon] } }
 //! # async fn demo(url: &str) -> Result<(), Box<dyn std::error::Error>> {
-//! let pool = Pool::new(url, std::time::Duration::ZERO);
+//! let pool = Pool::connect(url)?;                      // or Pool::connect_with_tls(url, tls)?
 //! let app: PgApp<Shop> = Shop::connect(pool).await?;   // verifies tables, uniques & enforced FKs
 //! let res: Result<(), Refuse> = app.run(use_coupon, UseCoupon { coupon: CouponId(7) }).await?;
 //! # let _ = res; Ok(())
@@ -52,14 +52,16 @@
 //! - [`pg::Pg`] boots an isolated temporary Postgres cluster (`Pg::start`, `pg.fresh_db`).
 //! - [`PostgresStore::for_test`] runs under [`Strategy::Planned`], [`Strategy::Locking`],
 //!   [`Strategy::Serializable`], or [`Strategy::Unprotected`] (baseline for race tests).
-//! - [`conn::Conn::pause`] pauses a request between decision and commit on a Postgres advisory
-//!   lock key for deterministic forced-order race tests.
+//! - `conn::Conn::pause` (behind the `test-hooks` feature) pauses a request between decision and
+//!   commit on a Postgres advisory lock key for deterministic forced-order race tests.
 
 pub mod app;
 pub mod conn;
 pub mod engine;
+pub mod listen;
 pub mod lockplan_sql;
 pub mod pg_process;
+pub mod read_pool;
 pub mod reads;
 pub mod relay;
 pub mod schema;
@@ -67,9 +69,13 @@ pub mod sql;
 pub mod template;
 
 pub use app::{
-    prelude, Connect, Fault, InMemoryStore, MemoryApp, PgApp, Pool, PostgresStore, SchemaError,
-    SchemaMismatch, Seed, Stats, Strategy,
+    classify_sqlstate, notify, prelude, validate_channel, validate_traceparent, Connect, Fault,
+    FaultDetail, FaultKind, FromRow, InMemoryStore, KeyedOutcome, KeyedRequest, ListenEvent,
+    Listener, MemoryApp, Notification, PgApp, PgError, Pool, PoolConfig, PostgresStore, ReadPool,
+    ReadQuery, SchemaError, SchemaMismatch, Seed, Stats, StoredResponse, Strategy,
 };
+pub use schema::emit_ddl as emit_sql;
+pub use schema::emit_ddl_pool as emit_sql_for_pool;
 
 /// What the service is told of each request ([`Connect::observed_by`], [`PgApp::observed_by`]).
 pub use mithaq_runtime::observe;
@@ -79,23 +85,34 @@ use crate::sql::Protect;
 use mithaq::*; use mithaq::inspect::*;
 use mithaq_planner::*;
 use mithaq_runtime::cx::{tick, Cx};
-use mithaq_runtime::fast::{put_rec, Inputs};
+use mithaq_runtime::fast::Inputs;
 use mithaq_runtime::landing::{Model, SlotSrc};
-use mithaq_runtime::store::{Built, Failure, Store};
+use mithaq_runtime::store::{Built, Failure, SendCSnap, SendSnapshot, Store};
 use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 /// The API the binaries and the bench use.
 pub mod pg {
-    pub use crate::conn::{Conn, Pool};
+    pub use crate::conn::{Conn, PgError, Pool, PoolConfig};
     pub use crate::engine::{execute_symbolic, RUNTIME_TABLES};
-    pub use crate::pg_process::Pg;
+    pub use crate::pg_process::{Pg, TempPg};
     pub use mithaq_runtime::cx::*;
 
     /// Run one request of `D` under `strat` on this connection (`mithaq_runtime::cx::execute`).
     pub async fn execute<D: mithaq::Deed>(cx: &Cx, conn: &mut Conn, req: &D::Req, strat: Strategy) -> (Stats, Option<Result<D::Answer, D::Rejection>>) {
         mithaq_runtime::cx::execute::<D, Conn>(cx, conn, req, strat).await
+    }
+
+    /// Run one ending-deed request of `D` built from `ended` (`Send`-safe for generic `EachDeed`
+    /// visitors such as [`crate::relay::Relay`]).
+    pub async fn execute_ended<D: mithaq::Deed>(
+        cx: &Cx,
+        conn: &mut Conn,
+        ended: &mithaq::hooks::Ended,
+        build: fn(&mithaq::hooks::Ended) -> Option<D::Req>,
+        strat: Strategy,
+    ) -> (Stats, Option<Result<&'static str, &'static str>>) {
+        mithaq_runtime::cx::execute_ended::<D, Conn>(cx, conn, ended, build, strat).await
     }
 }
 
@@ -156,6 +173,42 @@ pub fn id_sources_report() -> Vec<String> {
         .collect()
 }
 
+/// The arena kept by Postgres in `dep` (defaults to `"Records"` if none is registered).
+pub fn pg_arena(dep: &Deployment) -> &'static str {
+    dep.keepers
+        .iter()
+        .find(|(_, k)| k.name == "postgres")
+        .map(|(arena, _)| *arena)
+        .unwrap_or("Records")
+}
+
+/// Every arena kept by Postgres in `dep`, in declaration order.
+pub fn pg_arenas(dep: &Deployment) -> Vec<&'static str> {
+    dep.keepers
+        .iter()
+        .filter(|(_, k)| k.name == "postgres")
+        .map(|(arena, _)| *arena)
+        .collect()
+}
+
+/// The Postgres [`Keeper`] registered in `dep`, regardless of its arena name.
+pub fn pg_keeper(dep: &Deployment) -> Option<&Keeper> {
+    dep.keepers.values().find(|k| k.name == "postgres")
+}
+
+/// Like [`deployment`], naming the Postgres arena explicitly (for stores declaring
+/// `#[store(keeper = postgres, arena = "CustomArena")]`).
+pub fn deployment_for(
+    arena: &'static str,
+    tables: &[(&'static str, &'static str)],
+    uniques: &[(&'static str, &[&'static str])],
+) -> Deployment {
+    let _ = mithaq_runtime::RENDER_LANDING.set(render_landing);
+    let mut d = Deployment::default();
+    d.keepers.insert(arena, postgres(tables, uniques));
+    d
+}
+
 /// A deployment for one Postgres database: Postgres keeps the arena `Records` (the kinds named
 /// in `tables`, with their unique keys), with its adapter's offer. The outside stores a catalog
 /// declares are added from their declarations where it is exported or run
@@ -177,10 +230,7 @@ pub fn id_sources_report() -> Vec<String> {
 /// dep.keepers.get_mut("Records").expect("the Postgres keeper").offer.foreign_keys.push(("Booking", &["room_id"], "Room", &["id"], false));
 /// ```
 pub fn deployment(tables: &[(&'static str, &'static str)], uniques: &[(&'static str, &[&'static str])]) -> Deployment {
-    let _ = mithaq_runtime::RENDER_LANDING.set(render_landing);
-    let mut d = Deployment::default();
-    d.keepers.insert("Records", postgres(tables, uniques));
-    d
+    deployment_for("Records", tables, uniques)
 }
 
 /// Everything a service needs to run the deeds of `cat` on `dep`: the planner's index and plans,
@@ -195,22 +245,45 @@ pub fn deployment(tables: &[(&'static str, &'static str)], uniques: &[(&'static 
 /// let dep = mithaq_pg::deployment(&[("Room", "rooms")], &[]);
 /// let cx = std::sync::Arc::new(mithaq_pg::context(&catalog(), dep));
 /// ```
-pub fn context(cat: &mithaq::inspect::Catalog, mut dep: Deployment) -> pg::Cx {
-    dep.declare_outside(&cat.kinds);
-    let (ix, guarantees, plans) = mithaq_runtime::cx::checker(cat, &dep);
-    let traces: Vec<mithaq::inspect::DeedTrace> = cat.deeds.iter().map(|d| (d.trace_paths)(20_000)).collect();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0);
-    pg::Cx {
-        sets: Default::default(),
-        value_reads: mithaq_runtime::cx::value_reads(&ix, &dep, &traces),
-        dep,
-        ix,
-        guarantees,
-        plans,
-        outside: Default::default(),
-        clock: Arc::new(std::sync::atomic::AtomicI64::new(now)),
-        observer: None,
+pub fn context(cat: &mithaq::inspect::Catalog, dep: Deployment) -> pg::Cx {
+    context_with_sagas(cat, dep).0
+}
+
+/// Builds both [`pg::Cx`] and the extracted saga declarations in a single catalog trace pass so
+/// [`PgApp::relay`] can reuse the cached plans without re-tracing the catalog.
+pub(crate) fn context_with_sagas(
+    cat: &mithaq::inspect::Catalog,
+    mut dep: Deployment,
+) -> (pg::Cx, BTreeMap<&'static str, mithaq_runtime::relay::SagaDecl>) {
+    // Register kinds into the active/global registry so standalone callers of
+    // `mithaq_pg::context(&App::catalog(), App::deployment())` + `pg::execute` resolve `kind_info`
+    // across threads, and trace inside `cat.with_registry(...)` so full kind metadata (`ids`,
+    // reference policies, etc.) is visible to the planner.
+    for k in &cat.kinds {
+        register(k);
     }
+    cat.with_registry(|| {
+        dep.declare_outside(&cat.kinds);
+        let (ix, guarantees, plans) = mithaq_runtime::cx::checker(cat, &dep);
+        let traces: Vec<mithaq::inspect::DeedTrace> = cat.deeds.iter().map(|d| (d.trace_paths)(20_000)).collect();
+        let saga_plans = mithaq_planner::export::sagas::declarations(&traces)
+            .into_iter()
+            .map(|d| (d.name, d))
+            .collect();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0);
+        let cx = pg::Cx {
+            sets: Default::default(),
+            value_reads: mithaq_runtime::cx::value_reads(&ix, &dep, &traces),
+            dep,
+            ix,
+            guarantees,
+            plans,
+            outside: Default::default(),
+            clock: Arc::new(std::sync::atomic::AtomicI64::new(now)),
+            observer: None,
+        };
+        (cx, saga_plans)
+    })
 }
 
 /// The in-memory runner's landing shown as Postgres would take it.
@@ -252,9 +325,9 @@ impl Store for Conn {
         format!("{} reads, sites {:?}; later: {:?}", p.reads.len(), p.sites, p.later)
     }
 
-    async fn read_plan(&mut self, plan: &reads::Reads, ins: &Inputs, snap: &mut CSnap, st: &mut Stats, db_us: &mut u64) -> Result<(), String> {
+    async fn read_plan(&mut self, plan: &reads::Reads, ins: &Inputs, snap: &mut SendCSnap, st: &mut Stats, db_us: &mut u64) -> Result<(), String> {
         // a request's records as read start here
-        self.as_read.of_csnap(snap);
+        self.as_read.of_send_csnap(snap);
         if plan.reads.is_empty() {
             return Ok(());
         }
@@ -262,18 +335,13 @@ impl Store for Conn {
         let mut batch = reads::bound(plan, ins).map_err(|e| format!("the read plan: {e}"))?;
         let n = batch.len();
         st.round_stmts.push(n);
-        let held = false;
-        let skip = if held {
-            // the request's reads in one transaction, held to their end
-            self.hold().await;
-            batch.insert(0, Stmt::Raw("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY".into()));
-            if self.reading {
-                batch.insert(0, Stmt::Raw("COMMIT".into()));
-            }
-            self.reading = true;
-            batch.len() - n
-        } else if n > 1 {
-            batch.insert(0, Stmt::Raw("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY".into()));
+        let tx_timeouts = self.per_tx_timeouts();
+        let wrap = n > 1 || !tx_timeouts.is_empty();
+        let skip = if wrap {
+            batch.insert(
+                0,
+                Stmt::Raw(tx_timeouts.begin_sql("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")),
+            );
             batch.push(Stmt::Raw("COMMIT".into()));
             1
         } else {
@@ -284,77 +352,96 @@ impl Store for Conn {
         }
         tick(st, "plan", t);
         let t_db = std::time::Instant::now();
+        if wrap {
+            self.set_in_tx(true);
+        }
         let sent = self.send(&batch).await;
         *db_us += t_db.elapsed().as_micros() as u64;
         match sent {
             Ok(res) => {
+                if wrap {
+                    self.set_in_tx(false);
+                }
                 let t = std::time::Instant::now();
                 let res: Vec<Vec<Vec<Value>>> = res[skip..skip + n].to_vec();
-                reads::merge_plan(plan, &res, ins, snap);
-                self.as_read.of_csnap(snap);
+                let mut csnap = snap.to_csnap();
+                reads::merge_plan(plan, &res, ins, &mut csnap);
+                *snap = SendCSnap::from_csnap(&csnap);
+                self.as_read.of_send_csnap(snap);
                 tick(st, "merge", t);
                 Ok(())
             }
             Err(e) => {
-                let (code, msg) = db_err(&e);
-                if n > 1 || held {
-                    let _ = self.exec("ROLLBACK").await;
-                    self.reading = false;
+                let (code, msg) = e.code_and_message();
+                let text = format!("read: {code} {msg}");
+                let mut d = e.fault_detail(false);
+                d.message = text.clone();
+                st.fault_detail = Some(d);
+                if wrap {
+                    if self.exec("ROLLBACK").await.is_err() {
+                        self.evict();
+                    }
                     self.release();
                 }
-                Err(format!("read: {code} {msg}"))
+                Err(text)
             }
         }
     }
 
-    async fn fetch(&mut self, cx: &Cx, ours: &[Miss], again: Option<(&reads::Reads, &Inputs, &[Miss])>, s: &mut CSnap, st: &mut Stats, db_us: &mut u64) -> Result<(), String> {
-        let keeper = cx.dep.keeper("Records").expect("Records");
-        let pg = sql::Pg::with_ix(keeper, &cx.ix);
+    async fn fetch(&mut self, cx: &Cx, ours: &[Miss], again: Option<(&reads::Reads, &Inputs, &[Miss])>, s: &mut SendCSnap, st: &mut Stats, db_us: &mut u64) -> Result<(), String> {
         let t = std::time::Instant::now();
-        let mut fetches = Vec::new();
-        let mut batch = Vec::new();
-        // the earlier rounds' reads again, first: the plan's, then each miss fetched
-        let mut earlier = Vec::new();
-        let mut n_plan = 0;
-        if let Some((plan, ins, before)) = again {
-            let b = reads::bound(plan, ins).map_err(|e| format!("the read plan: {e}"))?;
-            n_plan = b.len();
-            batch.extend(b);
-            for m in before {
-                if let Some(parts) = pg.fetch_parts(m, None, false) {
-                    for (_, x) in &parts {
-                        batch.push(Stmt::of(x).map_err(|e| format!("a statement with a value of no stated type: {e}"))?);
+        let arena = pg_arena(&cx.dep);
+        let (mut batch, earlier, n_plan, fetches) = {
+            let keeper = pg_keeper(&cx.dep).expect("postgres keeper");
+            let pg = sql::Pg::with_ix(keeper, &cx.ix);
+            let mut fetches = Vec::new();
+            let mut batch = Vec::new();
+            // the earlier rounds' reads again, first: the plan's, then each miss fetched
+            let mut earlier = Vec::new();
+            let mut n_plan = 0;
+            if let Some((plan, ins, before)) = again {
+                let b = reads::bound(plan, ins).map_err(|e| format!("the read plan: {e}"))?;
+                n_plan = b.len();
+                batch.extend(b);
+                for m in before {
+                    if let Some(parts) = pg.fetch_parts(m, None, false) {
+                        for (_, x) in &parts {
+                            batch.push(Stmt::of(x).map_err(|e| format!("a statement with a value of no stated type: {e}"))?);
+                        }
+                        earlier.push((m.clone(), parts));
                     }
-                    earlier.push((m.clone(), parts));
                 }
             }
-        }
-        for m in ours {
-            let Some(parts) = pg.fetch_parts(m, None, false) else {
-                // a selection keyed by records not read yet: asked again, concretely, next round
-                if matches!(m, Miss::SelDerived { .. }) {
-                    continue;
-                }
-                return Err(format!("a read the keeper can't be sent: {m:?}"));
-            };
-            for (_, x) in &parts {
-                match Stmt::of(x) {
-                    Ok(s) => {
-                                                batch.push(s)
+            for m in ours {
+                let Some(parts) = pg.fetch_parts(m, None, false) else {
+                    // a selection keyed by records not read yet: asked again, concretely, next round
+                    if matches!(m, Miss::SelDerived { .. }) {
+                        continue;
                     }
-                    Err(e) => return Err(format!("a statement with a value of no stated type: {e}")),
+                    return Err(format!("a read the keeper can't be sent: {m:?}"));
+                };
+                for (_, x) in &parts {
+                    match Stmt::of(x) {
+                        Ok(s) => batch.push(s),
+                        Err(e) => return Err(format!("a statement with a value of no stated type: {e}")),
+                    }
                 }
+                fetches.push((m.clone(), parts));
             }
-            fetches.push((m.clone(), parts));
-        }
-        if fetches.is_empty() {
-            return Err(format!("a read the keeper can't be sent: {:?}", ours.first()));
-        }
+            if fetches.is_empty() {
+                return Err(format!("a read the keeper can't be sent: {:?}", ours.first()));
+            }
+            (batch, earlier, n_plan, fetches)
+        };
         let n = batch.len();
         st.round_stmts.push(n);
-        let wrap = n > 1 && !self.reading;
+        let tx_timeouts = self.per_tx_timeouts();
+        let wrap = n > 1 || !tx_timeouts.is_empty();
         if wrap {
-            batch.insert(0, Stmt::Raw("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY".into()));
+            batch.insert(
+                0,
+                Stmt::Raw(tx_timeouts.begin_sql("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")),
+            );
             batch.push(Stmt::Raw("COMMIT".into()));
         }
         {
@@ -362,99 +449,114 @@ impl Store for Conn {
         }
         tick(st, "fetch", t);
         let t_db = std::time::Instant::now();
+        if wrap {
+            self.set_in_tx(true);
+        }
         let sent = self.send(&batch).await;
         *db_us += t_db.elapsed().as_micros() as u64;
         match sent {
             Ok(res) => {
+                if wrap {
+                    self.set_in_tx(false);
+                }
+                let mut csnap = s.to_csnap();
                 let mut it = res.into_iter().skip(if wrap { 1 } else { 0 });
                 if let Some((plan, ins, _)) = again {
                     // this store's records from this round alone: one snapshot for every read
-                    s.recs.retain(|(k, _), _| cx.dep.arena_of(k) != "Records");
+                    csnap.recs.retain(|(k, _), _| cx.dep.arena_of(k) != arena);
                     let got: Vec<_> = it.by_ref().take(n_plan).collect();
-                    reads::merge_plan(plan, &got, ins, s);
+                    reads::merge_plan(plan, &got, ins, &mut csnap);
                     for (m, parts) in &earlier {
                         let got: Vec<_> = it.by_ref().take(parts.len()).collect();
-                        reads::merge_miss(s, m, parts, &got);
+                        reads::merge_miss(&mut csnap, m, parts, &got);
                     }
                 }
                 for (m, parts) in &fetches {
                     let got: Vec<_> = it.by_ref().take(parts.len()).collect();
-                    reads::merge_miss(s, m, parts, &got);
+                    reads::merge_miss(&mut csnap, m, parts, &got);
                 }
-                self.as_read.of_csnap(s);
+                *s = SendCSnap::from_csnap(&csnap);
+                self.as_read.of_send_csnap(s);
                 Ok(())
             }
             Err(e) => {
-                if wrap || self.reading {
-                    let _ = self.exec("ROLLBACK").await;
-                    self.reading = false;
+                if wrap {
+                    if self.exec("ROLLBACK").await.is_err() {
+                        self.evict();
+                    }
                     self.release();
                 }
-                let (code, msg) = db_err(&e);
+                let (code, msg) = e.code_and_message();
+                let mut d = e.fault_detail(false);
+                d.message = format!("read: {code} {msg}");
+                st.fault_detail = Some(d);
                 Err(format!("read: {code} {msg} [in: {}]", st.reads.last().cloned().unwrap_or_default().chars().take(1500).collect::<String>()))
             }
         }
     }
 
-    async fn cross(&mut self, cx: &Cx, a: &str, sel: &SelRef, s: &mut CSnap, st: &mut Stats) -> Result<(), String> {
-        let keeper = cx.dep.keeper("Records").expect("Records");
-        let pg = sql::Pg::with_ix(keeper, &cx.ix);
-        let (sqlt, rows, empty) = engine::cross_select(cx, self, &pg, a, sel, &[]).await?;
+    async fn cross(&mut self, cx: &Cx, a: &str, sel: &SelRef, s: &mut SendCSnap, st: &mut Stats) -> Result<(), String> {
+        let mut detail = None;
+        let res = engine::cross_select(cx, self, a, sel, &[], &mut detail).await;
+        if let Some(d) = detail {
+            st.fault_detail = Some(d);
+        }
+        let (sqlt, rows, empty) = res?;
         if let Some(t) = sqlt {
             st.reads.push(t);
         }
         if let Some(info) = kind_info(&sel.kind) {
             for r in &rows {
-                put_rec(s, info, r);
+                s.put_rec(info, r);
             }
         }
-        s.sels.insert(sel_sig(sel), Rc::new(rows));
+        s.sels.insert(sel_sig(sel), Arc::new(rows));
         for e in empty {
-            s.sels.entry(e).or_insert_with(|| Rc::new(vec![]));
+            s.sels.entry(e).or_insert_with(|| Arc::new(vec![]));
         }
-        self.as_read.of_csnap(s);
+        self.as_read.of_send_csnap(s);
         Ok(())
     }
 
-    async fn fetch_symbolic(&mut self, cx: &Cx, _deed: &str, misses: &[Miss], ts: &mut Snapshot) -> bool {
-        let keeper = cx.dep.keeper("Records").expect("Records");
-        let pg = sql::Pg::with_ix(keeper, &cx.ix);
-        let mut batch = Vec::new();
-        let mut fetches = Vec::new();
-        for m in misses {
-            if cx.dep.arena_of(mithaq_runtime::cx::miss_kind(m)) != "Records" {
-                continue;
-            }
-            if let Some(parts) = pg.fetch_parts(m, None, false) {
-                for (_, x) in &parts {
-                    if let Ok(s) = Stmt::of(x) {
-                        batch.push(s);
-                    }
+    async fn fetch_symbolic(&mut self, cx: &Cx, _deed: &str, misses: &[Miss], ts: &mut SendSnapshot) -> bool {
+        let arena = pg_arena(&cx.dep);
+        let (batch, fetches) = {
+            let keeper = pg_keeper(&cx.dep).expect("postgres keeper");
+            let pg = sql::Pg::with_ix(keeper, &cx.ix);
+            let mut batch = Vec::new();
+            let mut fetches = Vec::new();
+            for m in misses {
+                if cx.dep.arena_of(mithaq_runtime::cx::miss_kind(m)) != arena {
+                    continue;
                 }
-                fetches.push((m.clone(), parts));
+                if let Some(parts) = pg.fetch_parts(m, None, false) {
+                    for (_, x) in &parts {
+                        if let Ok(s) = Stmt::of(x) {
+                            batch.push(s);
+                        }
+                    }
+                    fetches.push((m.clone(), parts));
+                }
             }
-        }
+            (batch, fetches)
+        };
         if batch.is_empty() {
             return false;
         }
         let Ok(res) = self.send(&batch).await else { return false };
+        let keeper = pg_keeper(&cx.dep).expect("postgres keeper");
+        let pg = sql::Pg::with_ix(keeper, &cx.ix);
+        let mut snap = ts.to_snapshot();
         let mut it = res.into_iter();
         let mut taken = engine::Taken::default();
         for (m, parts) in &fetches {
             let got: Vec<_> = it.by_ref().take(parts.len()).collect();
-            engine::merge(&pg, ts, &mut taken, m, parts, &got, None, false);
+            engine::merge(&pg, &mut snap, &mut taken, m, parts, &got, None, false);
         }
+        *ts = SendSnapshot::from_snapshot(&snap);
         // the symbolic run's records as read: the landing it builds compares them
-        self.as_read.of_snapshot(ts, false);
+        self.as_read.of_send_snapshot(ts, false);
         true
-    }
-
-    async fn end_reads(&mut self) {
-        if self.reading {
-            let _ = self.exec("COMMIT").await;
-            self.reading = false;
-            self.release();
-        }
     }
 
     fn compile_landing(cx: &Cx, deed: &str, m: &Model) -> Result<Option<Arc<template::Template>>, String> {
@@ -472,7 +574,8 @@ impl Store for Conn {
     }
     fn build_landing(cx: &Cx, deed: &str, (asked, claims, writes): (&[Asked], &[LockRef], &[W])) -> Result<Built<LandingFn>, String> {
         let vals = mithaq_runtime::cx::input_vals();
-        let landing = sql::landing(&cx.ix, &cx.dep, deed, "Records", &cx.guarantees, asked, cx.sets.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), cx.value_reads.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), &vals, claims, writes, Protect::Planned, &|_, _| false).map_err(|e| format!("landing: {e}"))?;
+        let arena = pg_arena(&cx.dep);
+        let landing = sql::landing(&cx.ix, &cx.dep, deed, arena, &cx.guarantees, asked, cx.sets.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), cx.value_reads.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), &vals, claims, writes, Protect::Planned, &|_, _| false).map_err(|e| format!("landing: {e}"))?;
         let f = if landing.sql.is_empty() {
             None
         } else {
@@ -480,13 +583,10 @@ impl Store for Conn {
         };
         Ok(Built { call: f, text: landing.sql, rechecks: landing.rechecks, owed: landing.owed.len() })
     }
-    fn landing_text(cx: &Cx, deed: &str, (asked, claims, writes): (&[Asked], &[LockRef], &[W])) -> Result<String, String> {
-        let vals = mithaq_runtime::cx::input_vals();
-        sql::landing(&cx.ix, &cx.dep, deed, "Records", &cx.guarantees, asked, cx.sets.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), cx.value_reads.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), &vals, claims, writes, Protect::Planned, &|_, _| false).map(|l| l.sql)
-    }
     fn verify(cx: &Cx, deed: &str, (asked, claims, writes): (&[Asked], &[LockRef], &[W]), f: &LandingFn) -> Result<(), String> {
         let vals = mithaq_runtime::cx::input_vals();
-        let b = sql::landing(&cx.ix, &cx.dep, deed, "Records", &cx.guarantees, asked, cx.sets.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), cx.value_reads.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), &vals, claims, writes, Protect::Planned, &|_, _| false).and_then(|l| LandingFn::new(&l.declare, &l.body));
+        let arena = pg_arena(&cx.dep);
+        let b = sql::landing(&cx.ix, &cx.dep, deed, arena, &cx.guarantees, asked, cx.sets.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), cx.value_reads.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), &vals, claims, writes, Protect::Planned, &|_, _| false).and_then(|l| LandingFn::new(&l.declare, &l.body));
         match b {
             Ok(b) if b.name == f.name && b.args == f.args => Ok(()),
             Ok(b) => Err(format!("bound landing {} {:?}\n  the engine's {} {:?}", f.name, f.args, b.name, b.args)),
@@ -496,14 +596,29 @@ impl Store for Conn {
     fn shown(f: &LandingFn) -> (String, String) {
         (f.create.clone(), f.shown.clone())
     }
-    fn replay_landing(_: &LandingFn) -> Option<String> {
-        None
-    }
     async fn land(&mut self, f: &LandingFn) -> Result<(), Failure> {
         Conn::land(self, f, None).await.map_err(|e| {
-            let (code, msg) = db_err(&e);
+            let detail = Some(e.fault_detail(true));
+            if matches!(e, PgError::MissingFunction { .. }) {
+                return Failure {
+                    text: e.to_string(),
+                    conflict: "missing function".into(),
+                    same_matters: false,
+                    retry: false,
+                    clause: None,
+                    detail,
+                };
+            }
+            let (code, msg) = e.code_and_message();
             if engine::answered_elsewhere(&code, &msg) {
-                return Failure { text: format!("{} ({code} {msg})", mithaq_runtime::keyed::ANSWERED_ELSEWHERE), conflict: "answered".into(), same_matters: false, retry: false, clause: None };
+                return Failure {
+                    text: format!("{} ({code} {msg})", mithaq_runtime::keyed::ANSWERED_ELSEWHERE),
+                    conflict: "answered".into(),
+                    same_matters: false,
+                    retry: false,
+                    clause: None,
+                    detail,
+                };
             }
             Failure {
                 text: format!("{code} {msg}"),
@@ -511,43 +626,60 @@ impl Store for Conn {
                 same_matters: code == "23505" || code == "23503" || msg.starts_with("unappliable:"),
                 retry: engine::retryable(&code, &msg),
                 clause: if code == "P0001" { msg.strip_prefix("clause:").map(String::from) } else { None },
+                detail,
             }
         })
     }
 
-    async fn engine<D: Deed>(&mut self, cx: &Cx, req: &D::Req, strat: Strategy) -> (Stats, Option<Result<D::Answer, D::Rejection>>) {
+    async fn engine_with<D: Deed, Q: mithaq_runtime::cx::ReqSource<D>, M: mithaq_runtime::cx::OutcomeMode<D>>(
+        &mut self,
+        cx: &Cx,
+        req: &Q,
+        strat: Strategy,
+    ) -> (Stats, Option<Result<M::Ok, M::Err>>) {
         // the engine keeps a transaction open across round trips (a retry's locks, a strategy that
         // locks while reading): the connection is this request's alone meanwhile
         self.hold().await;
-        let r = engine::execute_symbolic::<D>(cx, self, req, strat).await;
+        let r = engine::execute_noting_with::<D, Q, M>(cx, self, req, strat, false, &[]).await;
         self.release();
         r
     }
 
-    async fn retry<D: Deed>(&mut self, cx: &Cx, req: &D::Req, prior: &[String]) -> (Stats, Option<Result<D::Answer, D::Rejection>>) {
+    async fn retry_with<D: Deed, Q: mithaq_runtime::cx::ReqSource<D>, M: mithaq_runtime::cx::OutcomeMode<D>>(
+        &mut self,
+        cx: &Cx,
+        req: &Q,
+        prior: &[String],
+    ) -> (Stats, Option<Result<M::Ok, M::Err>>) {
         self.hold().await;
-        let r = engine::execute_noting::<D>(cx, self, req, Strategy::Planned, true, prior).await;
+        let r = engine::execute_noting_with::<D, Q, M>(cx, self, req, Strategy::Planned, true, prior).await;
         self.release();
         r
     }
 
-    fn learn_keys(cx: &Cx, deed: &str, ins: &mithaq_runtime::fast::Inputs, (asked, claims, writes): (&[Asked], &[LockRef], &[W])) {
-        let vals: Vec<(Expr, Value)> = ins.0.iter().map(|(n, v)| (Expr::Input(n.to_string()), v.clone())).collect();
-        if let Ok(l) = sql::landing(&cx.ix, &cx.dep, deed, "Records", &cx.guarantees, asked, cx.sets.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), cx.value_reads.get(deed).map(|v| v.as_slice()).unwrap_or(&[]), &vals, claims, writes, Protect::Planned, &|_, _| false) {
-            engine::hot::statable(deed, ins, &l.locks_sql);
-        }
-    }
-
-    async fn answer_of(&mut self, caller: &str, key: &str) -> Result<Option<(Vec<u8>, mithaq_runtime::keyed::StoredAnswer)>, String> {
-        // read committed, its own statement: a row is there once its landing committed
-        let q = format!("SELECT encode(request_hash, 'hex'), response_status, response_body::text FROM idempotency_keys WHERE caller_id = {}::uuid AND key = {}", sql::quote(caller), sql::quote(key));
+    async fn answer_of(&mut self, caller: &str, key: &str, now: i64) -> Result<Option<(Vec<u8>, mithaq_runtime::keyed::StoredAnswer)>, String> {
+        // read committed, its own statement: a row is there once its landing committed, and only
+        // while unexpired at `now`
+        let q = format!(
+            "SELECT encode(request_hash, 'hex'), response_status, response_body::text, encode(response_bytes, 'hex') \
+             FROM idempotency_keys \
+             WHERE caller_id = {}::uuid AND key = {} \
+               AND expires_at > (TIMESTAMPTZ 'epoch' + ({now}::int8 * INTERVAL '1 microsecond'))",
+            sql::quote(caller),
+            sql::quote(key),
+        );
         let rows = self.q(&q).await.map_err(|e| format!("{e:?}"))?;
         let Some(r) = rows.last().and_then(|r| r.first()) else { return Ok(None) };
         let hex = r.first().cloned().flatten().unwrap_or_default();
         let fp: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()).collect();
         let status = r.get(1).cloned().flatten().and_then(|s| s.parse().ok()).unwrap_or(500);
-        let body = r.get(2).cloned().flatten().and_then(|b| serde_json::from_str(&b).ok()).unwrap_or(serde_json::Value::Null);
-        Ok(Some((fp, mithaq_runtime::keyed::StoredAnswer { status, body })))
+        let raw_body = r.get(2).cloned().flatten();
+        let body_is_null = raw_body.is_none();
+        let body = raw_body.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or(serde_json::Value::Null);
+        let bytes = r.get(3).cloned().flatten().map(|bh| {
+            (0..bh.len() / 2).filter_map(|i| u8::from_str_radix(&bh[2 * i..2 * i + 2], 16).ok()).collect()
+        });
+        Ok(Some((fp, mithaq_runtime::keyed::StoredAnswer { status, body, bytes, body_is_null })))
     }
     fn set_key(&mut self, k: Option<mithaq_runtime::keyed::KeyCtx>) {
         self.key = k;
@@ -565,7 +697,7 @@ impl Store for Conn {
         self.carried
     }
     async fn keep_answer(&mut self, row: &mithaq_runtime::keyed::AnswerRow) -> Result<bool, String> {
-        let ins = format!("{} ON CONFLICT (caller_id, key) DO NOTHING RETURNING 1", conn::answer_insert(row));
+        let ins = format!("{} RETURNING 1", conn::answer_insert(row));
         let rows = self.q(&ins).await.map_err(|e| format!("{e:?}"))?;
         Ok(rows.last().is_some_and(|r| !r.is_empty()))
     }

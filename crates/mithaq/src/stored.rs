@@ -214,6 +214,23 @@ impl Stored for Instant {
 
 impl Ordered for Instant {}
 
+#[cfg(feature = "uuid")]
+impl Stored for uuid::Uuid {
+    type Owned = uuid::Uuid;
+    const TY: Ty = Ty::Key;
+
+    fn to_value(&self) -> Value {
+        Value::Text(self.to_string())
+    }
+
+    fn from_value(v: &Value) -> Option<uuid::Uuid> {
+        match v {
+            Value::Text(s) => uuid::Uuid::parse_str(s).ok(),
+            _ => None,
+        }
+    }
+}
+
 /// Marker for an id a caller mints fresh and never reuses (`#[stored(fresh)]`): the only key
 /// type `ids = fresh` will accept.
 #[diagnostic::on_unimplemented(

@@ -21,59 +21,13 @@ pub fn insert_or_nothing<K: Kind>(rec: K) -> Spec {
 
 /// A capped count split into parts, with the store picking a part with room.
 ///
-/// `Pool::take(&[Shard::parent_id.eq(parent.id())], Shard::used, Shard::share, taken, &[(Use::shard, Shard::shard)], MyRejection::Exhausted)`
-/// (the rejection code is a value of the deed's [`Rejection`] type, never text).
-/// `Pool::give_back` is a `set_with` of `used` (minus one) on the part the taken record carries
-/// (the deed deletes the taken record beside it); `Pool::set_total_cap` upserts every part's
-/// share, with the shares summing to the pool's `total_cap`.
+/// Build a [`PoolParts`] handle with [`Pool::parts`], narrow it to one pool with
+/// [`PoolParts::among`], and pass [`PoolParts::take`], [`PoolParts::give_back`], or
+/// [`PoolParts::set_total_cap`] to `world.write(..)`.
 pub struct Pool;
 
 impl Pool {
-    /// Takes one unit from a sharded pool part matching `among`, returning a write spec or rejecting with `refuses`.
-    pub fn take<K: Kind, T: Kind, B, C, R: Rejection>(among: &[FieldEq<K>], used: Field<K, Int>, share: Field<K, Int>, taken: T, part: &[(Field<T, B>, Field<K, C>)], refuses: R) -> Take<K, T, R> {
-        register(K::INFO);
-        register(T::INFO);
-        let parts: Vec<(String, String)> = part.iter().map(|(t, k)| (t.name.to_string(), k.name.to_string())).collect();
-        let fields = taken.values().into_iter().filter(|(f, _)| !parts.iter().any(|(t, _)| t == f)).collect();
-        Take(Spec {
-            ws: vec![Write::Take {
-                kind: K::INFO.name.into(),
-                among: among.iter().map(|eq| (eq.name.to_string(), eq.expr.clone())).collect(),
-                used: used.name.into(),
-                share: share.name.into(),
-                refuses: refuses.code().into(),
-                taken: T::INFO.name.into(),
-                fields,
-                part: parts,
-            }],
-        }, PhantomData)
-    }
-
-    /// One use given back to the part `part` names (the part the taken record carries):
-    /// its `used` lowered by one where the write commits. Lowering `used` keeps `used <= share`.
-    pub fn give_back<K: Kind>(part: impl IntoKey<K>, used: Field<K, Int>) -> SetSpec<K> {
-        set_on::<K>(part).set_with(used, |n| n - Int::lit(1))
-    }
-
-    /// The pool's bound: `total_cap` split over the `parts` parts in one landing, part `i`'s
-    /// share `total_cap / parts`, one more for the first `total_cap % parts` (the shares sum to
-    /// `total_cap`). `part(i, share)` is part `i`'s record where it is absent (its `used` 0); a part
-    /// present keeps its `used` and takes the new share. A share under its part's `used` is the
-    /// pool's guarantee's to refuse at the landing.
-    pub fn set_total_cap<K: Kind>(total_cap: &Int, parts: i64, share: Field<K, Int>, part: impl Fn(i64, Int) -> K) -> Vec<SetSpec<K>> {
-        let q = total_cap.clone() / Int::lit(parts);
-        let rest = total_cap.clone() - q.clone() * Int::lit(parts);
-        (0..parts)
-            .map(|i| {
-                let s: Int = Int::lit(i).is_lt(rest.clone()).select(q.clone() + Int::lit(1), q.clone());
-                set_or_insert(part(i, s.clone())).set(share, s)
-            })
-            .collect()
-    }
-}
-
-impl Pool {
-    /// The 0.2 pool: the parts of kind `K`, each with its `used` count and its `share` of the
+    /// The sharded pool: the parts of kind `K`, each with its `used` count and its `share` of the
     /// bound, built from the field tokens `#[kind]` generates. Narrow it to one pool with
     /// [`PoolParts::among`], then write [`PoolParts::take`], [`PoolParts::give_back`] or
     /// [`PoolParts::set_total_cap`] with `world.write(..)`.

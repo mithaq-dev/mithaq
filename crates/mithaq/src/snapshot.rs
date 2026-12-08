@@ -8,7 +8,7 @@
 //! - each field a write fills from the snapshot's record (`Order.amount = plan.price`) is declared
 //!   a tolerated written value (`written`);
 //! - **except an optional field** (`Order.note = plan.note`, `Option` into `Option`): IR 1.0 has no
-//!   tolerated spelling of an optional copy (Phase 0 probe P5), so it is copied as any read value
+//!   tolerated spelling of an optional copy, so it is copied as any read value
 //!   is, guarded by its presence and validated at the commit;
 //! - **and except the answer** (`Ok(rec!(Ordered { amount: plan.price }))`): the checker makes no
 //!   exception at an unlocked deed's declared payload positions, so an answer field read from a
@@ -27,33 +27,32 @@ use crate::model::{Atom, Expr, SelRef, Src, Write};
 use crate::trace::{mode, site_text, Mode};
 use crate::world::{Deed, ToleratedAnomaly, World};
 
-use crate::handles::{Get, KindView, Many, One, Query, Rec, Sel};
+use crate::handles::{All, Get, Grouped, KindView, Many, One, Query, Rec, Sel};
 
 /// The start of a snapshot decision's name: `snapshot of Plan at src/deeds/order.rs:12:5`.
 pub const SNAPSHOT: &str = "snapshot of ";
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct RawGap {
+    precondition: String,
+    kinds: Vec<&'static str>,
+    because: &'static str,
+}
 
 thread_local! {
     /// The records the run read as snapshots, with why.
     static SNAPS: RefCell<Vec<(Src, &'static str, String)>> = const { RefCell::new(Vec::new()) };
     /// The selections the run read as snapshots: each one's base site, kind, decision name, and why.
     static SELS: RefCell<Vec<(String, &'static str, String, &'static str)>> = const { RefCell::new(Vec::new()) };
-    /// The tolerances the trace found, over every run.
-    static GAPS: RefCell<Vec<ToleratedAnomaly>> = const { RefCell::new(Vec::new()) };
-}
-
-fn leak(s: String) -> &'static str {
-    Box::leak(s.into_boxed_str())
-}
-
-fn leak_kinds(ks: Vec<&'static str>) -> &'static [&'static str] {
-    Box::leak(ks.into_boxed_slice())
+    /// The tolerances the trace found, over every run (owned until interned once per unique trace).
+    static GAPS: RefCell<Vec<RawGap>> = const { RefCell::new(Vec::new()) };
 }
 
 fn gap_kinds(precondition: String, kinds: Vec<&'static str>, because: &'static str) {
     GAPS.with(|g| {
         let mut g = g.borrow_mut();
         if !g.iter().any(|x| x.precondition == precondition) {
-            g.push(ToleratedAnomaly { precondition: leak(precondition), kinds: leak_kinds(kinds), because });
+            g.push(RawGap { precondition, kinds, because });
         }
     });
 }
@@ -70,7 +69,7 @@ pub(crate) fn reset() {
 }
 
 /// The tolerances the trace found.
-pub(crate) fn take() -> Vec<ToleratedAnomaly> {
+pub(crate) fn take() -> Vec<RawGap> {
     GAPS.with(|g| std::mem::take(&mut *g.borrow_mut()))
 }
 
@@ -296,8 +295,8 @@ pub(crate) fn decision_of(atom: &Atom) -> Option<String> {
     })
 }
 
-/// A query (`Query<K, One>` or `Query<K, Many>`) that [`World::snapshot`](crate::World::snapshot)
-/// can read stale without locking or commit validation.
+/// A query (`Query<K, One>`, `Query<K, Many>`, `Query<K, All>`, or `Query<K, Grouped>`) that
+/// [`World::snapshot`](crate::World::snapshot) can read stale without locking or commit validation.
 pub trait ReadStale {
     /// The answer.
     type Out;
@@ -307,6 +306,23 @@ pub trait ReadStale {
 
 fn label_at(kind: &str, loc: &Location) -> String {
     format!("{SNAPSHOT}{kind} at {}", site_text(loc))
+}
+
+fn read_stale_sel<K: KindView>(
+    q: impl Get<Out = Sel<K>>,
+    loc: &'static Location<'static>,
+    because: &'static str,
+) -> Sel<K>
+where
+    K::Rec: Deref<Target = K::Fields>,
+{
+    let label = label_at(K::INFO.name, loc);
+    let sel = crate::trace::precondition(&label, || q.fetch(loc));
+    if mode() == Mode::Trace {
+        // the decision is named where a question asks it (`decision_of`)
+        SELS.with(|s| s.borrow_mut().push((base(&sel.0.sel.site).to_string(), K::INFO.name, label, because)));
+    }
+    sel
 }
 
 impl<K: KindView> ReadStale for Query<K, One>
@@ -333,13 +349,27 @@ where
 {
     type Out = Sel<K>;
     fn read_stale(self, loc: &'static Location<'static>, because: &'static str) -> Sel<K> {
-        let label = label_at(K::INFO.name, loc);
-        let sel = crate::trace::precondition(&label, || self.fetch(loc));
-        if mode() == Mode::Trace {
-            // the decision is named where a question asks it (`decision_of`)
-            SELS.with(|s| s.borrow_mut().push((base(&sel.0.sel.site).to_string(), K::INFO.name, label, because)));
-        }
-        sel
+        read_stale_sel(self, loc, because)
+    }
+}
+
+impl<K: KindView> ReadStale for Query<K, All>
+where
+    K::Rec: Deref<Target = K::Fields>,
+{
+    type Out = Sel<K>;
+    fn read_stale(self, loc: &'static Location<'static>, because: &'static str) -> Sel<K> {
+        read_stale_sel(self, loc, because)
+    }
+}
+
+impl<K: KindView> ReadStale for Query<K, Grouped>
+where
+    K::Rec: Deref<Target = K::Fields>,
+{
+    type Out = Sel<K>;
+    fn read_stale(self, loc: &'static Location<'static>, because: &'static str) -> Sel<K> {
+        read_stale_sel(self, loc, because)
     }
 }
 
@@ -391,16 +421,61 @@ impl<D: Deed> World<D> {
     }
 }
 
-/// The snapshot tolerances of a deed's trace: one slice per deed and content, so a trace made
-/// again gives the same `&'static` slice.
-pub(crate) fn interned(name: &'static str, v: Vec<ToleratedAnomaly>) -> &'static [ToleratedAnomaly] {
+/// Interns a string once across the process (never allocates again for repeated traces).
+fn intern_str(s: String) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static STRS: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut set = STRS.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap();
+    if let Some(&existing) = set.get(s.as_str()) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(s.into_boxed_str());
+    set.insert(leaked);
+    leaked
+}
+
+/// Interns a slice of kind names once across the process.
+fn intern_kinds(ks: Vec<&'static str>) -> &'static [&'static str] {
     use std::collections::HashMap;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, OnceLock};
+    if ks.is_empty() {
+        return &[];
+    }
+    static KINDS: OnceLock<Mutex<HashMap<Vec<&'static str>, &'static [&'static str]>>> = OnceLock::new();
+    let mut map = KINDS.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+    if let Some(&existing) = map.get(&ks) {
+        return existing;
+    }
+    let leaked: &'static [&'static str] = Box::leak(ks.clone().into_boxed_slice());
+    map.insert(ks, leaked);
+    leaked
+}
+
+/// The snapshot tolerances of a deed's trace: one interned slice per `(deed, content)`, so
+/// re-tracing the same deed reuses the cached `&'static` slice without allocating or leaking.
+pub(crate) fn interned(name: &'static str, v: Vec<RawGap>) -> &'static [ToleratedAnomaly] {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
     if v.is_empty() {
         return &[];
     }
-    static ALL: Mutex<Option<HashMap<String, &'static [ToleratedAnomaly]>>> = Mutex::new(None);
-    let key = format!("{name}{v:?}");
-    let mut m = ALL.lock().unwrap();
-    m.get_or_insert_with(HashMap::new).entry(key).or_insert_with(|| Box::leak(v.into_boxed_slice()))
+    static ALL: OnceLock<Mutex<HashMap<(&'static str, Vec<RawGap>), &'static [ToleratedAnomaly]>>> = OnceLock::new();
+    let mut map = ALL.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+    let key = (name, v);
+    if let Some(&existing) = map.get(&key) {
+        return existing;
+    }
+    let anomalies: Vec<ToleratedAnomaly> = key
+        .1
+        .iter()
+        .map(|g| ToleratedAnomaly {
+            precondition: intern_str(g.precondition.clone()),
+            kinds: intern_kinds(g.kinds.clone()),
+            because: g.because,
+        })
+        .collect();
+    let leaked: &'static [ToleratedAnomaly] = Box::leak(anomalies.into_boxed_slice());
+    map.insert(key, leaked);
+    leaked
 }

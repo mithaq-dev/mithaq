@@ -16,14 +16,13 @@
 //!
 //! The Postgres part is skipped with a note where `initdb` is not on `PATH`.
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use mithaq::hooks::{Effect, Ended, FromEnded, Planned, Unplanned};
 use mithaq::prelude::*;
-use mithaq_pg::pg::{Pg, Pool};
+use mithaq_pg::pg::{Pool, TempPg};
 use mithaq_pg::PostgresStore;
 use mithaq_runtime::fakes::{Fake, Gateway, GatewayFaults};
 use mithaq_runtime::outside::{Answer, Landing, OutsideStore};
@@ -212,13 +211,9 @@ fn s(v: &str) -> Option<String> {
 
 #[test]
 fn the_keeper_of_payments_keeps_the_charge_check() {
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
+    let Some(pg) = TempPg::try_start("features-outside-check") else {
         return;
-    }
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/features-outside-check-pg");
-    std::fs::create_dir_all(&root).unwrap();
-    let pg = Pg::start(&root.canonicalize().unwrap(), 55453, false);
+    };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         tokio::task::LocalSet::new().block_on(&rt, async {

@@ -32,6 +32,11 @@
 //!   `M0301`, `M0401`).
 //! - `miq show <package> <deed>` — inspect a deed's traced paths (locks, questions, writes).
 //! - `miq repro <CODE | package deed>` — emit a deterministic `Conn::pause` race test template.
+//! - `miq export <package> [--out DIR]` — write `whole.miq`, `controls.miq`, `names.txt`,
+//!   `spans.json` and `contention.txt`.
+//! - `miq emit [--keeper postgres] [DIR | PACKAGE] [--out FILE]` — emit pre-deployable store setup
+//!   artifacts for a keeper (for `postgres`: runtime tables and compiled `land_<hash>` landing
+//!   functions for `Connect::no_ddl`).
 //! - `miq inspect <dir> --deed <name>` — inspect the exported `.miq` IR for one deed.
 
 use std::path::{Path, PathBuf};
@@ -109,8 +114,9 @@ pub fn many_paths_warning(deed: &str, paths: usize) -> Option<String> {
 
 /// The environment variable that makes an `export` binary leave `controls.miq` out (any value but
 /// empty or `0`). `miq check` sets it unless `--controls` is given: the controls are the whole
-/// design once per protection of each deed (85 designs for the 34 deeds of `mithaq-features`),
-/// most of a large catalog's export time, and a check of what must pass reads none of them.
+/// design once per protection of each deed (95 designs for the 38 deeds across 12 cases of
+/// `mithaq-features`), most of a large catalog's export time, and a check of what must pass reads
+/// none of them.
 pub const NO_CONTROLS: &str = "MITHAQ_NO_CONTROLS";
 
 /// [`export_named`], with the controls or without them ([`Exported::controls`] is then empty).
@@ -270,14 +276,148 @@ pub fn export_main(cat: &Catalog, dep: &Deployment) -> ExitCode {
     export_main_named(&[("", cat)], dep)
 }
 
+/// Normalizes a `--keeper` / `--adapter` name for `miq emit`.
+pub fn normalize_emit_keeper(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "postgres" | "pg" => Ok("postgres"),
+        other => Err(format!(
+            "unsupported keeper `{other}`; supported keepers for `miq emit`: postgres (alias: pg)"
+        )),
+    }
+}
+
+/// Emits pre-deployable store setup artifacts for one or more catalogs sharing `dep` and a keeper.
+///
+/// When `keeper` is `None`, auto-detects the keeper from `dep` (succeeding if `dep` uses a single
+/// supported keeper, otherwise failing cleanly). For `postgres`, emits `RUNTIME_TABLES`
+/// (`mithaq_outbox`, `idempotency_keys`) once followed by deduplicated
+/// `CREATE OR REPLACE FUNCTION land_<hash>(...)` definitions sorted by name.
+pub fn emit_for_keeper(
+    cats: &[(&str, &Catalog)],
+    dep: &Deployment,
+    keeper: Option<&str>,
+) -> Result<String, String> {
+    let target = match keeper {
+        Some(k) => normalize_emit_keeper(k)?,
+        None => {
+            let mut present: Vec<&str> = dep.keepers.values().map(|k| k.name).collect();
+            present.sort_unstable();
+            present.dedup();
+            let supported: Vec<&str> = present
+                .iter()
+                .copied()
+                .filter(|k| normalize_emit_keeper(k).is_ok())
+                .collect();
+            match supported.as_slice() {
+                [only] => *only,
+                [] => {
+                    let found = if present.is_empty() {
+                        "none".to_string()
+                    } else {
+                        present.join(", ")
+                    };
+                    return Err(format!(
+                        "deployment declares no keeper with pre-deployable setup artifacts (found: {found}); supported: postgres (alias: pg)"
+                    ));
+                }
+                many => {
+                    return Err(format!(
+                        "deployment uses multiple supported keepers ({}); pass `--keeper <name>` to choose one",
+                        many.join(", ")
+                    ));
+                }
+            }
+        }
+    };
+    match target {
+        "postgres" => {
+            if !dep.keepers.values().any(|k| k.name == "postgres") {
+                return Err("deployment declares no postgres keeper; nothing to emit".into());
+            }
+            if cats.len() == 1 {
+                return Ok(mithaq_pg::emit_sql(cats[0].1, dep));
+            }
+            let mut fns = std::collections::BTreeMap::new();
+            for (_, cat) in cats {
+                for f in mithaq_pg::schema::compiled_landing_fns(cat, dep) {
+                    fns.entry(f.name.clone()).or_insert(f);
+                }
+            }
+            let mut out = String::new();
+            out.push_str("-- Mithaq runtime tables\n");
+            out.push_str(mithaq_pg::engine::RUNTIME_TABLES);
+            out.push_str("\n\n-- Mithaq landing functions\n");
+            for f in fns.into_values() {
+                out.push_str(&f.create_or_replace_sql());
+                out.push('\n');
+            }
+            Ok(out)
+        }
+        other => Err(format!("unsupported keeper `{other}`")),
+    }
+}
+
 /// [`export_main`] for several named catalogs (see [`export_named`]).
 pub fn export_main_named(cats: &[(&str, &Catalog)], dep: &Deployment) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let out = match args.as_slice() {
+    let strs: Vec<&str> = args.iter().map(String::as_str).collect();
+    if strs.contains(&"--emit") {
+        let mut keeper: Option<&str> = None;
+        let mut out_file: Option<&str> = None;
+        let mut it = strs.iter().copied();
+        while let Some(a) = it.next() {
+            match a {
+                "--emit" => {}
+                "--keeper" | "--adapter" => match it.next() {
+                    Some(k) => keeper = Some(k),
+                    None => {
+                        eprintln!("usage: export --emit [--keeper NAME] [--out FILE]");
+                        return ExitCode::from(2);
+                    }
+                },
+                "--out" => match it.next() {
+                    Some(f) => out_file = Some(f),
+                    None => {
+                        eprintln!("usage: export --emit [--keeper NAME] [--out FILE]");
+                        return ExitCode::from(2);
+                    }
+                },
+                other => {
+                    eprintln!("export: unknown argument `{other}` (usage: export --emit [--keeper NAME] [--out FILE])");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        match emit_for_keeper(cats, dep, keeper) {
+            Ok(artifact) => {
+                if let Some(file) = out_file {
+                    let path = Path::new(file);
+                    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        if let Err(e) = std::fs::create_dir_all(parent) {
+                            eprintln!("export: {}: {e}", parent.display());
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                    if let Err(e) = std::fs::write(path, artifact) {
+                        eprintln!("export: {file}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                } else {
+                    print!("{artifact}");
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("export: emit: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let out = match strs.as_slice() {
         [] => PathBuf::from("target/mithaq-export"),
-        [flag, dir] if flag == "--out" => PathBuf::from(dir),
+        ["--out", dir] => PathBuf::from(dir),
         _ => {
-            eprintln!("usage: export [--out DIR]");
+            eprintln!("usage: export [--out DIR] | export --emit [--keeper NAME] [--out FILE]");
             return ExitCode::from(2);
         }
     };

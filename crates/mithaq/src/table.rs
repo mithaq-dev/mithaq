@@ -145,19 +145,62 @@ pub(crate) fn alloc(expr: Expr) -> (u32, u32) {
     })
 }
 
-/// Keeps a record for a [`Rec`](super::Rec) handle in the active run scope; its slot.
-pub(crate) fn alloc_rec(r: crate::world::RecRef) -> u32 {
+/// Keeps a record for a [`Rec`](super::Rec) handle in the active run scope; returns `(slot, debug_scope)`.
+pub(crate) fn alloc_rec(r: crate::world::RecRef) -> (u32, u32) {
     TABLE.with(|t| {
         let mut t = t.borrow_mut();
+        #[cfg(debug_assertions)]
+        let scope = *t.live_scopes.last().unwrap_or_else(|| {
+            panic!(
+                "mithaq::Rec created outside an active deed run; \
+                 run deeds through the tracer/runtime or wrap standalone tests in `mithaq::with_run(...)`"
+            )
+        });
+        #[cfg(not(debug_assertions))]
+        let scope = 0;
+
         let slot = u32::try_from(t.recs.len()).expect("mithaq record table overflow (u32)");
         t.recs.push(r);
-        slot
+        (slot, scope)
     })
 }
 
-/// The record a [`Rec`](super::Rec) handle names.
-pub(crate) fn get_rec(slot: u32) -> crate::world::RecRef {
-    TABLE.with(|t| t.borrow().recs.get(slot as usize).cloned().expect("mithaq::Rec used outside the run that read it"))
+/// Verifies a [`Rec`](super::Rec) handle's `scope` is still active in debug builds.
+#[cfg(debug_assertions)]
+pub(crate) fn check_rec_scope(scope: u32) {
+    TABLE.with(|t| {
+        let t = t.borrow();
+        if !t.live_scopes.contains(&scope) {
+            panic!(
+                "mithaq::Rec used outside the run that read it \
+                 (rec scope #{scope}, active scopes: {:?}); \
+                 do not store `Rec<K>` across runs or past the end of a deed",
+                t.live_scopes
+            );
+        }
+    });
+}
+
+/// The record a [`Rec`](super::Rec) handle names, verifying `scope` is still active in debug builds.
+pub(crate) fn get_rec(slot: u32, #[allow(unused_variables)] scope: u32) -> crate::world::RecRef {
+    TABLE.with(|t| {
+        let t = t.borrow();
+        #[cfg(debug_assertions)]
+        {
+            if !t.live_scopes.contains(&scope) {
+                panic!(
+                    "mithaq::Rec used outside the run that read it \
+                     (rec scope #{scope}, active scopes: {:?}); \
+                     do not store `Rec<K>` across runs or past the end of a deed",
+                    t.live_scopes
+                );
+            }
+        }
+        t.recs
+            .get(slot as usize)
+            .cloned()
+            .expect("mithaq::Rec used outside the run that read it")
+    })
 }
 
 /// Reads the [`Expr`] stored at `slot`, verifying `scope` is still active in debug builds.

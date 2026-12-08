@@ -15,19 +15,14 @@
 //! The hold is [`mithaq_runtime::fast::pause_before_landing`]: no sleeps, no timing.
 
 use std::future::Future;
-use std::path::Path;
 use std::time::Duration;
 
-pub use mithaq_pg::pg::{Conn, Cx, Pg, Strategy};
+pub use mithaq_pg::pg::{Conn, Cx, Pg, Strategy, TempPg};
 
-/// A private cluster under `root`, or `None` (with a note) where `initdb` is not on `PATH`.
-pub fn cluster(root: &Path, port: u16) -> Option<Pg> {
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
-        return None;
-    }
-    std::fs::create_dir_all(root).expect("create the cluster's directory");
-    Some(Pg::start(&root.canonicalize().expect("the cluster's directory"), port, false))
+/// Starts an isolated Postgres cluster for `tag` on a dynamically allocated free port and unique
+/// temporary directory, or returns `None` when `initdb` is not on `PATH`.
+pub fn temp_cluster(tag: &str) -> Option<TempPg> {
+    TempPg::try_start(tag)
 }
 
 /// Runs `first` (a request of deed `deed`) until it has read and decided, then all of `second`,

@@ -18,7 +18,6 @@
 //! where `initdb` is not on `PATH`.
 
 use std::future::Future;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,7 +26,7 @@ use mithaq::prelude::*;
 use mithaq_features::nullable_lock::api::part_id as id;
 use mithaq_features::parent_lock_children::{self as plc, add_note, delete_note, replace_note, AddNote, DeleteNote, HolderId, NoteId, ReplaceNote};
 use mithaq_features::{SCHEMA, TABLES};
-use mithaq_pg::pg::{execute, Conn, Cx, Pg, Strategy};
+use mithaq_pg::pg::{execute, Conn, Cx, Strategy, TempPg};
 
 fn exported(cat: &Catalog) -> mithaq_cli::Exported {
     mithaq_cli::export(cat, &mithaq_pg::deployment(TABLES, &[])).unwrap_or_else(|e| panic!("the case must export: {e:?}"))
@@ -337,13 +336,9 @@ macro_rules! run {
 
 #[test]
 fn the_holders_lock_orders_the_notes_on_postgres() {
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
+    let Some(pg) = TempPg::try_start("features-parent-lock") else {
         return;
-    }
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/features-parent-lock-pg");
-    std::fs::create_dir_all(&root).unwrap();
-    let pg = Pg::start(&root.canonicalize().unwrap(), 55449, false);
+    };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     // holder 9 has note 1, "a"; holder 8 has note 3, "x"
     let seed = format!(

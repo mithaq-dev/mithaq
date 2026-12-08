@@ -94,16 +94,32 @@ fn row_fields<'a>(es: &[&'a Expr]) -> Option<(&'a str, Vec<FieldId>)> {
     Some((kind?, out))
 }
 
-/// Replaces every subtree `from` of `j` by `to`; whether one was.
-fn replace(j: &mut serde_json::Value, from: &serde_json::Value, to: &serde_json::Value) -> bool {
-    if j == from {
-        *j = to.clone();
-        return true;
+/// Replaces every sub-`Val` equal to `from` with `to` (top-down).
+struct ValSubst<'a> {
+    from: &'a Val,
+    to: &'a Val,
+}
+
+impl mithaq_ir::VisitMut for ValSubst<'_> {
+    fn visit_val_mut(&mut self, val: &mut Val) {
+        if val == self.from {
+            *val = self.to.clone();
+            return;
+        }
+        mithaq_ir::visit::walk_val_mut(self, val);
     }
-    match j {
-        serde_json::Value::Array(a) => a.iter_mut().fold(false, |any, x| replace(x, from, to) | any),
-        serde_json::Value::Object(m) => m.values_mut().fold(false, |any, x| replace(x, from, to) | any),
-        _ => false,
+}
+
+fn replace_val(val: &mut Val, from: &Val, to: &Val) {
+    use mithaq_ir::VisitMut;
+    ValSubst { from, to }.visit_val_mut(val);
+}
+
+fn replace_val_in_writes(ws: &mut [mithaq_ir::Write], from: &Val, to: &Val) {
+    use mithaq_ir::VisitMut;
+    let mut sub = ValSubst { from, to };
+    for w in ws {
+        sub.visit_write_mut(w);
     }
 }
 
@@ -344,7 +360,7 @@ pub fn claim(names: &dyn IrNames, l: &PlannedLock) -> Result<Claim, String> {
         LockMode::Shared => (true, false),
         LockMode::Intent => (true, true),
     };
-    Ok(Claim { arena, kind, grouping, owner, shared, fields: None, intent, row_on_found: l.row_on_found })
+    Ok(Claim { arena, kind, grouping, owner, shared, fields: None, intent })
 }
 
 /// What the renderer made of a deed's plan.
@@ -536,13 +552,19 @@ pub struct DesignNames<'a> {
 type Flat = (Option<KindId>, Option<Val>, Option<u64>, bool, Option<bool>);
 
 fn flatten(ws: &[mithaq_ir::Write]) -> Vec<Flat> {
-    use mithaq_ir::Write as Wr;
-    fn first_kind(j: &serde_json::Value) -> Option<KindId> {
-        match j {
-            serde_json::Value::Object(m) => m.get("kind").and_then(|k| k.as_u64()).map(|k| k as KindId).or_else(|| m.values().find_map(first_kind)),
-            serde_json::Value::Array(a) => a.iter().find_map(first_kind),
-            _ => None,
+    use mithaq_ir::{Visit, Write as Wr};
+    fn first_kind(w: &Wr) -> Option<KindId> {
+        struct FirstKind(Option<KindId>);
+        impl Visit for FirstKind {
+            fn visit_kind_id(&mut self, kind: KindId) {
+                if self.0.is_none() {
+                    self.0 = Some(kind);
+                }
+            }
         }
+        let mut f = FirstKind(None);
+        f.visit_write(w);
+        f.0
     }
     fn go(ws: &[mithaq_ir::Write], top: bool, out: &mut Vec<Flat>) {
         for (i, w) in ws.iter().enumerate() {
@@ -552,10 +574,10 @@ fn flatten(ws: &[mithaq_ir::Write]) -> Vec<Flat> {
                 Wr::Insert { kind, key, .. } => out.push((Some(*kind), Some(key.clone()), at, false, Some(true))),
                 Wr::Set { kind, key, .. } | Wr::Delete { kind, key, .. } | Wr::Unset { kind, key, .. } | Wr::Fill { kind, key, .. } => out.push((Some(*kind), Some(key.clone()), at, false, Some(false))),
                 Wr::Each { body, .. } => {
-                    out.push((first_kind(&serde_json::to_value(w).unwrap_or_default()), None, at, true, None));
+                    out.push((first_kind(w), None, at, true, None));
                     go(body, false, out);
                 }
-                w => out.push((first_kind(&serde_json::to_value(w).unwrap_or_default()), None, at, false, None)),
+                w => out.push((first_kind(w), None, at, false, None)),
             }
         }
     }
@@ -660,20 +682,29 @@ impl Carry {
             }
         }
         // every entry a claim names, the deed's earlier ones too
-        let claims = serde_json::to_value(&deed.protections.pessimistic).unwrap_or_default();
-        for s in self.staged.iter().filter(|s| super::contains(&claims, &serde_json::to_value(Val::input(s.input)).unwrap_or_default())) {
-            let (from, to) = (serde_json::to_value(crate::export::carry::source_form(s)).unwrap_or_default(), serde_json::to_value(Val::input(s.input)).unwrap_or_default());
-            let each = |ws: &mut Vec<mithaq_ir::Write>| {
-                if let Ok(mut j) = serde_json::to_value(&*ws) {
-                    if replace(&mut j, &from, &to) {
-                        if let Ok(x) = serde_json::from_value(j) {
-                            *ws = x;
-                        }
+        let claim_inputs: BTreeSet<FieldId> = {
+            use mithaq_ir::{visit::walk_val, Atom, Visit};
+            struct ClaimInputs(BTreeSet<FieldId>);
+            impl Visit for ClaimInputs {
+                fn visit_val(&mut self, val: &Val) {
+                    if let Val::Atom { a: Atom::Input { field } } = val {
+                        self.0.insert(*field);
                     }
+                    walk_val(self, val);
                 }
-            };
-            each(&mut deed.writes);
-            deed.cases.iter_mut().for_each(|c| each(&mut c.writes));
+            }
+            let mut ci = ClaimInputs(BTreeSet::new());
+            for c in &deed.protections.pessimistic {
+                ci.visit_claim(c);
+            }
+            ci.0
+        };
+        for s in self.staged.iter().filter(|s| claim_inputs.contains(&s.input)) {
+            let (from, to) = (crate::export::carry::source_form(s), Val::input(s.input));
+            replace_val_in_writes(&mut deed.writes, &from, &to);
+            for c in &mut deed.cases {
+                replace_val_in_writes(&mut c.writes, &from, &to);
+            }
         }
     }
 }
@@ -820,30 +851,26 @@ impl IrNames for DesignNames<'_> {
     fn writes_record(&self, kind: KindId, key: &Val) -> bool {
         // the key as the writes name it: a carried input is the value it carries
         let carry = self.carry.borrow();
-        let mut uncarried = serde_json::to_value(key).unwrap_or_default();
+        let mut uncarried = key.clone();
         for s in &carry.staged {
-            replace(&mut uncarried, &serde_json::to_value(Val::input(s.input)).unwrap_or_default(), &serde_json::to_value(crate::export::carry::source_form(s)).unwrap_or_default());
+            replace_val(&mut uncarried, &Val::input(s.input), &crate::export::carry::source_form(s));
         }
-        let forms = [serde_json::to_value(key).unwrap_or_default(), uncarried];
-        crate::export::wf_check::updates_record_by(&self.own, kind, &|x| forms.contains(&serde_json::to_value(x).unwrap_or_default()))
+        crate::export::wf_check::updates_record_by(&self.own, kind, &|x| x == key || x == &uncarried)
     }
     fn names_own_writes(&self, kind: KindId, vals: &[Val]) -> bool {
         // the values as the writes name them: a carried input is the value it carries
         let carry = self.carry.borrow();
-        let uncarried: Vec<serde_json::Value> = vals
+        let uncarried: Vec<Val> = vals
             .iter()
             .map(|v| {
-                let mut j = serde_json::to_value(v).unwrap_or_default();
+                let mut u = v.clone();
                 for s in &carry.staged {
-                    replace(&mut j, &serde_json::to_value(Val::input(s.input)).unwrap_or_default(), &serde_json::to_value(crate::export::carry::source_form(s)).unwrap_or_default());
+                    replace_val(&mut u, &Val::input(s.input), &crate::export::carry::source_form(s));
                 }
-                j
+                u
             })
             .collect();
-        let named = |k: &Val| {
-            let k = serde_json::to_value(k).unwrap_or_default();
-            uncarried.contains(&k) || vals.iter().any(|v| serde_json::to_value(v).ok().as_ref() == Some(&k))
-        };
+        let named = |k: &Val| uncarried.contains(k) || vals.contains(k);
         fn walk(ws: &[mithaq_ir::Write], each: bool, out: &mut Vec<(bool, KindId, Option<Val>)>) {
             use mithaq_ir::Write as Wr;
             for w in ws {
@@ -956,7 +983,32 @@ impl DesignNames<'_> {
     /// Declares on `design`'s kinds (and in this numbering) every grouping the plan's claims use
     /// that the kind does not declare yet, as the export's `declare_late_groupings` does.
     pub fn declare(&mut self, design: &mut mithaq_ir::Design, plan: &DeedLockPlan) {
-        for (kind, g) in &plan.groupings {
+        // Declare groupings in canonical priority order:
+        // 0: non-PK `Fields`/`Join` held by this deed (`Role::Holder`),
+        // 1: non-PK `Fields`/`Join` owed by this deed's writes (`Role::Writer`),
+        // 2: `WholeKind`,
+        // 3: key-column `Fields` (which `pk::apply` folds back to `ByKey` / `g0`).
+        // This preserves `g1` as the primary holder field/join grouping and keeps grouping indices
+        // identical to the legacy registration order.
+        let is_pk_fields = |kind: &str, g: &Granularity| match g {
+            Granularity::Fields { cols, call: None } => kind_info(kind)
+                .is_some_and(|i| i.key.len() == cols.len() && i.key.iter().zip(cols).all(|(a, b)| a == b)),
+            _ => false,
+        };
+        let mut groupings: Vec<(usize, &(String, Granularity))> = plan.groupings.iter().enumerate().collect();
+        groupings.sort_by_key(|&(orig_idx, (kind, g))| {
+            let tier = if is_pk_fields(kind, g) {
+                3u8
+            } else if matches!(g, Granularity::WholeKind) {
+                2u8
+            } else if plan.locks.iter().any(|l| l.kind == *kind && l.granularity == *g && l.role == crate::lockplan::Role::Holder) {
+                0u8
+            } else {
+                1u8
+            };
+            (tier, orig_idx)
+        });
+        for (_, (kind, g)) in groupings {
             let (Some(k), Ok(spec)) = (self.kind(kind), grouping_spec(self, kind, g)) else { continue };
             if self.grouping(kind, &spec).is_some() {
                 continue;
@@ -1012,7 +1064,7 @@ impl DesignNames<'_> {
             (true, false) => "shared",
             (true, true) => "intent",
         };
-        format!("{kind} {g} {owner} {mode}{}", if c.row_on_found { " rowOnFound" } else { "" })
+        format!("{kind} {g} {owner} {mode}")
     }
 }
 
@@ -1061,7 +1113,6 @@ mod tests {
             phase: LockPhase::Rows,
             store: StoreForm::RowLock { strength: RowStrength::Update, ordered: false },
             exported: Exported::Claim,
-            row_on_found: false,
             branches: BTreeSet::from([0]),
             role: Role::Holder,
             origin: Origin::Explicit("x.rs:1".into()),

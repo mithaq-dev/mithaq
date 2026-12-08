@@ -2,24 +2,70 @@
 # SPDX-License-Identifier: MIT
 # Downloads the prebuilt checker `mithaq-check`, verifies its SHA-256 checksum, and installs it.
 #
-#   scripts/get-mithaq-check.sh [--version V] [--dir DIR]
+#   scripts/get-mithaq-check.sh [--version V] [--dir DIR] [--dry-run]
 #
-# V defaults to this checkout's version (Cargo.toml); DIR to ~/.local/bin. Uses `gh` when it is
-# installed and logged in, `curl` otherwise.
+# V defaults to this Mithaq checkout's [workspace.package] version when run inside the Mithaq
+# workspace, or 0.2.0-alpha.4 when run standalone; DIR defaults to ~/.local/bin. Uses `gh` when
+# it is installed and logged in, falling back automatically to unauthenticated `curl`.
 set -euo pipefail
 
 repo="mithaq-dev/mithaq"
-root="$(cd "$(dirname "$0")/.." && pwd)"
-version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)"
+default_version="0.2.0-alpha.4"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$script_dir/.." 2>/dev/null && pwd || true)"
+version=""
 dir="$HOME/.local/bin"
+dry_run=0
+
 while (($#)); do
   case "$1" in
-    --version) version="$2"; shift 2 ;;
-    --dir) dir="$2"; shift 2 ;;
-    -h|--help) sed -n '3,8p' "$0"; exit 0 ;;
-    *) echo "get-mithaq-check: unknown argument $1" >&2; exit 2 ;;
+    --version)
+      if (($# < 2)); then
+        echo "get-mithaq-check: --version requires an argument" >&2
+        exit 2
+      fi
+      version="$2"
+      shift 2
+      ;;
+    --dir)
+      if (($# < 2)); then
+        echo "get-mithaq-check: --dir requires an argument" >&2
+        exit 2
+      fi
+      dir="$2"
+      shift 2
+      ;;
+    --dry-run)
+      dry_run=1
+      shift
+      ;;
+    -h|--help)
+      sed -n '3,9p' "$0"
+      exit 0
+      ;;
+    *)
+      echo "get-mithaq-check: unknown argument $1" >&2
+      exit 2
+      ;;
   esac
 done
+
+if [[ -z "$version" ]]; then
+  if [[ -n "$root" && -f "$root/Cargo.toml" && -d "$root/crates/mithaq-cli" ]] && grep -q 'mithaq-dev/mithaq' "$root/Cargo.toml"; then
+    version="$(awk '
+      /^\[/ { in_ws_pkg = ($0 == "[workspace.package]"); next }
+      in_ws_pkg && /^version[[:space:]]*=[[:space:]]*"/ {
+        sub(/^version[[:space:]]*=[[:space:]]*"/, "")
+        sub(/".*$/, "")
+        print
+        exit
+      }
+    ' "$root/Cargo.toml" || true)"
+  fi
+  if [[ -z "$version" ]]; then
+    version="$default_version"
+  fi
+fi
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) platform="linux-x86_64" ;;
@@ -28,13 +74,26 @@ esac
 
 tag="v$version"
 archive="mithaq-check-$version-$platform.tar.gz"
+base="https://github.com/$repo/releases/download/$tag"
+
+if ((dry_run)); then
+  echo "get-mithaq-check: dry-run: version=$version platform=$platform url=$base/$archive dir=$dir"
+  exit 0
+fi
+
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/mithaq-check.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
+downloaded=0
 if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
-  gh release download "$tag" -R "$repo" -p "$archive" -p "$archive.sha256" -D "$tmp"
-else
-  base="https://github.com/$repo/releases/download/$tag"
+  if gh release download "$tag" -R "$repo" -p "$archive" -p "$archive.sha256" -D "$tmp" --clobber; then
+    downloaded=1
+  else
+    echo "get-mithaq-check: gh release download failed; falling back to curl" >&2
+    rm -f "$tmp/$archive" "$tmp/$archive.sha256"
+  fi
+fi
+if (( ! downloaded )); then
   curl -fsSL -o "$tmp/$archive" "$base/$archive"
   curl -fsSL -o "$tmp/$archive.sha256" "$base/$archive.sha256"
 fi

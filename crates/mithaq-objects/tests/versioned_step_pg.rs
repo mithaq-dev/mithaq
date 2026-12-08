@@ -20,7 +20,7 @@ use std::time::Duration;
 use mithaq::hooks::{Effect, Ended, FromEnded, Planned, Unplanned};
 use mithaq_objects::object_store::PutPayload;
 use mithaq_objects::Objects;
-use mithaq_pg::pg::{Pg, Pool};
+use mithaq_pg::pg::{Pg, Pool, TempPg};
 use mithaq_pg::PostgresStore;
 use mithaq::prelude::*;
 
@@ -32,6 +32,7 @@ pub struct Shop;
 pub struct Media;
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+#[stored(key)]
 pub struct FileKey(pub String);
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
@@ -189,21 +190,11 @@ async fn scenarios(pg: &Pg, db_name: &str) {
 
 #[test]
 fn a_versioned_step_lands_once_or_is_undone_on_postgres() {
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
+    let Some(pg) = TempPg::try_start("objects-versioned-step") else {
         return;
-    }
-    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("objects-versioned-step-pg");
-    std::fs::create_dir_all(&root).unwrap();
-    let pg = Pg::start(&root.canonicalize().unwrap(), 55457, false);
+    };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        tokio::task::LocalSet::new().block_on(&rt, scenarios(&pg, "objects_versioned_step"));
-    }));
-    pg.stop();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
-    }
+    tokio::task::LocalSet::new().block_on(&rt, scenarios(&pg, "objects_versioned_step"));
 }
 
 /// Every deed passes the checker, `trim`'s step kept where it lands (skipped where `mithaq-check`

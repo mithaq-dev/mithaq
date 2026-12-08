@@ -18,13 +18,12 @@
 //! Skipped with a note where `initdb` is not on `PATH`.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mithaq_features::pay_for_booking_send::{book_paid_room, BookPaidRoom, BookingId, PaymentId, Payments, Records};
-use mithaq_pg::pg::{Pg, Pool};
+use mithaq_pg::pg::{Pool, TempPg};
 use mithaq_pg::relay::Relay;
 use mithaq_pg::PostgresStore;
 use mithaq_runtime::fakes::{Fake, Gateway, GatewayFaults};
@@ -117,13 +116,9 @@ fn s(v: &str) -> Option<String> {
 /// Every relay test, on its own database each.
 #[test]
 fn the_relay_sends_each_owed_charge_once_and_runs_its_ending() {
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
+    let Some(pg) = TempPg::try_start("features-relay") else {
         return;
-    }
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/features-relay-pg");
-    std::fs::create_dir_all(&root).unwrap();
-    let pg = Pg::start(&root.canonicalize().unwrap(), 55452, false);
+    };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         tokio::task::LocalSet::new().block_on(&rt, async {

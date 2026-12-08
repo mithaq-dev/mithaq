@@ -8,6 +8,13 @@ authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+default = []
+test-hooks = ["mithaq-runtime/test-hooks"]
+tracing = ["dep:tracing", "mithaq-runtime/tracing"]
+otel = ["tracing", "mithaq-runtime/otel"]
+metrics = ["dep:metrics", "mithaq-runtime/metrics"]
+
 [dependencies]
 mithaq.workspace = true
 mithaq-planner.workspace = true
@@ -20,9 +27,15 @@ bytes = "1"
 futures-util = "0.3"
 postgres-protocol = "0.6.12"
 fallible-iterator = "0.2"
+getrandom = "0.2"
 sha2 = "0.11.1"
+tracing = { version = "0.1", optional = true }
+metrics = { version = "0.24", optional = true }
 
 [dev-dependencies]
+mithaq = { path = "../mithaq", features = ["uuid"] }
+mithaq-pg = { path = ".", features = ["test-hooks"] }
+uuid = { version = "1", default-features = false, features = ["std"] }
 # tests/outside_stores.rs: the design's export, judged by the checker where it is built
 mithaq-cli.workspace = true
 mithaq-ir.workspace = true

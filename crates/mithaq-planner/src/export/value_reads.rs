@@ -214,11 +214,14 @@ fn use_val(z: ReadId, v: &Val, u: &mut AggUse) {
             use_source(z, source, u);
             use_val(z, v, u);
         }
-        Val::ListFold { joins, body, .. } => {
+        Val::ListFold { joins, body, extra, .. } => {
             for j in joins {
                 use_join(z, j, u);
             }
             use_val(z, body, u);
+            for v in extra {
+                use_val(z, v, u);
+            }
         }
         Val::Carries { read, scope, .. } => {
             if *read == z || scope.iter().any(|(r, _)| *r == z) {
@@ -493,12 +496,22 @@ fn unique_simple_agg_of_read(d: &Deed, z: ReadId) -> Option<Simple> {
                 use_write(z, w, &mut u);
             }
         }
+        for s in &c.sagas {
+            if let Some(iv) = &s.if_version {
+                conflict(z, iv.read, &mut u);
+            }
+        }
     }
     for b in &d.before {
         use_before(z, b, &mut u);
     }
     for w in &d.owed {
         use_write(z, w, &mut u);
+    }
+    for s in &d.sagas {
+        if let Some(iv) = &s.if_version {
+            conflict(z, iv.read, &mut u);
+        }
     }
     for m in &d.marks {
         if m.scope.contains(&z) {
@@ -971,22 +984,9 @@ fn conj_of(p: &Pred) -> Vec<Pred> {
     out
 }
 
-/// A value computed from the call only: no declared read, no bound slot, no stored value.
+/// A value computed from the call only: canonical `mithaq_ir::call_only_val`.
 fn is_call_only(v: &Val) -> bool {
-    match v {
-        Val::Const { .. } => true,
-        Val::Atom { a } | Val::Holds { a } => matches!(a, Atom::Input { .. }),
-        Val::Bin { l, r, .. } => is_call_only(l) && is_call_only(r),
-        Val::Ite { cond, t, f } => pred_call_only(cond) && is_call_only(t) && is_call_only(f),
-        Val::Apply { args, .. } => args.iter().all(is_call_only),
-        Val::InList { v, .. } => is_call_only(v),
-        Val::OpaqueRead { .. } | Val::OpaqueFold { .. } | Val::OrderStatistic { .. }
-        | Val::Aggregate { .. } | Val::Among { .. } | Val::ListFold { .. } | Val::Carries { .. } => false,
-    }
-}
-
-fn pred_call_only(p: &Pred) -> bool {
-    mithaq_ir::analyze::reads_of_pred(p).is_empty() && mithaq_ir::analyze::kinds_read_in_pred(p).is_empty()
+    mithaq_ir::call_only_val(v)
 }
 
 /// The guard atom a path's conjunct is, in canonical form (`l` the tested value, `r` its constant):
@@ -1217,7 +1217,9 @@ fn guard_atom_stable(ix: &Index, g: &GuardCtx, deed: &Deed, a: &Pred) -> bool {
         if meta.arena != g.arena {
             return false;
         }
-        let by_key_fixed = meta.by_key && field_fixed(ix, &meta.kind, f);
+        let by_key_fixed =
+            (meta.by_key || matches!(deed.reads[y as usize].spec, ReadKind::ByKey { .. }))
+                && field_fixed(ix, &meta.kind, f);
         let locked = deed.protections.pessimistic.iter().any(|l| lock_covers(g, deed, l, y));
         by_key_fixed || locked
     })
@@ -1348,7 +1350,9 @@ pub fn deed_uses_guarded(deed: &Deed, z: ReadId, w: &Pred) -> bool {
                 || c.payload.iter().any(|v| uses(v).contains(&z))
                 || c.before.iter().flatten().any(|b| before_uses(b, z))
                 || c.owed.iter().flatten().any(|w| mithaq_ir::analyze::reads_of_write(w).contains(&z))
+                || c.sagas.iter().any(|s| s.if_version.as_ref().is_some_and(|iv| iv.read == z))
         })
+        || deed.sagas.iter().any(|s| s.if_version.as_ref().is_some_and(|iv| iv.read == z))
         || deed.marks.iter().any(|m| m.scope.contains(&z))
         || deed.protections.pessimistic.iter().any(|l| claim_reads(l).contains(&z))
         || deed.protections.optimistic.iter().any(|o| match o {
@@ -1374,7 +1378,7 @@ fn canon(p: &Pred) -> String {
 /// text), then joined in a `Or`; one atom alone is written as itself.
 fn derive_guard(
     ix: &Index,
-    env: &DeedEnv,
+    g: &GuardCtx<'_>,
     deed: &Deed,
     z: ReadId,
     conds: &[Vec<Pred>],
@@ -1382,51 +1386,19 @@ fn derive_guard(
 ) -> Option<Pred> {
     // the stable candidate atoms, and the re-checked paths each holds on
     let mut cands: BTreeMap<String, (Pred, BTreeSet<usize>)> = BTreeMap::new();
-    let debug = false;
-    let g = GuardCtx::of(env);
     for &wi in &c.rechecked {
         let Some(path) = conds.get(wi) else { return None };
         let mut cs = Vec::new();
         flat_conjuncts(path, &mut cs);
         for p in &cs {
             let Some(a) = guard_atom(p) else { continue };
-            if !guard_atom_stable(ix, &g, deed, &a) {
-                if debug {
-                    note!("unstable: {}", canon(&a));
-                }
+            if !guard_atom_stable(ix, g, deed, &a) {
                 continue;
             }
             if c.missed.iter().any(|&mi| conds.get(mi).map_or(true, |m| !contradicted(m, &a))) {
-                if debug {
-                    note!("not contradicted on a missed path: {}", canon(&a));
-                }
                 continue;
             }
             cands.entry(canon(&a)).or_insert_with(|| (a, BTreeSet::new())).1.insert(wi);
-        }
-    }
-    if debug {
-        let mut all: BTreeMap<String, (Pred, BTreeSet<usize>, bool)> = BTreeMap::new();
-        for &wi in &c.rechecked {
-            let Some(path) = conds.get(wi) else { return None };
-            let mut cs = Vec::new();
-            flat_conjuncts(path, &mut cs);
-            for p in &cs {
-                if let Some(a) = guard_atom(p) {
-                    let stable = guard_atom_stable(ix, &g, deed, &a);
-                    all.entry(canon(&a)).or_insert_with(|| (a, BTreeSet::new(), stable)).1.insert(wi);
-                }
-            }
-        }
-        for (k, (a, paths, stable)) in &all {
-            let bad: Vec<usize> =
-                c.missed.iter().copied().filter(|&mi| conds.get(mi).map_or(true, |m| !contradicted(m, a))).collect();
-            note!("atom {} rechecked={} stable={stable} not-contradicted-on={:?}", k, paths.len(), bad);
-        }
-        for &mi in c.missed.iter() {
-            if let Some(m) = conds.get(mi) {
-                note!("missed {mi} conds={}", serde_json::to_string(m).unwrap_or_default());
-            }
         }
     }
     // the greedy cover: most uncovered re-checked paths, ties by canonical text (the map's order)
@@ -1455,14 +1427,73 @@ fn derive_guard(
     deed_uses_guarded(deed, z, &w).then_some(w)
 }
 
+/// Writes the `value` entries each deed's landing keeps on an assembled `Design`, after
+/// `plan_claims::render` and `canonicalize` have populated `protections.pessimistic` and declared
+/// kind groupings on `design.kinds`.
+pub fn apply_design(
+    ix: &Index,
+    dep: &Deployment,
+    traces: &[mithaq::inspect::DeedTrace],
+    shared: &crate::export::env::SharedIds,
+    metas: &[Vec<crate::export::env::ReadMeta>],
+    writing_conds: &[Vec<Vec<Pred>>],
+    design: &mut mithaq_ir::Design,
+) {
+    let required: BTreeMap<ArenaId, Vec<Clause>> = design
+        .arenas
+        .iter()
+        .map(|a| (a.arena, a.required.clone()))
+        .collect();
+    let groupings: BTreeMap<String, Vec<GroupingSpec>> = shared
+        .kinds
+        .iter()
+        .filter_map(|(name, &kid)| {
+            design
+                .kinds
+                .iter()
+                .find(|k| k.kind == kid)
+                .map(|k| (name.clone(), k.groupings.clone()))
+        })
+        .collect();
+    for (((deed, t), read_meta), conds) in design
+        .deeds
+        .iter_mut()
+        .zip(traces)
+        .zip(metas)
+        .zip(writing_conds)
+    {
+        let g = GuardCtx {
+            metas: read_meta,
+            arena: t.decides_in,
+            kinds: &shared.kinds,
+            groupings: &groupings,
+        };
+        apply_with_ctx(ix, dep, t, shared, &g, &required, conds, deed);
+    }
+}
+
 /// Writes the `value` entries this deed's landing keeps. Called after the deed's other read
-/// declarations (a read already listed as a `set` is not listed again) and after the arena's
-/// required clauses are final.
+/// declarations (a read already listed as a `set` is not listed again), after the arena's
+/// required clauses are final, and after `protections.pessimistic` is populated.
 pub fn apply(
     ix: &Index,
     dep: &Deployment,
     t: &mithaq::inspect::DeedTrace,
     env: &DeedEnv,
+    required: &BTreeMap<ArenaId, Vec<Clause>>,
+    write_conds: &[Vec<Pred>],
+    deed: &mut Deed,
+) {
+    let g = GuardCtx::of(env);
+    apply_with_ctx(ix, dep, t, env.shared, &g, required, write_conds, deed);
+}
+
+fn apply_with_ctx(
+    ix: &Index,
+    dep: &Deployment,
+    t: &mithaq::inspect::DeedTrace,
+    shared: &crate::export::env::SharedIds,
+    g: &GuardCtx<'_>,
     required: &BTreeMap<ArenaId, Vec<Clause>>,
     write_conds: &[Vec<Pred>],
     deed: &mut Deed,
@@ -1499,7 +1530,7 @@ pub fn apply(
     // guard and no per-path coverage (the store re-checks it whatever the path decided)
     let backed = { store_backed_value_reads(ix, dep, t) };
     for z in 0..deed.reads.len() as ReadId {
-        let Some(meta) = env.read_meta.get(z as usize) else { continue };
+        let Some(meta) = g.metas.get(z as usize) else { continue };
         let Some(q) = local_value_scan_query(&deed.reads[z as usize]) else { continue };
         if dep.arena_of(&meta.kind) != t.decides_in {
             continue;
@@ -1516,7 +1547,7 @@ pub fn apply(
         // the store re-reads this aggregate at every landing of the deed: an unconditional entry,
         // no guard (`when: None`)
         if !backed.is_empty() {
-            let field_of = |k: &str, f: &str| env.shared.field_id(k, f);
+            let field_of = |k: &str, f: &str| shared.field_id(k, f);
             if backed.iter().any(|(s, op, f)| sel_sig(s) == sel_sig(sel) && simple_of_expr(&field_of, s, *op, f.as_deref()) == Some(want)) {
                 if debug {
                     note!("{}: read {z} as value ({want:?}), the store backs every writing path", t.name);
@@ -1525,12 +1556,12 @@ pub fn apply(
                 continue;
             }
         }
-        let field_of = |k: &str, f: &str| env.shared.field_id(k, f);
+        let field_of = |k: &str, f: &str| shared.field_id(k, f);
         let c = store_rechecks(ix, dep, t, t.decides_in, &meta.kind, &sel.site, &field_of, &sel_sig(sel), want);
         // the guarded entry: every *reading* writing path re-checks the aggregate, and the paths
         // that do not read it are separated by a stable guard
         if c.covered > 0 && c.covered < c.writing && c.covered == c.covered_using {
-            match derive_guard(ix, env, deed, z, write_conds, &c) {
+            match derive_guard(ix, g, deed, z, write_conds, &c) {
                 Some(w) => {
                     if debug {
                         note!("{}: read {z} as value, guarded: {}", t.name, canon(&w));
@@ -1580,5 +1611,95 @@ pub fn apply(
     }) {
         Some(scans) => scans.extend(entries),
         None => opt.push(OptimisticCheck::ReadsSnapshot { scans: entries }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export::env::ReadMeta;
+    use mithaq_ir::{CmpOp, DeedProtections, GroupingSpec, Read, ReadKind};
+
+    /// Regression test for R2-P0-4: `value_reads` checks (`unique_simple_agg_of_read` and
+    /// `guard_atom_stable`) must see populated `deed.protections.pessimistic` claims.
+    #[test]
+    fn value_reads_observes_populated_pessimistic_claims() {
+        let mut deed = Deed {
+            permission: 1,
+            claimed: true,
+            decides_in: 0,
+            protections: DeedProtections {
+                pessimistic: vec![Claim {
+                    arena: 0,
+                    kind: 0,
+                    grouping: 0,
+                    owner: ClaimOwner::Values { vals: vec![Val::input(0)] },
+                    shared: false,
+                    fields: None,
+                    intent: false,
+                }],
+                optimistic: vec![OptimisticCheck::ReadsSnapshot { scans: vec![] }],
+            },
+            reads: vec![
+                Read { kind: 0, spec: ReadKind::ByKey { key: Val::input(0) }, proposal: false },
+                Read { kind: 1, spec: ReadKind::Select { q: Query::scan(1, None) }, proposal: false },
+            ],
+            premises: vec![mithaq_ir::Premise {
+                holds: Pred::cmp(
+                    Val::Aggregate { source: ReadSource::Top { read: 1 }, op: AggregateOp::Count, field: None },
+                    CmpOp::Lt,
+                    Val::constant(5),
+                ),
+                code: 1,
+            }],
+            writes: vec![],
+            payload: vec![],
+            notes: vec![],
+            staged: vec![],
+            cases: vec![],
+            before: vec![],
+            owed: vec![],
+            marks: vec![],
+            sagas: vec![],
+            ends: None,
+            key: None,
+        };
+
+        // 1. `guard_atom_stable` sees the exclusive `ByKey` lock on read 0 and accepts a guard
+        // atom naming read 0's mutable field (which would be rejected if `pessimistic` were empty).
+        let ix = Index::build(&[], &Deployment::default());
+        let metas = vec![
+            ReadMeta { kind: "Account".into(), arena: "A".into(), by_key: true, key_val: None, sel: None, sel_eqs: vec![] },
+            ReadMeta { kind: "Item".into(), arena: "A".into(), by_key: false, key_val: None, sel: None, sel_eqs: vec![] },
+        ];
+        let kinds = BTreeMap::from([("Account".into(), 0), ("Item".into(), 1)]);
+        let groupings = BTreeMap::from([("Account".into(), vec![GroupingSpec::ByKey])]);
+        let g = GuardCtx { metas: &metas, arena: "A", kinds: &kinds, groupings: &groupings };
+        let atom = Pred::cmp(
+            Val::Atom { a: Atom::Fact { read: 0, field: 1 } },
+            CmpOp::Eq,
+            Val::constant(42),
+        );
+        assert!(guard_atom_stable(&ix, &g, &deed, &atom));
+
+        // Removing the pessimistic lock makes the same atom unstable (since field_name is unknown
+        // -> `field_fixed` returns false).
+        let saved_lock = deed.protections.pessimistic.pop().unwrap();
+        assert!(!guard_atom_stable(&ix, &g, &deed, &atom));
+        deed.protections.pessimistic.push(saved_lock);
+
+        // 2. `unique_simple_agg_of_read` sees a `PerRow` lock referencing read 1 as a non-aggregate
+        // conflict (returning `None`), whereas without it read 1 is uniquely `Simple::Count`.
+        assert_eq!(unique_simple_agg_of_read(&deed, 1), Some(Simple::Count));
+        deed.protections.pessimistic.push(Claim {
+            arena: 0,
+            kind: 1,
+            grouping: 0,
+            owner: ClaimOwner::PerRow { read: 1, vals: vec![Val::slot(0, 0)] },
+            shared: false,
+            fields: None,
+            intent: false,
+        });
+        assert_eq!(unique_simple_agg_of_read(&deed, 1), None);
     }
 }

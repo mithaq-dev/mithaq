@@ -123,13 +123,16 @@ lists its commands.
   `--deed N` keeps one deed. Printing what it read byte for byte is the round-trip test.
 - `eval` runs a body on given records; it is a test oracle, not part of a service.
 
-A batch answer for a passing item names the assumptions the proof rests on and which locks each
-conclusion relied on:
+A batch answer for a passing item names the assumptions the proof rests on, which locks each
+conclusion relied on (and `bodyLocks` for declared `others` actors, omitted under `--no-locks`),
+and `selectedIdSources` (naming the declared `ids` source per kind when `SelectedIdsFresh` is used):
 
 ```json
 {"id":"enroll","ok":true,"refusals":[],
  "assumptions":["valid","runsTheData","ReadsAfterLocks", "..."],
- "locks":[{"deed":0,"lock":0,"reliedOnBy":["readLockedBy read 2 (case 0.when)"]}]}
+ "locks":[{"deed":0,"lock":0,"reliedOnBy":["readLockedBy read 2 (case 0.when)"]}],
+ "bodyLocks":[{"body":0,"lock":0,"reliedOnBy":["keyLocked (vs 0.0)"]}],
+ "selectedIdSources":[{"kind":2,"source":"callerSupplied"}]}
 ```
 
 and for a refused item says where, under which rule family, and what is lacking:
@@ -155,6 +158,52 @@ clears it.
 Where a deed's step is kept where it lands (below), the answer lists it, refused or not:
 `"keptAtLanding":[{"deed":1,"outbox":0,"read":0}]`, and a passing answer names the assumption
 `stepLandsOnlyAtItsVersion`.
+
+## Shipped IR extensions, DAG hash-consing, and `@rust(...)` renames
+
+### Shipped `mithaq-ir 1.0` forms
+
+Beyond the core `kinds` / `arenas` / `deeds` / `others` fields, [`spec/mithaq-ir-1.0.ebnf`](../spec/mithaq-ir-1.0.ebnf) includes these additive constructs (defaulting to empty/`false`/`none` when unused):
+
+| Construct | Field / Form | Purpose |
+|---|---|---|
+| `Design` | `recordBounds: [RecordBound]` | Difference-fragment per-record bounds (`DiffTerm`, `DiffRel`) verified by the pure-Lean solver |
+| `Design` | `groupFolds: [GroupFold]` | Group-level aggregate bounds (`AggregateOp`, `CmpOp`, `FoldOther`) |
+| `Design` | `tombs: [TombDecl]` | Tombed kinds (`tomb` field + `exempt` actor indices for `ExemptDeletesOnlyRefused`) |
+| `Design` | `arenaPredicates: [ArenaPredicate]` | Arena-level predicates backed by `smtChecked(solver, digest)` or `storeAssumed(mechanism)` |
+| `PessimisticPolicy` | `regions: [RegionDecl]` | Parent-owner region declarations (`lockKind`, `lockGranularity`, `targetKind`, `targetKeyField`, `fields`) |
+| `Read` | `proposal: bool = false` | Decision-time candidate read (`"read k" ... " proposal"`) validated at commit (`ProposalCarriedToCommit`) |
+| `GranularitySpec` | `byJoin(field, target, targetField)` | Child grouping pinned through an immutable foreign key to a parent record's immutable target field |
+| `ScanEntry` | `as: "set" \| "value" \| "found"`, `when: Pred?` | Distinguishes set/value/found scan re-checks and attaches branch/decision predicates (`ScanEntry.when`) |
+| `Kind` | `uniques: [[int]]` | Declared composite unique field lists carried on each kind |
+
+### DAG hash-consing constants (`text_ir_core` / `text_ir_gen`)
+
+To keep `.miq` diffs compact and canonical across Rust and `mithaq-check text-ir`, the printer interns repeated sub-values into `%<hash>` definitions using fixed constants (`crates/mithaq-ir/src/text_ir/`):
+
+- `POLY_BASE: u64 = 1099511628211` — polynomial hash multiplier over flat canonical text bytes.
+- `SHARE_MIN_BYTES: usize = 48` — sub-values shorter than 48 flat bytes stay inline rather than creating a DAG node.
+- `SHARE_MIN_USES: usize = 2` — interned nodes referenced at least twice are emitted once as `%name: Type = ...`.
+- `LAYOUT_WRAP_BYTES: usize = 160` — comma-separated lists whose one-line text exceeds 160 bytes wrap one element per line.
+- Reserved negative `slotField` indices: `key = -1`, `matched = -2`, `rank = -3`.
+
+### `@rust(...)` rename table
+
+Where `mithaq-ir` preserves internal Rust names that differ from the EBNF's literature vocabulary, [`spec/mithaq-ir-1.0.ebnf`](../spec/mithaq-ir-1.0.ebnf) maps them explicitly via `@rust(...)`:
+
+| EBNF name | Rust (`mithaq_ir::ir`) | EBNF name | Rust (`mithaq_ir::ir`) |
+|---|---|---|---|
+| `PessimisticLock` | `Claim` (`granularity` → `grouping`, `granule` → `owner`) | `Precondition` / `preconditions` | `Premise` / `premises` |
+| `Deed.locked` | `claimed` | `Deed.validations` / `BeforeMsg.validations` | `notes` |
+| `Deed.dependent` | `staged` | `compensatable` / `outbox` | `before` / `owed` |
+| `Kind.granularities` | `groupings` | `Guard.lockKind` / `ReferenceDecl.stored` | `claim_kind` / `keep` |
+| `PessimisticPolicy.materializers` | `guards` | `Staleness` / `Design.staleness` | `Window` / `windows` |
+| `CostDefaults.confluence` / `*Lock` | `direction` / `*_claim` | `Rest::atCommit` / `Rest::anomaly` | `AtLanding` / `Gap` |
+| `GranularitySpec` / `LockGranule` | `GroupingSpec` / `ClaimOwner` | `ScanCheck` | `ScanAs` (`as` → `as_`) |
+| `OptimisticCheck::versionCas` | `RowCas` | `granuleValidation` / `readSetValidation` | `LeaseCheck` / `ReadsSnapshot` |
+| `ValidationTarget` | `RetestTarget` (`precondition` → `Premise`, `case` → `Kase`, `kase`) | `OptimisticConstraint` | `OptimisticClause` (`readValidation` → `Notes`, `preconditionValidation` → `PredicateCas`) |
+| `StructuralConstraint` | `StructuralClause` (`referenceIntegrity` → `ForeignKey`, `referenceOnWrite` → `Pointer`, `val_note`, `bound_note`) | `Constraint` / `TargetKind` | `Clause` / `KeepKind` (`validation` → `Recheck`) |
+| `DependentOp` / `Dependent` | `PickOp` (`orderStatistic` → `Order`) / `Staged` | `InsertConflict::abort` / `Policy::reject` | `Refuse` / `Refuse` |
 
 ## A step conditioned on a version (`ifVersion`)
 
@@ -212,10 +261,12 @@ them; the checker needs no names. Names travel beside the design:
   is numbered as its deed's whole design.
   - `miq check` reads it to print `deed 2 (book_room)` and `kind 4 (Coupon)` in a refusal.
   - `miq inspect DIR --deed book_room` reads it to find a deed by its name.
-- **`spans.json`:** the export's `spans.json` holds, per design, the Rust source line of each read,
-  lock, precondition and write of each deed, and each deed's traced paths.
-  - `miq check` draws a refusal on those lines.
-  - `miq show` prints the paths.
+- **`spans.json`:** the export's `spans.json` (`SourceMap` in `crates/mithaq-planner/src/spans.rs`) holds `version`, per-design `designs`, per-deed `deeds` (Rust source spans of each read, lock, precondition, and write, plus up to `MAX_PATHS = 64` traced `paths` and a `more` overflow count), `anomalies` (`world.snapshot` tolerances), and `errors` (`ExportError` records for deeds omitted from export):
+  - `M0007`: a write/insert no path reaches whose id source comes from the call (`deed` omitted).
+  - `M0008`: no path commits—including sub-second or lease-violating `#[effect]` bounds (`deed` omitted).
+  - `M0009`: any other export failure (blocks checking until export succeeds).
+  - `M0010`: an outside-kind `#[check]` reading other records that its keeper cannot check when writing the record (`deed` omitted).
+  - `miq check` draws refusals and export errors on those lines; `miq show` prints the paths.
 
 Neither file is part of a design, and `mithaq-check` reads neither.
 

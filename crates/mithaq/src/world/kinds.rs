@@ -40,7 +40,7 @@ impl KindInfo {
 pub trait Kind: Sized + 'static {
     /// The arena whose keeper stores this kind.
     type Arena: Arena;
-    /// What guards its writes: `Free`, or `Through<T>` (a staged kind,).
+    /// What guards its writes (`Free`).
     type Guard: Guard;
     /// The read-only record handle type (`<Kind>Rec`).
     type Rec: FromRef;
@@ -247,7 +247,7 @@ where
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not kept present by a declared reference",
     label = "`follow` asks nothing, so its key must come from a `#[reference]` field",
-    note = "read it with `world.read(K::by_key(..))`, which asks whether it is there"
+    note = "read it with `world.get(K::key(..))`, which asks whether it is there"
 )]
 pub trait Followable<K> {
     fn present(self) -> Key<K, Present>;

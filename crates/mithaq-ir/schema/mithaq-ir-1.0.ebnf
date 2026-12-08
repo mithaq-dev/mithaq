@@ -3,8 +3,8 @@
 
    mithaq-ir 1.0 — the text IR of a Mithaq design: its grammar and its typed bindings.
 
-   This file is the one normative source of the text IR. `lake exe gen-mithaq-ir` (lean/tools/GenTextIr)
-   reads only this file and writes the Lean reader and printer (lean/MithaqCli/TextIrGen.lean) and the
+   This file is the one normative source of the text IR. `lake exe gen-mithaq-ir`
+   reads only this file and writes the checker's reader and printer and the
    Rust printer (spec/generated/text_ir_gen.rs, with its runtime text_ir_core.rs). It first checks that
    every template names each field of its construct exactly once, and that a reader can always choose
    by the next token alone (the grammar is LL(1), section 4). `--emit-plain-ebnf` writes the same

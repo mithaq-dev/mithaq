@@ -14,7 +14,7 @@ use mithaq::prelude::*;
 #[store(keeper = postgres)]
 pub struct Records;
 
-#[derive(Stored, Clone, Debug, PartialEq, Eq)]
+#[derive(Stored, Clone, Debug, PartialEq, Eq)] #[stored(key)]
 pub struct RoomId(pub String);
 
 /// `rooms`: at most one is marked.

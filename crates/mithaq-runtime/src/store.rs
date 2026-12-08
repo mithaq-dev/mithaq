@@ -11,7 +11,111 @@ use crate::fast::Inputs;
 use crate::landing::{Model, SlotSrc};
 use mithaq::*; use mithaq::inspect::*;
 use mithaq_planner::Compiled;
+use std::collections::HashMap;
+use std::future::Future;
+use std::rc::Rc;
 use std::sync::Arc;
+
+/// `Send`-safe record field map (`Arc` counterpart of [`mithaq::inspect::RecVals`]).
+pub type SendRec = Arc<HashMap<String, Value>>;
+
+/// Converts a single-thread [`RecVals`] into a [`SendRec`].
+pub fn to_send_rec(r: &RecVals) -> SendRec {
+    Arc::new((**r).clone())
+}
+
+/// Converts a [`SendRec`] into a single-thread [`RecVals`].
+pub fn from_send_rec(r: &SendRec) -> RecVals {
+    Rc::new((**r).clone())
+}
+
+/// Builds a [`SendRec`] from an outside store adapter's [`crate::outside::Fields`].
+pub fn as_send_rec(fields: crate::outside::Fields) -> SendRec {
+    Arc::new(fields.into_iter().collect())
+}
+
+/// `Send`-safe counterpart of [`mithaq::inspect::CSnap`] held across `.await` points.
+#[derive(Default, Clone)]
+pub struct SendCSnap {
+    pub recs: HashMap<(&'static str, Vec<Value>), Option<SendRec>>,
+    pub sites: HashMap<String, (Arc<Vec<SendRec>>, Vec<(String, bool)>)>,
+    pub sels: HashMap<String, Arc<Vec<SendRec>>>,
+    pub aggs: HashMap<String, Arc<Vec<(String, Value)>>>,
+}
+
+impl SendCSnap {
+    /// Materializes a [`CSnap`] for synchronous concrete execution.
+    pub fn to_csnap(&self) -> CSnap {
+        CSnap {
+            recs: self.recs.iter().map(|(k, v)| (k.clone(), v.as_ref().map(from_send_rec))).collect(),
+            sites: self.sites.iter().map(|(k, (rows, ord))| (k.clone(), (Rc::new(rows.iter().map(from_send_rec).collect()), ord.clone()))).collect(),
+            sels: self.sels.iter().map(|(k, rows)| (k.clone(), Rc::new(rows.iter().map(from_send_rec).collect()))).collect(),
+            aggs: self.aggs.iter().map(|(k, v)| (k.clone(), Rc::new((**v).clone()))).collect(),
+        }
+    }
+
+    /// Captures a [`CSnap`] into a `Send`-safe [`SendCSnap`].
+    pub fn from_csnap(c: &CSnap) -> Self {
+        Self {
+            recs: c.recs.iter().map(|(k, v)| (k.clone(), v.as_ref().map(to_send_rec))).collect(),
+            sites: c.sites.iter().map(|(k, (rows, ord))| (k.clone(), (Arc::new(rows.iter().map(to_send_rec).collect()), ord.clone()))).collect(),
+            sels: c.sels.iter().map(|(k, rows)| (k.clone(), Arc::new(rows.iter().map(to_send_rec).collect()))).collect(),
+            aggs: c.aggs.iter().map(|(k, v)| (k.clone(), Arc::new((**v).clone()))).collect(),
+        }
+    }
+
+    /// Inserts a record keyed by `kind`'s key fields.
+    pub fn put_rec(&mut self, kind: &'static KindInfo, r: &SendRec) {
+        let kv: Vec<Value> = kind.key.iter().map(|c| r.get(*c).cloned().unwrap_or(Value::Null)).collect();
+        self.recs.insert((kind.name, kv), Some(r.clone()));
+    }
+
+    /// Converts this concrete snapshot into a [`SendSnapshot`] for the symbolic fallback.
+    pub fn to_send_snapshot(&self) -> SendSnapshot {
+        let mut s = SendSnapshot::default();
+        for ((kind, kv), v) in &self.recs {
+            if let Some(info) = kind_info(kind) {
+                let pairs: Vec<(String, Value)> = info.key.iter().map(|k| k.to_string()).zip(kv.iter().cloned()).collect();
+                s.recs.insert((kind.to_string(), key_text(&pairs)), v.clone());
+            }
+        }
+        for (sig, rows) in &self.sels {
+            s.sels.insert(sig.clone(), (**rows).clone());
+        }
+        for (site, figs) in &self.aggs {
+            s.aggs.insert(site.clone(), figs.clone());
+        }
+        s
+    }
+}
+
+/// `Send`-safe counterpart of [`mithaq::inspect::Snapshot`] held across `.await` points.
+#[derive(Default, Clone, Debug)]
+pub struct SendSnapshot {
+    pub recs: HashMap<(String, String), Option<SendRec>>,
+    pub sels: HashMap<String, Vec<SendRec>>,
+    pub aggs: HashMap<String, Arc<Vec<(String, Value)>>>,
+}
+
+impl SendSnapshot {
+    /// Materializes a [`Snapshot`] for synchronous symbolic execution.
+    pub fn to_snapshot(&self) -> Snapshot {
+        Snapshot {
+            recs: self.recs.iter().map(|(k, v)| (k.clone(), v.as_ref().map(from_send_rec))).collect(),
+            sels: self.sels.iter().map(|(k, rows)| (k.clone(), rows.iter().map(from_send_rec).collect())).collect(),
+            aggs: self.aggs.iter().map(|(k, v)| (k.clone(), Rc::new((**v).clone()))).collect(),
+        }
+    }
+
+    /// Captures a [`Snapshot`] into a `Send`-safe [`SendSnapshot`].
+    pub fn from_snapshot(s: &Snapshot) -> Self {
+        Self {
+            recs: s.recs.iter().map(|(k, v)| (k.clone(), v.as_ref().map(to_send_rec))).collect(),
+            sels: s.sels.iter().map(|(k, rows)| (k.clone(), rows.iter().map(to_send_rec).collect())).collect(),
+            aggs: s.aggs.iter().map(|(k, v)| (k.clone(), Arc::new((**v).clone()))).collect(),
+        }
+    }
+}
 
 /// Why a landing did not land, in the runtime's terms.
 pub struct Failure {
@@ -26,6 +130,8 @@ pub struct Failure {
     pub retry: bool,
     /// A guarantee's clause refused, with its code.
     pub clause: Option<String>,
+    /// Structured metadata for the underlying store error when available.
+    pub detail: Option<crate::app::FaultDetail>,
 }
 
 /// A landing built for one request (no compiled form for its shape).
@@ -38,13 +144,13 @@ pub struct Built<B> {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Store: Sized + 'static {
+pub trait Store: Send + Sized + 'static {
     /// The store's read plan for a deed, compiled once from its traced paths.
     type Reads: Send + Sync + 'static;
     /// A landing compiled for one path and one order of its values.
     type Landing: Send + Sync + 'static;
     /// A landing bound to one request's values, ready to send.
-    type Call: Clone;
+    type Call: Clone + Send + Sync;
 
     /// Round trips spent so far on this handle, and those spent preparing.
     fn trips(&self) -> u64;
@@ -66,16 +172,16 @@ pub trait Store: Sized + 'static {
 
     /// The plan's round: its reads bound to the request's values, sent, merged into `snap`.
     /// `Err`: a fault.
-    async fn read_plan(&mut self, reads: &Self::Reads, ins: &Inputs, snap: &mut CSnap, st: &mut Stats, db_us: &mut u64) -> Result<(), String>;
+    fn read_plan(&mut self, reads: &Self::Reads, ins: &Inputs, snap: &mut SendCSnap, st: &mut Stats, db_us: &mut u64) -> impl Future<Output = Result<(), String>> + Send;
     /// The reads a run missed, in this store, fetched in one round and merged. `again`: every read
     /// of the earlier rounds (the plan's, and the misses fetched before), sent again in the same
     /// round, and this store's records in `snap` rebuilt from this round alone: a request's reads
     /// are one moment (the round's snapshot), whatever number of rounds it took.
-    async fn fetch(&mut self, cx: &Cx, misses: &[Miss], again: Option<(&Self::Reads, &Inputs, &[Miss])>, snap: &mut CSnap, st: &mut Stats, db_us: &mut u64) -> Result<(), String>;
+    fn fetch(&mut self, cx: &Cx, misses: &[Miss], again: Option<(&Self::Reads, &Inputs, &[Miss])>, snap: &mut SendCSnap, st: &mut Stats, db_us: &mut u64) -> impl Future<Output = Result<(), String>> + Send;
     /// A selection over another keeper's records whose test this store answers.
-    async fn cross(&mut self, cx: &Cx, arena: &str, sel: &SelRef, snap: &mut CSnap, st: &mut Stats) -> Result<(), String>;
+    fn cross(&mut self, cx: &Cx, arena: &str, sel: &SelRef, snap: &mut SendCSnap, st: &mut Stats) -> impl Future<Output = Result<(), String>> + Send;
     /// The reads a symbolic run of the request missed, fetched in its form (`false`: none sent).
-    async fn fetch_symbolic(&mut self, cx: &Cx, deed: &str, misses: &[Miss], snap: &mut Snapshot) -> bool;
+    fn fetch_symbolic(&mut self, cx: &Cx, deed: &str, misses: &[Miss], snap: &mut SendSnapshot) -> impl Future<Output = bool> + Send;
 
     /// A landing for this model's path and the order of its values (`Err`: the landing itself
     /// cannot be built; `None`: its shape depends on its values beyond their order).
@@ -87,29 +193,43 @@ pub trait Store: Sized + 'static {
     fn landing_info(l: &Self::Landing) -> (Vec<String>, String, usize);
     /// A landing built for this request's model alone.
     fn build_landing(cx: &Cx, deed: &str, m: (&[Asked], &[LockRef], &[W])) -> Result<Built<Self::Call>, String>;
-    /// The landing's text for a model (the soundness check compares two).
-    fn landing_text(cx: &Cx, deed: &str, m: (&[Asked], &[LockRef], &[W])) -> Result<String, String>;
     /// The soundness check: the call is the one built for this model (`Err`: what differs).
     fn verify(cx: &Cx, deed: &str, m: (&[Asked], &[LockRef], &[W]), call: &Self::Call) -> Result<(), String>;
     /// How a call is shown: its creation and its call with values.
     fn shown(call: &Self::Call) -> (String, String);
-    /// The call as the store can run it again (the scan detector), where kept.
-    fn replay_landing(_call: &Self::Call) -> Option<String> {
-        None
-    }
     /// Send the landing (its own transaction).
-    async fn land(&mut self, call: &Self::Call) -> Result<(), Failure>;
+    fn land(&mut self, call: &Self::Call) -> impl Future<Output = Result<(), Failure>> + Send;
 
     /// The store's engine for what the plain run does not take: a retry after a conflict (the
     /// landing's locks taken before reading again), the strategies other than `Planned`.
-    async fn engine<D: Deed>(&mut self, cx: &Cx, req: &D::Req, strat: Strategy) -> (Stats, Option<Result<D::Answer, D::Rejection>>);
+    async fn engine_with<D: Deed, Q: crate::cx::ReqSource<D>, M: crate::cx::OutcomeMode<D>>(
+        &mut self,
+        cx: &Cx,
+        req: &Q,
+        strat: Strategy,
+    ) -> (Stats, Option<Result<M::Ok, M::Err>>);
+
+    /// Convenience wrapper over [`Store::engine_with`] for a direct `&D::Req` and typed outcome.
+    async fn engine<D: Deed>(&mut self, cx: &Cx, req: &D::Req, strat: Strategy) -> (Stats, Option<Result<D::Answer, D::Rejection>>) {
+        self.engine_with::<D, crate::cx::DirectReq<'_, D>, crate::cx::TypedOutcome>(cx, &crate::cx::DirectReq(req), strat).await
+    }
 
     /// The retry after the plain run's landing failed: the engine, told so (a store that learns its
     /// hot keys counts the conflict on the keys that landing locks). `prior`: the conflicts the
     /// attempts before this retry met (its stats start with them, so a conflict the engine counts
     /// to its cap — a second `lock timeout` — counts the earlier attempt's too).
-    async fn retry<D: Deed>(&mut self, cx: &Cx, req: &D::Req, _prior: &[String]) -> (Stats, Option<Result<D::Answer, D::Rejection>>) {
-        self.engine::<D>(cx, req, Strategy::Planned).await
+    async fn retry_with<D: Deed, Q: crate::cx::ReqSource<D>, M: crate::cx::OutcomeMode<D>>(
+        &mut self,
+        cx: &Cx,
+        req: &Q,
+        _prior: &[String],
+    ) -> (Stats, Option<Result<M::Ok, M::Err>>) {
+        self.engine_with::<D, Q, M>(cx, req, Strategy::Planned).await
+    }
+
+    /// Convenience wrapper over [`Store::retry_with`] for a direct `&D::Req` and typed outcome.
+    async fn retry<D: Deed>(&mut self, cx: &Cx, req: &D::Req, prior: &[String]) -> (Stats, Option<Result<D::Answer, D::Rejection>>) {
+        self.retry_with::<D, crate::cx::DirectReq<'_, D>, crate::cx::TypedOutcome>(cx, &crate::cx::DirectReq(req), prior).await
     }
 
     /// A request one of whose keys is hot (its landings kept failing on it lately): it starts in
@@ -119,16 +239,14 @@ pub trait Store: Sized + 'static {
     }
 
     /// A request's reads end: the transaction they shared is committed.
-    async fn end_reads(&mut self) {}
+    fn end_reads(&mut self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 
-    /// Which of a request's landing locks its request alone names (keys that can be locked before
-    /// the reads), for the report.
-    fn learn_keys(_cx: &Cx, _deed: &str, _ins: &Inputs, _m: (&[Asked], &[LockRef], &[W])) {}
-
-    /// The arena's answers store: the row stored under (caller, key), its fingerprint and answer,
-    /// whatever its expiry. A store keeping no answers says so.
-    async fn answer_of(&mut self, _caller: &str, _key: &str) -> Result<Option<(Vec<u8>, crate::keyed::StoredAnswer)>, String> {
-        Err("this store keeps no answers".into())
+    /// The arena's answers store: the active (unexpired at `now`, epoch microseconds) row stored
+    /// under `(caller, key)`, its fingerprint and answer. A store keeping no answers says so.
+    fn answer_of(&mut self, _caller: &str, _key: &str, _now: i64) -> impl Future<Output = Result<Option<(Vec<u8>, crate::keyed::StoredAnswer)>, String>> + Send {
+        async { Err("this store keeps no answers".into()) }
     }
     /// The keyed request this handle runs (its key, fingerprint, instant); `None` once it ends.
     fn set_key(&mut self, _k: Option<crate::keyed::KeyCtx>) {}
@@ -143,8 +261,8 @@ pub trait Store: Sized + 'static {
     }
     /// A refusal, or an answer that lands nothing, stored on its own (its only commit): `false`
     /// where the key holds a row already.
-    async fn keep_answer(&mut self, _row: &crate::keyed::AnswerRow) -> Result<bool, String> {
-        Err("this store keeps no answers".into())
+    fn keep_answer(&mut self, _row: &crate::keyed::AnswerRow) -> impl Future<Output = Result<bool, String>> + Send {
+        async { Err("this store keeps no answers".into()) }
     }
 
     /// What this store's profiler offers (`deed profile`); a store that can't says so.

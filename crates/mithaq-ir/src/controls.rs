@@ -25,19 +25,24 @@ fn retain_claims(d: &mut Deed, keep: fn(&Claim) -> bool) {
 }
 
 /// Whether kind `k` appears anywhere in the deed outside its protections (a read, an inline query, a
-/// write, a case, an outbox entry ...). Searched in the wire form, so every `"kind"` the deed names
-/// counts: it over-counts (keeps a control) rather than miss a read.
+/// write, a case, an outbox entry ...).
 fn touches_kind(d: &Deed, k: crate::ir::KindId) -> bool {
-    fn walk(v: &serde_json::Value, k: i64) -> bool {
-        match v {
-            serde_json::Value::Object(m) => m.iter().any(|(key, x)| (key.ends_with("kind") || key.ends_with("Kind")) && x.as_i64() == Some(k) || walk(x, k)),
-            serde_json::Value::Array(xs) => xs.iter().any(|x| walk(x, k)),
-            _ => false,
+    use crate::visit::{walk_deed, Visit};
+    struct Finder {
+        target: crate::ir::KindId,
+        found: bool,
+    }
+    impl Visit for Finder {
+        fn visit_deed_protections(&mut self, _: &crate::ir::DeedProtections) {}
+        fn visit_kind_id(&mut self, kind: crate::ir::KindId) {
+            if kind == self.target {
+                self.found = true;
+            }
         }
     }
-    let mut bare = d.clone();
-    bare.protections = Default::default();
-    serde_json::to_value(&bare).is_ok_and(|v| walk(&v, k as i64))
+    let mut f = Finder { target: k, found: false };
+    walk_deed(&mut f, d);
+    f.found
 }
 
 /// One negative control: a copy of the design with `label`'s feature of deed `deed` removed, and the
@@ -338,56 +343,169 @@ pub fn audit_control(base: &Design, ctrl: &ControlCase) -> Result<(), String> {
     }
 
     // Everything PARTS does not name, so a mutation cannot hide outside the compared parts.
+    // Destructure Design, Arena, and Deed exhaustively so any new field added to the IR is a
+    // compile error here until explicitly classified.
+    let Design {
+        time: b_time,
+        clock: b_clock,
+        kinds: _,
+        arenas: b_arenas,
+        deeds: b_deeds,
+        others: _,
+        pessimistic: b_pessimistic,
+        written: b_written,
+        payload: b_payload,
+        references: b_references,
+        machines: b_machines,
+        ties: b_ties,
+        deadlines: b_deadlines,
+        timed_ties: b_timed_ties,
+        endings: b_endings,
+        windows: _,
+        compared: b_compared,
+        sagas: b_sagas,
+        tombs: b_tombs,
+        record_bounds: b_record_bounds,
+        group_folds: b_group_folds,
+        arena_predicates: b_arena_predicates,
+    } = base;
+    let Design {
+        time: c_time,
+        clock: c_clock,
+        kinds: _,
+        arenas: c_arenas,
+        deeds: c_deeds,
+        others: _,
+        pessimistic: c_pessimistic,
+        written: c_written,
+        payload: c_payload,
+        references: c_references,
+        machines: c_machines,
+        ties: c_ties,
+        deadlines: c_deadlines,
+        timed_ties: c_timed_ties,
+        endings: c_endings,
+        windows: _,
+        compared: c_compared,
+        sagas: c_sagas,
+        tombs: c_tombs,
+        record_bounds: c_record_bounds,
+        group_folds: c_group_folds,
+        arena_predicates: c_arena_predicates,
+    } = &ctrl.design;
+
     let mut hidden: Vec<&'static str> = Vec::new();
-    if base.time != ctrl.design.time || base.clock != ctrl.design.clock {
+    if b_time != c_time || b_clock != c_clock {
         hidden.push("time/clock");
     }
-    if base.arenas.len() != ctrl.design.arenas.len()
-        || base
-            .arenas
-            .iter()
-            .zip(&ctrl.design.arenas)
-            .any(|(x, y)| (x.arena, x.readable, x.owed) != (y.arena, y.readable, y.owed))
+    if b_arenas.len() != c_arenas.len()
+        || b_arenas.iter().zip(c_arenas).any(|(x, y)| {
+            let crate::ir::Arena { arena: xa, readable: xr, required: _, runs: _, owed: xo, answers: xans } = x;
+            let crate::ir::Arena { arena: ya, readable: yr, required: _, runs: _, owed: yo, answers: yans } = y;
+            (xa, xr, xo, xans) != (ya, yr, yo, yans)
+        })
     {
         hidden.push("arenas");
     }
-    if base.pessimistic != ctrl.design.pessimistic {
+    if b_pessimistic != c_pessimistic {
         hidden.push("pessimistic policy");
     }
-    if base.written != ctrl.design.written {
+    if b_written != c_written {
         hidden.push("written");
     }
-    if base.payload != ctrl.design.payload {
+    if b_payload != c_payload {
         hidden.push("payload declarations");
     }
-    if base.references != ctrl.design.references {
+    if b_references != c_references {
         hidden.push("references");
     }
-    if base.machines != ctrl.design.machines {
+    if b_machines != c_machines {
         hidden.push("machines");
     }
-    if base.ties != ctrl.design.ties {
+    if b_ties != c_ties {
         hidden.push("ties");
     }
-    if base.deadlines != ctrl.design.deadlines {
+    if b_deadlines != c_deadlines {
         hidden.push("deadlines");
     }
-    if base.timed_ties != ctrl.design.timed_ties {
+    if b_timed_ties != c_timed_ties {
         hidden.push("timed ties");
     }
-    if base.endings != ctrl.design.endings {
+    if b_endings != c_endings {
         hidden.push("endings");
     }
-    if base.compared != ctrl.design.compared {
+    if b_compared != c_compared {
         hidden.push("compared");
     }
-    if b.permission != c.permission || b.claimed != c.claimed || b.decides_in != c.decides_in {
+    if b_sagas != c_sagas {
+        hidden.push("sagas");
+    }
+    if b_tombs != c_tombs {
+        hidden.push("tombs");
+    }
+    if b_record_bounds != c_record_bounds {
+        hidden.push("record bounds");
+    }
+    if b_group_folds != c_group_folds {
+        hidden.push("group folds");
+    }
+    if b_arena_predicates != c_arena_predicates {
+        hidden.push("arena predicates");
+    }
+    let Deed {
+        permission: b_perm,
+        claimed: b_claimed,
+        decides_in: b_decides_in,
+        protections: _,
+        reads: _,
+        premises: _,
+        writes: _,
+        payload: _,
+        notes: b_notes,
+        staged: _,
+        cases: _,
+        before: _,
+        owed: _,
+        marks: _,
+        sagas: b_deed_sagas,
+        ends: b_ends,
+        key: b_key,
+    } = b;
+    let Deed {
+        permission: c_perm,
+        claimed: c_claimed,
+        decides_in: c_decides_in,
+        protections: _,
+        reads: _,
+        premises: _,
+        writes: _,
+        payload: _,
+        notes: c_notes,
+        staged: _,
+        cases: _,
+        before: _,
+        owed: _,
+        marks: _,
+        sagas: c_deed_sagas,
+        ends: c_ends,
+        key: c_key,
+    } = c;
+    if b_perm != c_perm || b_claimed != c_claimed || b_decides_in != c_decides_in {
         hidden.push("deed header");
     }
-    if b.notes != c.notes {
+    if b_notes != c_notes {
         hidden.push("notes");
     }
-    if base.deeds.len() != ctrl.design.deeds.len() || base.deeds.iter().zip(&ctrl.design.deeds).enumerate().any(|(k, (x, y))| k != j && x != y) {
+    if b_deed_sagas != c_deed_sagas {
+        hidden.push("deed sagas");
+    }
+    if b_ends != c_ends {
+        hidden.push("deed ends");
+    }
+    if b_key != c_key {
+        hidden.push("deed key");
+    }
+    if b_deeds.len() != c_deeds.len() || b_deeds.iter().zip(c_deeds).enumerate().any(|(k, (x, y))| k != j && x != y) {
         hidden.push("other deeds");
     }
     if !hidden.is_empty() {

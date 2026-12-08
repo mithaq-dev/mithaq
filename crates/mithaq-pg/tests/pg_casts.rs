@@ -278,3 +278,281 @@ async fn rows(db: &tokio_postgres::Client) -> Vec<(String, String, String, Optio
         .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
         .collect()
 }
+
+// ------------------------------------------------------------------ Ty::Enum + String text newtype + uuid::Uuid
+
+mod mood_board {
+    use super::*;
+
+    #[store(keeper = postgres)]
+    pub struct MoodBoard;
+
+    #[derive(Stored, Clone, Copy, Debug, PartialEq, Eq)]
+    #[stored(fresh)]
+    pub struct NoteId(pub uuid::Uuid);
+
+    #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+    #[stored(key)]
+    pub struct ExtKey(pub String);
+
+    /// Plain `String` newtype without `#[stored(key)]` — defaults to `Ty::Text`, NOT `::uuid`.
+    #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+    pub struct FolderName(pub String);
+
+    #[derive(Finite, Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Mood {
+        Calm,
+        Busy,
+    }
+
+    #[kind(in = MoodBoard, stored_as = "mood_notes", ids = fresh)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct MoodNote {
+        #[key]
+        pub id: NoteId,
+        pub owner_id: uuid::Uuid,
+        pub ext_key: ExtKey,
+        pub folder_name: FolderName,
+        pub mood: Mood,
+        pub prev_mood: Option<Mood>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Rejection)]
+    pub enum Refuse {
+        NotFound,
+        WrongMood,
+    }
+
+    #[derive(Request)]
+    pub struct CreateNote {
+        pub id: NoteId,
+        pub owner_id: uuid::Uuid,
+        pub ext_key: ExtKey,
+        pub folder_name: FolderName,
+        pub mood: Mood,
+    }
+
+    #[deed]
+    pub fn create_note(world: &World<MoodBoard>, req: CreateNote) -> Result<(), Refuse> {
+        world.insert(
+            MoodNote::new()
+                .id(req.id)
+                .owner_id(req.owner_id)
+                .ext_key(req.ext_key)
+                .folder_name(req.folder_name)
+                .mood(req.mood),
+        );
+        Ok(())
+    }
+
+    #[derive(Request)]
+    pub struct SetMood {
+        pub id: NoteId,
+        pub mood: Mood,
+    }
+
+    #[deed]
+    pub fn set_mood(world: &World<MoodBoard>, req: SetMood) -> Result<(), Refuse> {
+        let note = world.require(MoodNote::key(req.id), Refuse::NotFound)?;
+        let prev = note.mood;
+        world.update(note, |n| {
+            n.prev_mood.set(Some(prev));
+            n.mood.set(req.mood);
+        });
+        Ok(())
+    }
+
+    #[derive(Request)]
+    pub struct CheckMood {
+        pub id: NoteId,
+        pub expected_mood: Mood,
+        pub expected_folder: FolderName,
+    }
+
+    #[derive(Answer, Debug, PartialEq, Eq)]
+    pub struct NoteSummary {
+        pub owner_id: uuid::Uuid,
+        pub folder_name: FolderName,
+        pub mood: Mood,
+    }
+
+    #[deed]
+    pub fn check_mood(world: &World<MoodBoard>, req: CheckMood) -> Result<NoteSummary, Refuse> {
+        let note = world.require(MoodNote::key(req.id), Refuse::NotFound)?;
+        world.ensure(note.mood == req.expected_mood, Refuse::WrongMood)?;
+        let hits = world.get(MoodNote::filter(|n| {
+            n.mood == req.expected_mood && n.folder_name == req.expected_folder
+        }));
+        world.ensure(!hits.is_empty(), Refuse::NotFound)?;
+        Ok(rec!(NoteSummary {
+            owner_id: note.owner_id,
+            folder_name: note.folder_name,
+            mood: note.mood,
+        }))
+    }
+
+    app! {
+        pub MoodBoard {
+            kinds: [MoodNote],
+            deeds: [create_note, set_mood, check_mood],
+        }
+    }
+
+    pub const SCHEMA: &str = "
+CREATE TYPE mood AS ENUM ('calm', 'busy');
+CREATE TABLE mood_notes (
+  id uuid PRIMARY KEY,
+  owner_id uuid NOT NULL,
+  ext_key uuid NOT NULL,
+  folder_name text NOT NULL,
+  mood mood NOT NULL,
+  prev_mood mood
+);";
+}
+
+#[test]
+fn finite_enum_custom_pg_enum_and_text_uuid_newtypes_on_postgres() {
+    if std::process::Command::new("initdb").arg("--version").output().is_err() {
+        eprintln!("skipped: initdb is not on PATH");
+        return;
+    }
+    let root = relative(&Path::new(env!("CARGO_TARGET_TMPDIR")).join("pg-casts-enum-uuid"));
+    let _ = std::fs::remove_dir_all(&root);
+    let pg = Pg::start(&root, mithaq_pg::pg_process::free_port(), false);
+    let result = std::panic::catch_unwind(|| {
+        pg.fresh_db("enum_uuid", mood_board::SCHEMA);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(enum_uuid_scenario(&pg.url("enum_uuid")));
+    });
+    pg.stop();
+    let _ = std::fs::remove_dir_all(&root);
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
+}
+
+async fn enum_uuid_scenario(url: &str) {
+    use mood_board::*;
+
+    let (db, conn) = tokio_postgres::connect(url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(conn);
+
+    // 1. Standard `connect()` with zero manual `CAST_COLUMNS`: auto-detects `::mood` cast.
+    let admin_pool = Pool::new(url, Duration::ZERO);
+    let app = MoodBoard::connect(admin_pool.clone())
+        .await
+        .expect("connect MoodBoard");
+
+    let n1 = NoteId(uuid::Uuid::parse_str("10000000-0000-4000-8000-000000000001").unwrap());
+    let owner = uuid::Uuid::parse_str("20000000-0000-4000-8000-000000000001").unwrap();
+    let ext = ExtKey("30000000-0000-4000-8000-000000000001".into());
+    let folder = FolderName("Biology & Chemistry #1 (not a UUID)".into());
+
+    assert_eq!(
+        app.run(
+            create_note,
+            CreateNote {
+                id: n1,
+                owner_id: owner,
+                ext_key: ext.clone(),
+                folder_name: folder.clone(),
+                mood: Mood::Calm,
+            },
+        )
+        .await
+        .expect("insert enum + text newtype + uuid"),
+        Ok(())
+    );
+    assert_eq!(
+        app.run(set_mood, SetMood { id: n1, mood: Mood::Busy })
+            .await
+            .expect("update enum"),
+        Ok(())
+    );
+    let summary = app
+        .run(
+            check_mood,
+            CheckMood {
+                id: n1,
+                expected_mood: Mood::Busy,
+                expected_folder: folder.clone(),
+            },
+        )
+        .await
+        .expect("read + filter enum")
+        .expect("matched note");
+    assert_eq!(
+        summary,
+        NoteSummary {
+            owner_id: owner,
+            folder_name: folder.clone(),
+            mood: Mood::Busy,
+        }
+    );
+
+    // 2. Online `emit_sql_for_pool` + `Connect::no_ddl()` under a least-privilege role.
+    let ddl = MoodBoard::emit_sql_for_pool(&admin_pool)
+        .await
+        .expect("emit_sql_for_pool");
+    db.batch_execute(&ddl).await.expect("apply emitted DDL");
+    db.batch_execute(
+        "REVOKE CREATE ON SCHEMA public FROM PUBLIC;\
+         CREATE ROLE mood_app_user LOGIN PASSWORD 'pw';\
+         GRANT USAGE ON SCHEMA public TO mood_app_user;\
+         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO mood_app_user;\
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO mood_app_user;",
+    )
+    .await
+    .expect("create restricted role");
+
+    let low_url = url.replace("user=mithaq", "user=mood_app_user password=pw");
+    assert!(low_url.contains("user=mood_app_user"), "unexpected pg url: {url}");
+    let (low_c, low_bg) = tokio_postgres::connect(&low_url, tokio_postgres::NoTls).await.expect("low connect");
+    tokio::spawn(low_bg);
+    let low_user: String = low_c.query_one("SELECT current_user::text", &[]).await.unwrap().get(0);
+    assert_eq!(low_user, "mood_app_user");
+    let low_app = MoodBoard::connect(Pool::connect(&low_url).expect("low pool"))
+        .no_ddl()
+        .await
+        .expect("connect MoodBoard with no_ddl under restricted role");
+
+    let n2 = NoteId(uuid::Uuid::parse_str("10000000-0000-4000-8000-000000000002").unwrap());
+    let folder2 = FolderName("Physics — Mechanics".into());
+    assert_eq!(
+        low_app
+            .run(
+                create_note,
+                CreateNote {
+                    id: n2,
+                    owner_id: owner,
+                    ext_key: ext,
+                    folder_name: folder2.clone(),
+                    mood: Mood::Calm,
+                },
+            )
+            .await
+            .expect("no_ddl insert enum"),
+        Ok(())
+    );
+    assert_eq!(
+        low_app
+            .run(set_mood, SetMood { id: n2, mood: Mood::Busy })
+            .await
+            .expect("no_ddl update enum"),
+        Ok(())
+    );
+    let s2 = low_app
+        .run(
+            check_mood,
+            CheckMood {
+                id: n2,
+                expected_mood: Mood::Busy,
+                expected_folder: folder2.clone(),
+            },
+        )
+        .await
+        .expect("no_ddl check enum")
+        .expect("matched note 2");
+    assert_eq!(s2.mood, Mood::Busy);
+    assert_eq!(s2.folder_name, folder2);
+}

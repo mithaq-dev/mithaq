@@ -11,7 +11,7 @@ pub struct SiteWrite {
     pub mark: bool,
 }
 
-/// A `world.write(..)` site, listed by `#[deed]` / `#[deed_part]` from the tokens.
+/// A `world.write(..)` site, listed by `#[deed]` / `#[deed_fn]` from the tokens.
 #[derive(Debug)]
 #[allow(missing_docs)]
 pub struct Site {

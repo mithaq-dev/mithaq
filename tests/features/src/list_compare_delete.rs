@@ -9,15 +9,15 @@
 //! and (2, 7) is held before its commit; `mark_notice` gives notice 2 the mark 9 and commits; the
 //! round then deletes notice 1 and leaves notice 2, whose mark is no longer the line's.
 //!
-//! `clear_in_loop` is the same rule written as a loop over the list with one `delete` per line.
-//! It passes too and exports as the same write.
+//! `clear_lines` borrows the list (`for line in req.lines.iter()`); `clear_in_loop` consumes it
+//! (`for line in req.lines`). Both pass and export as the same conditional delete.
 
 use mithaq::prelude::*;
 
 #[store(keeper = postgres)]
 pub struct Records;
 
-#[derive(Stored, Clone, Debug, PartialEq, Eq)]
+#[derive(Stored, Clone, Debug, PartialEq, Eq)] #[stored(key)]
 pub struct NoticeId(pub String);
 
 /// `notices`.
@@ -50,13 +50,13 @@ pub struct ClearLines {
 
 #[deed]
 pub fn clear_lines(world: &World<Records>, req: ClearLines) -> Result<(), Refuse> {
-    for line in req.lines {
+    for line in req.lines.iter() {
         world.delete(Notice::filter(|n| n.id == line.notice && n.mark == line.mark));
     }
     Ok(())
 }
 
-/// The same rule as a loop: one `delete` per line.
+/// The same rule consuming `req.lines` via `IntoIterator`.
 #[derive(Request)]
 pub struct ClearInLoop {
     pub lines: Vec<Line>,

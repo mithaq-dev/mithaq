@@ -150,8 +150,9 @@ pub use mithaq_macros::{
 };
 
 pub use handles::{
-    All, Assign, Direct, FreeTarget, Get, Group, Grouped, Held, KindView, LockShared, Many, One,
-    Owned, OwnedSel, Pinned, Query, Rec, Sel, Target, Whole, WrittenAsAWhole,
+    All, Assign, Direct, ExclusiveLock, FreeTarget, Get, Group, Grouped, Held, KindView, LockMode,
+    LockShared, Many, One, Owned, OwnedSel, Pinned, Query, Rec, Sel, SharedLock, SharedPinned,
+    Target, Whole, WrittenAsAWhole,
 };
 pub use items::Items;
 pub use model::Value;
@@ -169,8 +170,8 @@ pub use table::with_run;
 pub use val::{lit, CaseVal, Cond, IntoOptVal, IntoVal, OptValExt, Val};
 pub use values::Finite;
 pub use world::{
-    Arena, Deed, Isolation, IsolationError, IsolationViolation, Kind, KindOps, Never, RefPolicy,
-    Rejection, StoredBy, World,
+    Arena, Deed, Isolation, IsolationError, IsolationViolation, Kind, KindOps, Named, Never,
+    RefPolicy, Rejection, StoredBy, World,
 };
 
 /// Advanced outbox, saga, state-machine, pool, and fencing-relay hooks.
@@ -277,13 +278,13 @@ pub mod __private {
         Stored, SumOf, Ty, Val as KitVal,
     };
     pub use crate::world::{
-        __marked, __same_field, any_arena, by_key, declare_dependent, declare_ids, declare_marked,
-        declare_relays, delete, delete_all, delete_each, delete_where, dependent_through,
+        __marked, __same_field, by_key, declare_dependent, declare_ids, declare_marked,
+        declare_relays, delete, delete_all, delete_each, delete_where,
         few_valued, insert, insert_all, insert_or_nothing, key_of_rec, marked, outside_domain, put,
         register, replace_all, select, send, set_on, set_or_insert,
-        set_or_insert_all, token_queue, whole, Children, CommitsIn, Constraint, DeedRequest, Free,
-        FromRef, HasGranule, Ids, KindInfo, LockedThrough, MarkPolicy, Of, OnMark, RecRef,
-        Select, SetSpec, Site, SiteWrite, Source, StoredBy, Through, ToleratedAnomaly,
+        set_or_insert_all, token_queue, whole, CommitsIn, Constraint, DeedRequest, Free,
+        FromRef, Ids, KindInfo, MarkPolicy, OnMark, RecRef,
+        Select, SetSpec, Site, SiteWrite, Source, StoredBy, ToleratedAnomaly,
         UNIQUE_KEY, UNSET,
     };
 }
@@ -317,16 +318,16 @@ pub mod inspect {
         Int, Key, List as KitList, Raw, Remap, Stored as KitStored, Text, Ty,
     };
     pub use crate::world::{
-        aggregate_of, anomaly_for, any_arena, check_constraint, count, declare_dependent,
+        aggregate_of, anomaly_for, check_constraint, count, declare_dependent,
         declare_ids, declare_ref_policy, declared_fold_fields, declared_id_sources, declared_ids,
-        declared_ref_policies, dependent, dependent_through, derivable, fence_relay, fences,
+        declared_ref_policies, dependent, derivable, fence_relay, fences,
         few_valued, fig, fold_sites, fold_view, is_marked, key_of_rec, kind_info, marked,
         misses_ahead, register, register_fig, relays, run_real, sel_ready, site_admits,
         token_queue, trace, trace_constraint, trace_paths, Answer as RunAnswer, Catalog,
-        CatalogBuilder, Children, CommitsIn, Compensation, Completion, Constraint, ConstraintDef,
+        CatalogBuilder, CommitsIn, Compensation, Completion, Constraint, ConstraintDef,
         DeedEntry, DeedTrace, Dependent, Enforces, Fig, FromRef, Guarantee, Ids, Isolation,
-        IsolationError, IsolationViolation, KindInfo, LockedThrough, Mark, MarkPolicy, Named,
-        NoPrecondition, Of, OnMark, Preconditions, RealRun, RecRef, RefPolicy,
+        IsolationError, IsolationViolation, KindInfo, Mark, MarkPolicy, Named,
+        NoPrecondition, OnMark, Preconditions, RealRun, RecRef, RefPolicy,
         Request as RawRequest, Site, SiteWrite, StoredBy, ToleratedAnomaly, ANSWERS_KIND,
         ANSWERS_LIFETIME_SECONDS, IDEMPOTENCY_KEY_FIELD, UNIQUE_KEY, UNSET,
     };
@@ -503,9 +504,15 @@ macro_rules! stored_newtype {
         }
     };
     ($name:ident ( String )) => {
+        $crate::stored_newtype!(@string $name, $crate::inspect::Ty::Text);
+    };
+    ($name:ident ( String ), key) => {
+        $crate::stored_newtype!(@string $name, $crate::inspect::Ty::Key);
+    };
+    (@string $name:ident, $ty:expr) => {
         impl $crate::Stored for $name {
             type Owned = $name;
-            const TY: $crate::inspect::Ty = $crate::inspect::Ty::Key;
+            const TY: $crate::inspect::Ty = $ty;
 
             fn to_value(&self) -> $crate::Value {
                 $crate::Value::Text(self.0.clone())
@@ -516,6 +523,50 @@ macro_rules! stored_newtype {
                     $crate::Value::Text(s) => ::core::option::Option::Some($name(s.clone())),
                     _ => ::core::option::Option::None,
                 }
+            }
+        }
+
+        impl $crate::ops::EqOp<$name> for $crate::Val<$name> {
+            type Output = $crate::Cond;
+            fn op_eq(&self, rhs: &$name) -> $crate::Cond {
+                self.equals($crate::Val::<$name>::from_expr($crate::inspect::Expr::Lit(
+                    $crate::Stored::to_value(rhs),
+                )))
+            }
+            fn op_ne(&self, rhs: &$name) -> $crate::Cond {
+                self.not_equals($crate::Val::<$name>::from_expr($crate::inspect::Expr::Lit(
+                    $crate::Stored::to_value(rhs),
+                )))
+            }
+        }
+
+        impl $crate::ops::EqOp<$crate::Val<$name>> for $name {
+            type Output = $crate::Cond;
+            fn op_eq(&self, rhs: &$crate::Val<$name>) -> $crate::Cond {
+                $crate::Val::<$name>::from_expr($crate::inspect::Expr::Lit(
+                    $crate::Stored::to_value(self),
+                ))
+                .equals(*rhs)
+            }
+            fn op_ne(&self, rhs: &$crate::Val<$name>) -> $crate::Cond {
+                $crate::Val::<$name>::from_expr($crate::inspect::Expr::Lit(
+                    $crate::Stored::to_value(self),
+                ))
+                .not_equals(*rhs)
+            }
+        }
+    };
+    ($name:ident ( uuid: $inner:ty )) => {
+        impl $crate::Stored for $name {
+            type Owned = $name;
+            const TY: $crate::inspect::Ty = $crate::inspect::Ty::Key;
+
+            fn to_value(&self) -> $crate::Value {
+                <$inner as $crate::Stored>::to_value(&self.0)
+            }
+
+            fn from_value(v: &$crate::Value) -> ::core::option::Option<$name> {
+                <$inner as $crate::Stored>::from_value(v).map($name)
             }
         }
 

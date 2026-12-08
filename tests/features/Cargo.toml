@@ -15,6 +15,7 @@ mithaq-pg.workspace = true
 mithaq-cli = { path = "../../crates/mithaq-cli" }
 
 [dev-dependencies]
+mithaq-pg = { workspace = true, features = ["test-hooks"] }
 mithaq-planner.workspace = true
 mithaq-runtime.workspace = true
 tokio.workspace = true

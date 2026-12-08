@@ -465,7 +465,7 @@ pub const DISTRICTS: i64 = 10;
 pub fn delivery(world: &World<Tpcc>, req: DeliveryTx) -> Result<Delivered, Never> {
     let w = req.w_id;
     let mut delivered = lit(0i64);
-    for d in 1..=DISTRICTS {
+    for d in 1..=DISTRICTS { // TPC-C 2.7.4.2: 10 independent optional districts -> 2^10 = 1024 traced paths
         // "the row .. with the lowest NO_O_ID value is selected .. If no matching row is found, then
         // the delivery of an order for this district is skipped"
         if let Some(oldest) = world

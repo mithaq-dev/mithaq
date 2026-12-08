@@ -455,7 +455,7 @@ impl Catalog {
                     OnMark::Refuse(code) if !p.as_answer => {
                         assert!(
                             d.rejections.contains(&code),
-                            "catalog!: deed `{}` precondition `{}` has a mark policy refusing with `{}`, which is not a variant of its Rejection type",
+                            "app!: deed `{}` precondition `{}` has a mark policy refusing with `{}`, which is not a variant of its Rejection type",
                             d.name,
                             p.precondition,
                             code,
@@ -464,7 +464,7 @@ impl Catalog {
                     OnMark::Wait { code, .. } => {
                         assert!(
                             d.rejections.contains(&code),
-                            "catalog!: deed `{}` precondition `{}` has a mark policy waiting with `{}`, which is not a variant of its Rejection type",
+                            "app!: deed `{}` precondition `{}` has a mark policy waiting with `{}`, which is not a variant of its Rejection type",
                             d.name,
                             p.precondition,
                             code,
@@ -484,7 +484,7 @@ impl Catalog {
         for c in &self.constraints {
             assert!(
                 self.deeds.iter().any(|d| d.rejections.contains(&c.refuses)),
-                "catalog!: constraint `{}` on `{}` names rejection code `{}` which is not declared by any deed in the catalog",
+                "app!: constraint `{}` on `{}` names rejection code `{}` which is not declared by any deed in the catalog",
                 c.name,
                 c.on.name,
                 c.refuses,
@@ -494,7 +494,7 @@ impl Catalog {
             if let Some(code) = sp.code {
                 assert!(
                     self.deeds.iter().any(|d| d.rejections.contains(&code)),
-                    "catalog!: arena predicate `{}` on `{}` names rejection code `{}` which is not declared by any deed in the catalog",
+                    "app!: arena predicate `{}` on `{}` names rejection code `{}` which is not declared by any deed in the catalog",
                     sp.id,
                     sp.arena,
                     code,
@@ -644,14 +644,6 @@ impl CatalogBuilder {
     pub fn token_queue<K: TokenQueue>(self) -> Self {
         crate::registry::with_registry(&self.registry, || {
             token_queue::<K>();
-        });
-        self
-    }
-
-    /// Registers `K` as a dependent-through kind in this catalog's registry.
-    pub fn dependent_through<K: LockedThrough>(self) -> Self {
-        crate::registry::with_registry(&self.registry, || {
-            dependent_through::<K>();
         });
         self
     }

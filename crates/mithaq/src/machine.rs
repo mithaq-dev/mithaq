@@ -198,6 +198,22 @@ pub struct Joint {
     pub b_states: &'static [&'static str],
 }
 
+fn intern_state_names(states: Vec<&'static str>) -> &'static [&'static str] {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    if states.is_empty() {
+        return &[];
+    }
+    static STATES: OnceLock<Mutex<HashMap<Vec<&'static str>, &'static [&'static str]>>> = OnceLock::new();
+    let mut map = STATES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+    if let Some(&existing) = map.get(&states) {
+        return existing;
+    }
+    let leaked: &'static [&'static str] = Box::leak(states.clone().into_boxed_slice());
+    map.insert(states, leaked);
+    leaked
+}
+
 impl Joint {
     /// Declares a typed joint invariant between two `#[state_machine]` enums `A` and `B`.
     ///
@@ -208,10 +224,8 @@ impl Joint {
         link: crate::Field<A::Kind, impl JointLink<B::Kind>>,
         b_states: &[B],
     ) -> Self {
-        let a_states: &'static [&'static str] =
-            Box::leak(a_states.iter().map(|s| s.state_name()).collect::<Vec<_>>().into_boxed_slice());
-        let b_states: &'static [&'static str] =
-            Box::leak(b_states.iter().map(|s| s.state_name()).collect::<Vec<_>>().into_boxed_slice());
+        let a_states = intern_state_names(a_states.iter().map(|s| s.state_name()).collect());
+        let b_states = intern_state_names(b_states.iter().map(|s| s.state_name()).collect());
         Joint {
             name,
             a: <A::Kind as crate::Kind>::INFO.name,

@@ -1,85 +1,85 @@
 ## whole_smallbank
 deed balance
 deed deposit_checking
-  Claim { arena: 0, kind: 1, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 2 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 1, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 2 } }] }, shared: false, fields: None, intent: false }
 deed transact_savings
-  Claim { arena: 0, kind: 2, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 2 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 2, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 2 } }] }, shared: false, fields: None, intent: false }
 deed amalgamate
-  Claim { arena: 0, kind: 0, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: true, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 1, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 2 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 1, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 3 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 2, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 2 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 0, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: true, fields: None, intent: false }
+  Claim { arena: 0, kind: 1, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 2 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 1, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 3 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 2, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 2 } }] }, shared: false, fields: None, intent: false }
 deed write_check
-  Claim { arena: 0, kind: 0, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: true, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 2, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 2 } }] }, shared: true, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 1, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 2 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 0, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: true, fields: None, intent: false }
+  Claim { arena: 0, kind: 2, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 2 } }] }, shared: true, fields: None, intent: false }
+  Claim { arena: 0, kind: 1, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 2 } }] }, shared: false, fields: None, intent: false }
 ## whole_courseware
 deed add_course
-  Claim { arena: 0, kind: 4, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 0, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
 deed register
-  Claim { arena: 0, kind: 5, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 2, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
 deed enroll
-  Claim { arena: 0, kind: 6, grouping: 2, owner: Values { vals: [Atom { a: Input { field: 1 } }] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 6, grouping: 3, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 6, grouping: 1, owner: Values { vals: [Atom { a: Input { field: 1 } }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 5, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: true, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 4, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 1 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 3, grouping: 2, owner: Values { vals: [Atom { a: Input { field: 1 } }] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 3, grouping: 3, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 3, grouping: 1, owner: Values { vals: [Atom { a: Input { field: 1 } }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 2, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: true, fields: None, intent: false }
+  Claim { arena: 0, kind: 0, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 1 } }] }, shared: false, fields: None, intent: false }
 deed cancel_course
-  Claim { arena: 0, kind: 6, grouping: 2, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 4, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 3, grouping: 2, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 0, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
 deed deregister
-  Claim { arena: 0, kind: 6, grouping: 3, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 5, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 3, grouping: 3, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 2, grouping: 0, owner: Values { vals: [Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
 ## whole_tpcc
 deed new_order
-  Claim { arena: 0, kind: 12, grouping: 1, owner: Values { vals: [Atom { a: Input { field: 2 } }, Atom { a: Input { field: 1 } }, Atom { a: Input { field: 0 } }] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: Values { vals: [Atom { a: Input { field: 1 } }, Atom { a: Input { field: 0 } }] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 8, grouping: 0, owner: Values { vals: [Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Atom { a: Input { field: 1 } } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 5, grouping: 1, owner: Values { vals: [Atom { a: Input { field: 2 } }, Atom { a: Input { field: 1 } }, Atom { a: Input { field: 0 } }] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: Values { vals: [Atom { a: Input { field: 1 } }, Atom { a: Input { field: 0 } }] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 1, grouping: 0, owner: Values { vals: [Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Atom { a: Input { field: 1 } } }] }, shared: false, fields: None, intent: false }
 deed payment
-  Claim { arena: 0, kind: 9, grouping: 1, owner: Values { vals: [Atom { a: Input { field: 3 } }, Atom { a: Input { field: 6 } }, Atom { a: Input { field: 2 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 9, grouping: 1, owner: GroupOf { kind: 9, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 2 } }, r: Atom { a: Input { field: 3 } } }, r: Atom { a: Input { field: 5 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 8, grouping: 0, owner: Values { vals: [Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Atom { a: Input { field: 1 } } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 2, grouping: 1, owner: Values { vals: [Atom { a: Input { field: 3 } }, Atom { a: Input { field: 6 } }, Atom { a: Input { field: 2 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 2, grouping: 1, owner: GroupOf { kind: 2, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 2 } }, r: Atom { a: Input { field: 3 } } }, r: Atom { a: Input { field: 5 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 1, grouping: 0, owner: Values { vals: [Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Atom { a: Input { field: 1 } } }] }, shared: false, fields: None, intent: false }
 deed order_status
-  Claim { arena: 0, kind: 12, grouping: 1, owner: Values { vals: [Atom { a: Input { field: 3 } }, Atom { a: Input { field: 1 } }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
+  Claim { arena: 0, kind: 5, grouping: 1, owner: Values { vals: [Atom { a: Input { field: 3 } }, Atom { a: Input { field: 1 } }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
 deed delivery
-  Claim { arena: 0, kind: 9, grouping: 1, owner: GroupOf { kind: 9, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 10 } }, r: Atom { a: Input { field: 13 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 9, grouping: 1, owner: GroupOf { kind: 9, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 3 } }, r: Atom { a: Input { field: 14 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 9, grouping: 1, owner: GroupOf { kind: 9, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 4 } }, r: Atom { a: Input { field: 15 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 9, grouping: 1, owner: GroupOf { kind: 9, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 5 } }, r: Atom { a: Input { field: 16 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 9, grouping: 1, owner: GroupOf { kind: 9, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 6 } }, r: Atom { a: Input { field: 17 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 9, grouping: 1, owner: GroupOf { kind: 9, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 7 } }, r: Atom { a: Input { field: 18 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 9, grouping: 1, owner: GroupOf { kind: 9, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 8 } }, r: Atom { a: Input { field: 19 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 9, grouping: 1, owner: GroupOf { kind: 9, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 9 } }, r: Atom { a: Input { field: 20 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 9, grouping: 1, owner: GroupOf { kind: 9, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 1 } }, r: Atom { a: Input { field: 21 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 9, grouping: 1, owner: GroupOf { kind: 9, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 2 } }, r: Atom { a: Input { field: 22 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 12, grouping: 1, owner: GroupOf { kind: 12, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 1 } }, r: Atom { a: Input { field: 3 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 12, grouping: 1, owner: GroupOf { kind: 12, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 10 } }, r: Atom { a: Input { field: 12 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 12, grouping: 1, owner: GroupOf { kind: 12, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 2 } }, r: Atom { a: Input { field: 4 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 12, grouping: 1, owner: GroupOf { kind: 12, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 3 } }, r: Atom { a: Input { field: 5 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 12, grouping: 1, owner: GroupOf { kind: 12, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 4 } }, r: Atom { a: Input { field: 6 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 12, grouping: 1, owner: GroupOf { kind: 12, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 5 } }, r: Atom { a: Input { field: 7 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 12, grouping: 1, owner: GroupOf { kind: 12, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 6 } }, r: Atom { a: Input { field: 8 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 12, grouping: 1, owner: GroupOf { kind: 12, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 7 } }, r: Atom { a: Input { field: 9 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 12, grouping: 1, owner: GroupOf { kind: 12, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 8 } }, r: Atom { a: Input { field: 10 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 12, grouping: 1, owner: GroupOf { kind: 12, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 9 } }, r: Atom { a: Input { field: 11 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: Values { vals: [Const { n: 1 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: Values { vals: [Const { n: 10 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: Values { vals: [Const { n: 2 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: Values { vals: [Const { n: 3 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: Values { vals: [Const { n: 4 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: Values { vals: [Const { n: 5 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: Values { vals: [Const { n: 6 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: Values { vals: [Const { n: 7 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: Values { vals: [Const { n: 8 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: Values { vals: [Const { n: 9 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: GroupOf { kind: 11, key: Atom { a: Input { field: 23 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: GroupOf { kind: 11, key: Atom { a: Input { field: 24 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: GroupOf { kind: 11, key: Atom { a: Input { field: 25 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: GroupOf { kind: 11, key: Atom { a: Input { field: 26 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: GroupOf { kind: 11, key: Atom { a: Input { field: 27 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: GroupOf { kind: 11, key: Atom { a: Input { field: 28 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: GroupOf { kind: 11, key: Atom { a: Input { field: 29 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: GroupOf { kind: 11, key: Atom { a: Input { field: 30 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: GroupOf { kind: 11, key: Atom { a: Input { field: 31 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
-  Claim { arena: 0, kind: 11, grouping: 1, owner: GroupOf { kind: 11, key: Atom { a: Input { field: 32 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true, row_on_found: false }
+  Claim { arena: 0, kind: 2, grouping: 1, owner: GroupOf { kind: 2, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 10 } }, r: Atom { a: Input { field: 13 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 2, grouping: 1, owner: GroupOf { kind: 2, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 3 } }, r: Atom { a: Input { field: 14 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 2, grouping: 1, owner: GroupOf { kind: 2, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 4 } }, r: Atom { a: Input { field: 15 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 2, grouping: 1, owner: GroupOf { kind: 2, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 5 } }, r: Atom { a: Input { field: 16 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 2, grouping: 1, owner: GroupOf { kind: 2, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 6 } }, r: Atom { a: Input { field: 17 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 2, grouping: 1, owner: GroupOf { kind: 2, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 7 } }, r: Atom { a: Input { field: 18 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 2, grouping: 1, owner: GroupOf { kind: 2, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 8 } }, r: Atom { a: Input { field: 19 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 2, grouping: 1, owner: GroupOf { kind: 2, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 9 } }, r: Atom { a: Input { field: 20 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 2, grouping: 1, owner: GroupOf { kind: 2, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 1 } }, r: Atom { a: Input { field: 21 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 2, grouping: 1, owner: GroupOf { kind: 2, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 2 } }, r: Atom { a: Input { field: 22 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 5, grouping: 1, owner: GroupOf { kind: 5, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 1 } }, r: Atom { a: Input { field: 3 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 5, grouping: 1, owner: GroupOf { kind: 5, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 10 } }, r: Atom { a: Input { field: 12 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 5, grouping: 1, owner: GroupOf { kind: 5, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 2 } }, r: Atom { a: Input { field: 4 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 5, grouping: 1, owner: GroupOf { kind: 5, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 3 } }, r: Atom { a: Input { field: 5 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 5, grouping: 1, owner: GroupOf { kind: 5, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 4 } }, r: Atom { a: Input { field: 6 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 5, grouping: 1, owner: GroupOf { kind: 5, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 5 } }, r: Atom { a: Input { field: 7 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 5, grouping: 1, owner: GroupOf { kind: 5, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 6 } }, r: Atom { a: Input { field: 8 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 5, grouping: 1, owner: GroupOf { kind: 5, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 7 } }, r: Atom { a: Input { field: 9 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 5, grouping: 1, owner: GroupOf { kind: 5, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 8 } }, r: Atom { a: Input { field: 10 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 5, grouping: 1, owner: GroupOf { kind: 5, key: Bin { op: Pair, l: Bin { op: Pair, l: Atom { a: Input { field: 0 } }, r: Const { n: 9 } }, r: Atom { a: Input { field: 11 } } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: Values { vals: [Const { n: 1 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: Values { vals: [Const { n: 10 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: Values { vals: [Const { n: 2 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: Values { vals: [Const { n: 3 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: Values { vals: [Const { n: 4 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: Values { vals: [Const { n: 5 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: Values { vals: [Const { n: 6 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: Values { vals: [Const { n: 7 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: Values { vals: [Const { n: 8 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: Values { vals: [Const { n: 9 }, Atom { a: Input { field: 0 } }] }, shared: false, fields: None, intent: false }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: GroupOf { kind: 4, key: Atom { a: Input { field: 23 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: GroupOf { kind: 4, key: Atom { a: Input { field: 24 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: GroupOf { kind: 4, key: Atom { a: Input { field: 25 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: GroupOf { kind: 4, key: Atom { a: Input { field: 26 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: GroupOf { kind: 4, key: Atom { a: Input { field: 27 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: GroupOf { kind: 4, key: Atom { a: Input { field: 28 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: GroupOf { kind: 4, key: Atom { a: Input { field: 29 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: GroupOf { kind: 4, key: Atom { a: Input { field: 30 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: GroupOf { kind: 4, key: Atom { a: Input { field: 31 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
+  Claim { arena: 0, kind: 4, grouping: 1, owner: GroupOf { kind: 4, key: Atom { a: Input { field: 32 } }, grouping: 1, set: [] }, shared: true, fields: None, intent: true }
 deed stock_level

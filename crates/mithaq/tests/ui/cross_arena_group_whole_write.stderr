@@ -1,0 +1,95 @@
+error[E0277]: a write of `OtherTag` commits in another arena than this deed decides in (`AppA`)
+  --> tests/ui/cross_arena_group_whole_write.rs:63:9
+   |
+63 |     all.insert(OtherTag::new().id(req.note).owner(req.owner));
+   |         ^^^^^^ `OtherTag` is not kept in `AppA`
+   |
+   = note: a write in another arena is a later step: `world.send(effect, step, mark)` with the step's mark in `AppA`
+help: the trait `CommitsIn<AppA>` is not implemented for `OtherTag`
+      but trait `CommitsIn<AppB>` is implemented for it
+  --> tests/ui/cross_arena_group_whole_write.rs:39:1
+   |
+39 | #[kind(in = AppB, stored_as = "tags", ids = natural)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `AppB`, found `AppA`
+note: required by a bound in `Whole::<K, ExclusiveLock, A>::insert`
+  --> src/handles.rs
+   |
+   |     pub fn insert(&self, new: impl IntoRecord<K>)
+   |            ------ required by a bound in this associated function
+   |     where
+   |         K: CommitsIn<A> + FreeTarget<K::Owner, K::Via>,
+   |            ^^^^^^^^^^^^ required by this bound in `Whole::<K, ExclusiveLock, A>::insert`
+   = note: this error originates in the attribute macro `kind` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: a write of `OtherTag` commits in another arena than this deed decides in (`AppA`)
+  --> tests/ui/cross_arena_group_whole_write.rs:66:9
+   |
+66 |     grp.insert(OtherTag::new().id(req.note).owner(req.owner));
+   |         ^^^^^^ `OtherTag` is not kept in `AppA`
+   |
+   = note: a write in another arena is a later step: `world.send(effect, step, mark)` with the step's mark in `AppA`
+help: the trait `CommitsIn<AppA>` is not implemented for `OtherTag`
+      but trait `CommitsIn<AppB>` is implemented for it
+  --> tests/ui/cross_arena_group_whole_write.rs:39:1
+   |
+39 | #[kind(in = AppB, stored_as = "tags", ids = natural)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `AppB`, found `AppA`
+note: required by a bound in `Group::<C, ExclusiveLock, A>::insert`
+  --> src/handles.rs
+   |
+   |     pub fn insert(&self, new: impl IntoRecord<C>)
+   |            ------ required by a bound in this associated function
+   |     where
+   |         C: CommitsIn<A>,
+   |            ^^^^^^^^^^^^ required by this bound in `Group::<C, ExclusiveLock, A>::insert`
+   = note: this error originates in the attribute macro `kind` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: a write of `OtherNote` commits in another arena than this deed decides in (`AppA`)
+  --> tests/ui/cross_arena_group_whole_write.rs:70:11
+   |
+70 |     notes.insert(OtherNote::new().id(req.note).body("hi"));
+   |           ^^^^^^ `OtherNote` is not kept in `AppA`
+   |
+   = note: a write in another arena is a later step: `world.send(effect, step, mark)` with the step's mark in `AppA`
+help: the trait `CommitsIn<AppA>` is not implemented for `OtherNote`
+      but trait `CommitsIn<AppB>` is implemented for it
+  --> tests/ui/cross_arena_group_whole_write.rs:29:1
+   |
+29 | #[kind(in = AppB, stored_as = "notes", ids = natural)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `AppB`, found `AppA`
+note: required by a bound in `Group::<C, ExclusiveLock, A>::insert`
+  --> src/handles.rs
+   |
+   |     pub fn insert(&self, new: impl IntoRecord<C>)
+   |            ------ required by a bound in this associated function
+   |     where
+   |         C: CommitsIn<A>,
+   |            ^^^^^^^^^^^^ required by this bound in `Group::<C, ExclusiveLock, A>::insert`
+   = note: this error originates in the attribute macro `kind` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: a write of `OtherNote` commits in another arena than this deed decides in (`AppA`)
+  --> tests/ui/cross_arena_group_whole_write.rs:71:11
+   |
+71 |     notes.replace_with(req.lines, |l| OtherNote::new().id(l.id).body(l.body));
+   |           ^^^^^^^^^^^^ `OtherNote` is not kept in `AppA`
+   |
+   = note: a write in another arena is a later step: `world.send(effect, step, mark)` with the step's mark in `AppA`
+help: the trait `CommitsIn<AppA>` is not implemented for `OtherNote`
+      but trait `CommitsIn<AppB>` is implemented for it
+  --> tests/ui/cross_arena_group_whole_write.rs:29:1
+   |
+29 | #[kind(in = AppB, stored_as = "notes", ids = natural)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `AppB`, found `AppA`
+note: required by a bound in `mithaq::items::<impl Group<C, ExclusiveLock, A>>::replace_with`
+  --> src/items.rs
+   |
+   |     pub fn replace_with<S: Items, R: IntoRecord<C>>(&self, src: S, f: impl Fn(&S::Elem) -> R)
+   |            ------------ required by a bound in this associated function
+   |     where
+   |         C: CommitsIn<A>,
+   |            ^^^^^^^^^^^^ required by this bound in `mithaq::items::<impl Group<C, ExclusiveLock, A>>::replace_with`
+   = note: this error originates in the attribute macro `kind` (in Nightly builds, run with -Z macro-backtrace for more info)

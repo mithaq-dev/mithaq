@@ -364,7 +364,10 @@ fn each_val_mut(v: &mut Val, f: &mut dyn FnMut(&mut Val)) {
         }
         Val::Apply { args, .. } | Val::OpaqueFold { args, .. } => args.iter_mut().for_each(|a| each_val_mut(a, f)),
         Val::InList { v, .. } | Val::Among { v, .. } => each_val_mut(v, f),
-        Val::ListFold { body, .. } => each_val_mut(body, f),
+        Val::ListFold { body, extra, .. } => {
+            each_val_mut(body, f);
+            extra.iter_mut().for_each(|v| each_val_mut(v, f));
+        }
         _ => {}
     }
 }
@@ -383,21 +386,16 @@ fn each_fold_write(w: &Write, f: &mut dyn FnMut(FnId, &[ReadSource])) {
 
 /// Every `opaqueFold` fn inside a predicate (its compared values).
 fn each_fold_pred(p: &mithaq_ir::Pred, f: &mut dyn FnMut(FnId, ())) {
-    let s = serde_json::to_value(p).unwrap_or_default();
-    fn go(x: &serde_json::Value, f: &mut dyn FnMut(FnId, ())) {
-        match x {
-            serde_json::Value::Array(xs) => xs.iter().for_each(|v| go(v, f)),
-            serde_json::Value::Object(m) => {
-                if m.get("tag").and_then(|t| t.as_str()) == Some("opaqueFold") {
-                    if let Some(n) = m.get("fn").and_then(|n| n.as_u64()) {
-                        f(n, ());
-                    }
-                }
-                m.values().for_each(|v| go(v, f));
+    use mithaq_ir::{visit::walk_val, Visit};
+    struct FoldFnVisitor<'a>(&'a mut dyn FnMut(FnId, ()));
+    impl Visit for FoldFnVisitor<'_> {
+        fn visit_val(&mut self, val: &Val) {
+            if let Val::OpaqueFold { fn_id, .. } = val {
+                (self.0)(*fn_id, ());
             }
-            _ => {}
+            walk_val(self, val);
         }
     }
-    go(&s, f);
+    FoldFnVisitor(f).visit_pred(p);
 }
 

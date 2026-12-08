@@ -13,7 +13,10 @@ use crate::model::{Expr, Over, Write};
 use crate::trace::{loc_text, mode, site_text, Mode};
 use crate::world::{closure_values, CommitsIn, Deed, Source, Spec, World};
 
-use crate::handles::{Direct, FreeTarget, Group, KindView, One, OwnedSel, Pinned, Query, Rec, Sel, Whole, V2_SITE};
+use crate::handles::{
+    Direct, ExclusiveLock, FreeTarget, Group, KindView, LockMode, One, OwnedSel, Query, Rec, Sel,
+    Whole, V2_SITE,
+};
 use crate::schema::{put_record, IntoRecord};
 use crate::sym::{Item, List};
 
@@ -105,83 +108,83 @@ where
     }
 }
 
-impl<C: KindView> Items for OwnedSel<C>
+impl<C: KindView, M: LockMode> Items for OwnedSel<C, M>
 where
     C::Rec: Deref<Target = C::Fields>,
 {
-    type Elem = Rec<C, Pinned>;
+    type Elem = Rec<C, M::Pin>;
     fn over(&self) -> Over {
         Source::over(&self.0)
     }
-    fn elems(self) -> Vec<Rec<C, Pinned>> {
+    fn elems(self) -> Vec<Rec<C, M::Pin>> {
         self.0.records().iter().map(Rec::from_rec).collect()
     }
     fn note(&self, at: &str) {
         Source::note(&self.0, at)
     }
-    fn visit_each(self, mut f: impl FnMut(&Rec<C, Pinned>)) {
+    fn visit_each(self, mut f: impl FnMut(&Rec<C, M::Pin>)) {
         self.0.each(|r| f(&Rec::from_rec(r)))
     }
 }
 
-impl<C: KindView> Items for &OwnedSel<C>
+impl<C: KindView, M: LockMode> Items for &OwnedSel<C, M>
 where
     C::Rec: Deref<Target = C::Fields>,
 {
-    type Elem = Rec<C, Pinned>;
+    type Elem = Rec<C, M::Pin>;
     fn over(&self) -> Over {
         Source::over(&self.0)
     }
-    fn elems(self) -> Vec<Rec<C, Pinned>> {
+    fn elems(self) -> Vec<Rec<C, M::Pin>> {
         self.0.records().iter().map(Rec::from_rec).collect()
     }
     fn note(&self, at: &str) {
         Source::note(&self.0, at)
     }
-    fn visit_each(self, mut f: impl FnMut(&Rec<C, Pinned>)) {
+    fn visit_each(self, mut f: impl FnMut(&Rec<C, M::Pin>)) {
         self.0.each(|r| f(&Rec::from_rec(r)))
     }
 }
 
-impl<C: KindView> Items for Group<C>
+impl<C: KindView, M: LockMode, A> Items for Group<C, M, A>
 where
     C::Rec: Deref<Target = C::Fields>,
 {
-    type Elem = Rec<C, Pinned>;
+    type Elem = Rec<C, M::Pin>;
     fn over(&self) -> Over {
         Source::over(&self.all().0)
     }
-    fn elems(self) -> Vec<Rec<C, Pinned>> {
+    fn elems(self) -> Vec<Rec<C, M::Pin>> {
         self.all().0.records().iter().map(Rec::from_rec).collect()
     }
     fn note(&self, at: &str) {
         Source::note(&self.all().0, at)
     }
-    fn visit_each(self, mut f: impl FnMut(&Rec<C, Pinned>)) {
+    fn visit_each(self, mut f: impl FnMut(&Rec<C, M::Pin>)) {
         self.all().0.each(|r| f(&Rec::from_rec(r)))
     }
 }
 
-impl<C: KindView> Items for &Group<C>
+impl<C: KindView, M: LockMode, A> Items for &Group<C, M, A>
 where
     C::Rec: Deref<Target = C::Fields>,
 {
-    type Elem = Rec<C, Pinned>;
+    type Elem = Rec<C, M::Pin>;
     fn over(&self) -> Over {
         Source::over(&self.all().0)
     }
-    fn elems(self) -> Vec<Rec<C, Pinned>> {
+    fn elems(self) -> Vec<Rec<C, M::Pin>> {
         self.all().0.records().iter().map(Rec::from_rec).collect()
     }
     fn note(&self, at: &str) {
         Source::note(&self.all().0, at)
     }
-    fn visit_each(self, mut f: impl FnMut(&Rec<C, Pinned>)) {
+    fn visit_each(self, mut f: impl FnMut(&Rec<C, M::Pin>)) {
         self.all().0.each(|r| f(&Rec::from_rec(r)))
     }
 }
 
-impl<K: KindView> Items for Whole<K>
+impl<K: KindView, M, A> Items for Whole<K, M, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -200,7 +203,7 @@ where
     }
 }
 
-impl<K: KindView> Items for &Whole<K>
+impl<K: KindView, M, A> Items for &Whole<K, M, A>
 where
     K::Rec: Deref<Target = K::Fields>,
 {
@@ -306,14 +309,17 @@ impl<D: Deed> World<D> {
     }
 }
 
-impl<C: KindView> Group<C>
+impl<C: KindView, A> Group<C, ExclusiveLock, A>
 where
     C::Rec: Deref<Target = C::Fields>,
 {
     /// The group's records, replaced by one new record per item of `src`, as one write: each has
     /// its `#[owner]` / `#[group]` field set to the group's value.
     #[track_caller]
-    pub fn replace_with<S: Items, R: IntoRecord<C>>(&self, src: S, f: impl Fn(&S::Elem) -> R) {
+    pub fn replace_with<S: Items, R: IntoRecord<C>>(&self, src: S, f: impl Fn(&S::Elem) -> R)
+    where
+        C: CommitsIn<A>,
+    {
         let loc = Location::caller();
         let Over::Sel(sel) = Source::over(&self.all().0) else { unreachable!("a group is a selection") };
         let owned = |mut values: Vec<(String, Expr)>| {

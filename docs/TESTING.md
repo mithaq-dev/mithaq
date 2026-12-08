@@ -6,7 +6,7 @@ in its own way, so each has its own kind of test.
 | Part | How it could be wrong | What guards it |
 |---|---|---|
 | the checker's rules | it accepts a design that can break its guarantee | the soundness proofs in the checker's Lean source (private during the alpha), re-checked by the checker's gate before every release. Not a test: a proof |
-| the checker's reports and command line | a wrong refusal text, a codec that drops a field | `mithaq-test` (172 executable checks) |
+| the checker's reports and command line | a wrong refusal text, a codec that drops a field | `mithaq-test` (187 executable checks) |
 | the text codecs | Rust prints what Lean reads differently | generated from one grammar; a byte-for-byte round trip of every exported file |
 | the exporter and planner | the design sent to the checker is not the code that runs | conformance suites with exact expectations, negative controls, differential tests |
 | the runtime and the keepers' adapters (Postgres, SQLite) | the store does not keep the contract the proof assumes | behaviour tests against a plain-SQL reference; two-connection race tests; racing threads on one SQLite file |
@@ -102,9 +102,9 @@ refusal shows up in review as a diff.
 |---|---|---|---|---|
 | classical benchmarks: SmallBank, courseware, TPC-C | `tests/bench` | 15 | 3 | 39 (28 refused, 11 pass) |
 | venue desk: wallets, rooms, bookings, coupons | `bench/mithaq-app` | 7 | 1 | 20 (13 refused, 7 pass) |
-| feature cases: one checker feature each | `tests/features` | 34 | 11 | 85 (55 refused, 30 pass) |
+| feature cases: one checker feature each | `tests/features` | 38 | 12 | 95 (61 refused, 34 pass) |
 
-Forty-eight controls pass, and that is recorded, not hidden: in each, the removed protection was
+Fifty-two controls pass, and that is recorded, not hidden: in each, the removed protection was
 redundant because another one already covers the read.
 
 *Example:* `book_room`
@@ -124,7 +124,7 @@ Two test files cover them:
 
 - `crates/mithaq-cli/tests/miq.rs` checks the lines of the venue desk's `book_room` and
   `cancel_booking`;
-- `tests/diagnostics.rs` holds the deeds made to fail (a write no path reaches, a deed no path of
+- `crates/mithaq-cli/tests/diagnostics.rs` holds the deeds made to fail (a write no path reaches, a deed no path of
   which commits, a deed another deed's new write breaks).
 
 ## Feature families, and how far each is covered
@@ -146,7 +146,7 @@ Rust-side tests, not in the proof.
 | 06 | effects in another store, and their relay | a charge at a payment gateway with its compensation; a file put through staging | covered: the export (`tests/features/tests/pay_for_booking.rs`, golden file), the relay on Postgres, the object-store adapter, startup refusals, compile-fail plans. See [below](#effects-in-another-store-family-06) |
 | 07 | declared bounds and group folds | the sum of a coupon's parts stays under its cap | IR level; `mithaq-ir` round trip of `recordBounds`, `groupFolds`, `setOneOf` |
 | 08 | unique inserts and store constraints | one wallet per user | classics (`#[unique(customer_id)]`), venue desk (a wallet keyed by its user) |
-| 09 | command line and incremental check | one deed edited, only that edit re-checked | `mithaq-test` (26 CLI and 11 incremental checks) |
+| 09 | command line and incremental check | one deed edited, only that edit re-checked | `mithaq-test` (36 CLI and 11 incremental checks) |
 | 10 | declarations and well-formedness | a write to a field its kind does not declare | compile-fail tests in `crates/mithaq/tests/ui`, planner unit tests, `mithaq-test` |
 
 ### Effects in another store (family 06)
@@ -157,7 +157,7 @@ note where `initdb` is not on `PATH`; the checker ones where `mithaq-check` is n
 | File | What it shows |
 |---|---|
 | `tests/features/tests/pay_for_booking.rs` | the export is the golden file `tests/features/golden/pay_for_booking.miq`, and the effect API (`pay_for_booking_send.rs`) exports it byte for byte; without its undo or any ending it is refused (`M0700`) |
-| `tests/features/tests/pay_for_booking_relay.rs` | the relay on Postgres with the gateway fake: the happy path, a decline, silence three times then landed (4 sends, 1 charge), a relay that dies mid-send, two relays over 40 rows (40 charges), a charge stuck for a day, no send for a request that rolled back, the relay on its own thread |
+| `tests/features/tests/pay_for_booking_relay.rs` | the relay on Postgres with the `Gate` wrapper over `Fake<Payments, Gateway>` (`silences` counter, `hang_once` mid-send crash via `pending()`, `in_flight`/`overlaps` mutual-exclusion check): happy path, decline, 3× silence then landed (4 sends, 1 charge), dead relay, 2 relays over 40 rows (40 charges), 1-day stuck row, rollback leaves 0 sends, own thread |
 | `crates/mithaq-runtime/src/relay.rs` (unit tests) | the relay's decisions per answer and plan; with the gateway fake, no ending on silence: a charge lost at 55 s asked about at its 60 s deadline (made: kept; not made: `PastDeadline`, released), and `cancel_first`'s cancel sent on silence, the ending on its answer, a late create refused |
 | `crates/mithaq-pg/tests/outside_stores.rs` | both outside stores declared without stand-ins; startup refuses a store with no adapter and an adapter short of a property; a deed reads an outside record by key, never a listing; the design passes the checker |
 | `crates/mithaq-cli/tests/effect_forms.rs` | an effect with no mark exports; a sub-second bound and a bound not longer than the `keep_asking` lease each leave the deed out (`M0008`) with the plan's message |
@@ -214,13 +214,30 @@ in this repository; `an_upload_url_names_the_object_and_its_expiry` (same featur
 plain-SQL reference in its three modes and against the Mithaq port, and every answer and final
 table is compared.
 
-**Differential** (`tests/bench/tests/differential.rs`):
+**Redesign case studies & PRNG twin tests** ([`tests/features/tests/designing.rs`](../tests/features/tests/designing.rs)):
+11 ported-vs-redesigned module pairs (`e1`–`e10`, `e12`) proving protection reductions match
+[DESIGNING-FOR-MITHAQ.md](DESIGNING-FOR-MITHAQ.md) while deterministic PRNG twin tests (`Gen(u64)`
+over 200 states × 6 requests: `top_up_twin`, `set_cap_twin`, `follow_twin`, `add_note_twin`,
+`count_twin`) verify identical sequential answers and final states.
 
-- **What it guards:** the adapter compiles each shape of commit once into a reusable SQL function
-  and binds later requests to it.
-- **The check:** for every request of each benchmark, the bound call is checked against the commit
-  the runtime computes directly for that request; a cached function that would do anything else
-  fails the test.
+**`.miq` byte-parity harness** ([`crates/mithaq-cli/src/parity.rs`](../crates/mithaq-cli/src/parity.rs)):
+`compare_miq_parity` exports a baseline and candidate `Catalog` inside isolated
+`Catalog::with_registry` scopes with fresh batch numbering and diffs `whole.miq` and
+`controls.miq` byte for byte (`format_line_diff`).
+
+**Differential** ([`tests/bench/tests/differential.rs`](../tests/bench/tests/differential.rs)):
+
+- **What it guards:** the adapter compiles each shape of commit once into a reusable PL/pgSQL
+  function and binds later requests to it.
+- **The check:** for every request of SmallBank and Courseware, the bound compiled call is checked
+  against the commit the runtime computes directly for that request; a cached function that would
+  do anything else fails the test.
+
+**`Gate` fault-injection recipe for outside-store relays** ([`tests/features/tests/pay_for_booking_relay.rs`](../tests/features/tests/pay_for_booking_relay.rs)):
+wrap `Fake<Payments, Gateway>` in a `Gate` struct carrying `silences: AtomicU32` (injects
+`Answer::Silence`), `hang_once: AtomicBool` (parks mid-send with `std::future::pending::<()>()` to
+simulate a dead relay), and an `in_flight: Mutex<BTreeSet<String>>` / `overlaps` counter proving no
+two relays send the same row concurrently.
 
 **Forced-order races** (`tests/races`): two connections are driven into the exact interleaving that
 breaks naive SQL.
@@ -240,7 +257,7 @@ Three scenarios, each run twice:
 | `Planned` | the held request must get the business refusal (`Taken`, `CouponSpent`, `Insufficient`) and the invariant query must count zero |
 | `Unprotected` | both requests are answered `Ok` and the same query counts one violation, which shows the test can fail |
 
-The order is forced by `mithaq_runtime::fast::pause_before_landing`, never hoped for with `sleep`,
+The order is forced by `mithaq_runtime::fast::pause_before_landing` (enabled via `features = ["test-hooks"]` in `[dev-dependencies]`; compiled out of default production builds), never hoped for with `sleep`,
 so the test is deterministic and takes about half a second.
 
 `tests/races/tests/nullable_lock.rs` does the same for the feature case `nullable_lock`
@@ -251,7 +268,7 @@ reference, beside `set_cap`.
   each of the three deeds that delete a part (`delete_part`, and `cancel_part` and `release_part`,
   which have a precondition).
 - **Then** four workers run twelve rounds.
-- **One order is forced a second way,** by `Conn::pause` of `mithaq-pg` alone: the recipe the
+- **One order is forced a second way,** by `Conn::pause` of `mithaq-pg` alone (requires `features = ["test-hooks"]` on `mithaq-pg` in `[dev-dependencies]`): the recipe the
   porting guide gives a project outside this repository.
 
 **The SQLite keeper** (`crates/mithaq-sqlite/tests/desk.rs`): a desk of coupons, rooms, wallets,
@@ -282,12 +299,15 @@ handlers.
 
 `tests/features/tests/writer_locks.rs` covers the cases `one_marked`, `unique_name`, `whole_lock`,
 `count_own_writes`, `copied_value`, `name_per_owner` and `insert_from_selection` the same way with
-`Conn::pause` alone: each forced order keeps its invariant under `Planned` and breaks it under
-`Unprotected`.
+`Conn::pause` alone (behind `features = ["test-hooks"]`, compiled out of default production builds), using the **dual `Conn::pause` pattern**:
+- **`Conn::pause = Some((0, KEY))` (before statement 0):** freezes Connection A after reading and
+  deciding, before its commit takes locks, while Connection B commits—asserting `Planned` refuses/prevents
+  the race and `Unprotected` reproduces it.
+- **`Conn::pause = Some((usize::MAX, KEY))` (after the last statement, locks held):** freezes
+  Connection A inside its commit while holding its locks, and inspects `pg_locks` (`WHERE NOT
+  granted`) to assert peer writers actually block—and unrelated keys do not:
 
-Four cases have a second order that asserts a wait:
-
-| Case | Its second order |
+| Case | Its `usize::MAX` wait order |
 |---|---|
 | `whole_lock` | holds the raise inside its commit, its lock on every guest taken, and asserts that `move_guest` is seen waiting in `pg_locks` before the raise is let go |
 | `count_own_writes` | does the same for `add_seat` under a `take_lines` of its course, and shows a seat of another course does not wait |
@@ -430,7 +450,7 @@ These suites guard the unified lock plan (`crates/mithaq-planner/src/lockplan/`)
 
 ## Gates before a push
 
-There is no hosted CI. The `pre-push` hook (`.githooks/pre-push`, enabled with
+Verification runs locally through the `pre-push` hook (`.githooks/pre-push`, enabled with
 `git config core.hooksPath .githooks`) runs the gates for what a push changes:
 
 | a push changes | the hook runs |

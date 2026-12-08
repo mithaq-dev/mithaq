@@ -32,7 +32,7 @@ use mithaq::prelude::*;
 #[store(keeper = postgres)]
 pub struct Records;
 
-#[derive(Stored, Clone, Debug, PartialEq, Eq)]
+#[derive(Stored, Clone, Debug, PartialEq, Eq)] #[stored(key)]
 pub struct VenueId(pub String);
 
 /// `venues`.
@@ -58,7 +58,7 @@ pub struct Order {
     pub amount: i64,
 }
 
-#[derive(Stored, Clone, Debug, PartialEq, Eq)]
+#[derive(Stored, Clone, Debug, PartialEq, Eq)] #[stored(key)]
 pub struct CustomerId(pub String);
 
 /// `customers`: `orders` is the number of orders taken for the customer.

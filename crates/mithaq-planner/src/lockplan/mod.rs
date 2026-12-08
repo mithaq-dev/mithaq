@@ -42,11 +42,9 @@ pub fn path_plan(ix: &Index, dep: &Deployment, store: &dyn StoreView, p: &PathIn
     }
     // (I17) a writer's key lock on a record the path asks about by that key also keeps the read:
     // it is the path's holder lock on the record
-    let asked = serde_json::to_value(p.asked).unwrap_or_default();
     for l in &mut locks {
         if let (Role::Writer, LockTarget::Record { key }, LockMode::Exclusive) = (l.role, &l.target, l.mode) {
-            let rec = serde_json::to_value(mithaq::inspect::Src::Rec { kind: l.kind.clone(), key: key.clone() }).unwrap_or_default();
-            if contains(&asked, &rec) {
+            if asked_mentions_rec(p.asked, &l.kind, key) {
                 l.role = Role::Holder;
             }
         }
@@ -89,14 +87,128 @@ pub fn path_plan(ix: &Index, dep: &Deployment, store: &dyn StoreView, p: &PathIn
     Ok(PathLockPlan { deed: p.deed.into(), path: p.path, locks, regions, refusals })
 }
 
-/// `j` holds the subtree `x`.
-pub(crate) fn contains(j: &serde_json::Value, x: &serde_json::Value) -> bool {
-    j == x
-        || match j {
-            serde_json::Value::Array(a) => a.iter().any(|y| contains(y, x)),
-            serde_json::Value::Object(m) => m.values().any(|y| contains(y, x)),
+/// Structural equality on [`mithaq::inspect::Expr`], ignoring runtime-only `val`/`f` fields.
+fn expr_eq_structural(a: &mithaq::inspect::Expr, b: &mithaq::inspect::Expr) -> bool {
+    use mithaq::inspect::{Atom, Expr, SelRef, Src};
+    fn src_eq(a: &Src, b: &Src) -> bool {
+        match (a, b) {
+            (Src::Rec { kind: k1, key: ky1 }, Src::Rec { kind: k2, key: ky2 }) => {
+                k1 == k2 && key_eq(ky1, ky2)
+            }
+            (Src::Elem { kind: k1, depth: d1 }, Src::Elem { kind: k2, depth: d2 }) => {
+                k1 == k2 && d1 == d2
+            }
+            (Src::Aggregate { sel: s1, order: o1 }, Src::Aggregate { sel: s2, order: o2 }) => {
+                o1 == o2 && sel_eq(s1, s2)
+            }
             _ => false,
         }
+    }
+    fn key_eq(a: &[(String, Expr)], b: &[(String, Expr)]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|((k1, e1), (k2, e2))| k1 == k2 && expr_eq_structural(e1, e2))
+    }
+    fn atom_eq(a: &Atom, b: &Atom) -> bool {
+        match (a, b) {
+            (Atom::Cmp { l: l1, op: o1, r: r1 }, Atom::Cmp { l: l2, op: o2, r: r2 }) => {
+                o1 == o2 && expr_eq_structural(l1, l2) && expr_eq_structural(r1, r2)
+            }
+            (Atom::Truth(x), Atom::Truth(y)) | (Atom::Null(x), Atom::Null(y)) => {
+                expr_eq_structural(x, y)
+            }
+            (Atom::Variant { e: e1, of: o1 }, Atom::Variant { e: e2, of: o2 }) => {
+                o1 == o2 && expr_eq_structural(e1, e2)
+            }
+            (Atom::Exists { kind: k1, key: ky1 }, Atom::Exists { kind: k2, key: ky2 }) => {
+                k1 == k2 && key_eq(ky1, ky2)
+            }
+            (Atom::NonEmpty(s1), Atom::NonEmpty(s2)) => sel_eq(s1, s2),
+            (Atom::In { e: e1, list: l1 }, Atom::In { e: e2, list: l2 }) => {
+                expr_eq_structural(e1, e2) && expr_eq_structural(l1, l2)
+            }
+            _ => false,
+        }
+    }
+    fn sel_eq(a: &SelRef, b: &SelRef) -> bool {
+        a.kind == b.kind
+            && a.depth == b.depth
+            && a.order == b.order
+            && a.site == b.site
+            && a.lock_by == b.lock_by
+            && match (&a.limit, &b.limit) {
+                (Some(x), Some(y)) => expr_eq_structural(x, y),
+                (None, None) => true,
+                _ => false,
+            }
+            && a.pred.len() == b.pred.len()
+            && a.pred.iter().zip(&b.pred).all(|(c1, c2)| {
+                c1.len() == c2.len()
+                    && c1.iter().zip(c2).all(|(x, y)| x.answer == y.answer && atom_eq(&x.atom, &y.atom))
+            })
+            && match (&a.within, &b.within) {
+                (Some(x), Some(y)) => sel_eq(x, y),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+    match (a, b) {
+        (Expr::Lit(x), Expr::Lit(y)) => x == y,
+        (Expr::Input(x), Expr::Input(y)) => x == y,
+        (Expr::Old, Expr::Old) => true,
+        (Expr::Field { src: s1, field: f1, .. }, Expr::Field { src: s2, field: f2, .. }) => {
+            f1 == f2 && src_eq(s1, s2)
+        }
+        (Expr::Agg { sel: s1, op: o1, field: f1, .. }, Expr::Agg { sel: s2, op: o2, field: f2, .. }) => {
+            o1 == o2 && f1 == f2 && sel_eq(s1, s2)
+        }
+        (Expr::Bin { op: o1, l: l1, r: r1 }, Expr::Bin { op: o2, l: l2, r: r2 }) => {
+            o1 == o2 && expr_eq_structural(l1, l2) && expr_eq_structural(r1, r2)
+        }
+        (Expr::Call { name: n1, args: a1, .. }, Expr::Call { name: n2, args: a2, .. }) => {
+            n1 == n2 && a1.len() == a2.len() && a1.iter().zip(a2).all(|(x, y)| expr_eq_structural(x, y))
+        }
+        (Expr::If { test: t1, then: a1, els: b1 }, Expr::If { test: t2, then: a2, els: b2 }) => {
+            atom_eq(t1, t2) && expr_eq_structural(a1, a2) && expr_eq_structural(b1, b2)
+        }
+        _ => false,
+    }
+}
+
+/// Whether any asked question in `asked` contains a `Src::Rec { kind, key }` reference.
+fn asked_mentions_rec(asked: &[mithaq::inspect::Asked], kind: &str, key: &[(String, mithaq::inspect::Expr)]) -> bool {
+    use mithaq::inspect::{Atom, Expr, SelRef, Src};
+    fn key_eq(a: &[(String, Expr)], b: &[(String, Expr)]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|((k1, e1), (k2, e2))| k1 == k2 && expr_eq_structural(e1, e2))
+    }
+    fn in_sel(sel: &SelRef, kind: &str, key: &[(String, Expr)]) -> bool {
+        sel.pred.iter().flatten().any(|l| in_atom(&l.atom, kind, key))
+            || sel.limit.as_ref().is_some_and(|e| in_expr(e, kind, key))
+            || sel.within.as_deref().is_some_and(|w| in_sel(w, kind, key))
+    }
+    fn in_expr(e: &Expr, kind: &str, key: &[(String, Expr)]) -> bool {
+        match e {
+            Expr::Field { src, .. } => match src {
+                Src::Rec { kind: k, key: ky } => {
+                    (k == kind && key_eq(ky, key)) || ky.iter().any(|(_, x)| in_expr(x, kind, key))
+                }
+                Src::Aggregate { sel, .. } => in_sel(sel, kind, key),
+                Src::Elem { .. } => false,
+            },
+            Expr::Agg { sel, .. } => in_sel(sel, kind, key),
+            Expr::Bin { l, r, .. } => in_expr(l, kind, key) || in_expr(r, kind, key),
+            Expr::Call { args, .. } => args.iter().any(|x| in_expr(x, kind, key)),
+            Expr::If { test, then, els } => {
+                in_atom(test, kind, key) || in_expr(then, kind, key) || in_expr(els, kind, key)
+            }
+            Expr::Lit(_) | Expr::Input(_) | Expr::Old => false,
+        }
+    }
+    fn in_atom(a: &Atom, kind: &str, key: &[(String, Expr)]) -> bool {
+        match a {
+            Atom::NonEmpty(sel) => in_sel(sel, kind, key),
+            other => other.exprs().iter().any(|e| in_expr(e, kind, key)),
+        }
+    }
+    asked.iter().any(|a| in_atom(&a.atom, kind, key))
 }
 
 /// The plans of a deed's traced paths that end in writes (on its trace: no values).
@@ -116,16 +228,21 @@ impl CatalogLockPlan {
     /// Every deed's plan, in trace order: the union of its paths' plans. A path whose plan could
     /// not be built is left out and named in `errors`.
     pub fn build(traces: &[DeedTrace], ix: &Index, dep: &Deployment, store: &dyn StoreView) -> (CatalogLockPlan, Vec<String>) {
-        Self::build_by(traces, ix, dep, &|_| Box::new(store))
+        Self::build_by(traces.iter(), ix, dep, &|_| Box::new(store))
     }
 
     /// [`CatalogLockPlan::build`], each deed's paths seen by the store its deciding keeper names
     /// (`Keeper::view`; a keeper with none: [`Neutral`]): what the export claims.
     pub fn of_deployment(traces: &[DeedTrace], ix: &Index, dep: &Deployment) -> (CatalogLockPlan, Vec<String>) {
-        Self::build_by(traces, ix, dep, &|t| dep.keeper(t.decides_in).map_or_else(|| Box::new(Neutral) as Box<dyn StoreView>, |k| k.store_view()))
+        Self::build_by(traces.iter(), ix, dep, &|t| dep.keeper(t.decides_in).map_or_else(|| Box::new(Neutral) as Box<dyn StoreView>, |k| k.store_view()))
     }
 
-    fn build_by<'s>(traces: &[DeedTrace], ix: &Index, dep: &Deployment, store_of: &dyn Fn(&DeedTrace) -> Box<dyn StoreView + 's>) -> (CatalogLockPlan, Vec<String>) {
+    /// [`CatalogLockPlan::of_deployment`] over borrowed `&DeedTrace` references (avoids cloning).
+    pub fn of_deployment_refs(traces: &[&DeedTrace], ix: &Index, dep: &Deployment) -> (CatalogLockPlan, Vec<String>) {
+        Self::build_by(traces.iter().copied(), ix, dep, &|t| dep.keeper(t.decides_in).map_or_else(|| Box::new(Neutral) as Box<dyn StoreView>, |k| k.store_view()))
+    }
+
+    fn build_by<'a, 's>(traces: impl IntoIterator<Item = &'a DeedTrace>, ix: &Index, dep: &Deployment, store_of: &dyn Fn(&DeedTrace) -> Box<dyn StoreView + 's>) -> (CatalogLockPlan, Vec<String>) {
         let mut errors = Vec::new();
         let mut deeds = Vec::new();
         for t in traces {

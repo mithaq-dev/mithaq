@@ -64,19 +64,23 @@ fn a_sharded_cap_holds_under_concurrent_takes_on_postgres() {
         eprintln!("skipped: initdb is not on PATH");
         return;
     }
-    // a relative root: `Pg::start` resolves it against the current directory
-    let root = relative(&Path::new(env!("CARGO_TARGET_TMPDIR")).join("pool-cap-pg"));
-    assert!(root.is_relative(), "{root:?}");
-    let pg = Pg::start(&root, 55497, false);
-    let result = std::panic::catch_unwind(|| {
-        pg.fresh_db("pool_cap", &format!("{SCHEMA}\nINSERT INTO coupons VALUES ('{C1}', true);"));
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(scenario(&pg.url("pool_cap")))
-    });
-    pg.stop();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
+    let abs = std::env::temp_dir().join(format!("miq-pg-pool-cap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&abs);
+    // RAII cleanup guard created BEFORE `Pg::start` (drops after `pg` stops on unwind or return)
+    let _cleanup = Cleanup(abs.clone());
+    // a relative root: `Pg::start` resolves it against the current directory
+    let root = relative(&abs);
+    assert!(root.is_relative(), "{root:?}");
+    let pg = Pg::start(&root, mithaq_pg::pg_process::free_port(), false);
+    pg.fresh_db("pool_cap", &format!("{SCHEMA}\nINSERT INTO coupons VALUES ('{C1}', true);"));
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(scenario(&pg.url("pool_cap")));
 }
 
 async fn scenario(url: &str) {

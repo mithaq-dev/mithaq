@@ -45,7 +45,6 @@ impl Synth<'_> {
             phase,
             store,
             exported,
-            row_on_found: false,
             branches: BTreeSet::from([self.p.path]),
             role,
             origin,

@@ -823,19 +823,21 @@ pub fn add_line(world: &World<Shop>, req: AddLine) -> Result<(), Refuse> {
 A deed that replaces a file in an object store has two shapes, both in the porting guide with
 compiled sources:
 
-- **Decide in the object store** ([recipe 4c](PORTING-AND-GAP-REPORT.md#recipe-4-a-users-avatar-upload-replace-remove),
+- **Decide in the object store** ([MULTI-STORE-AND-OUTBOX.md — Versioned replace](MULTI-STORE-AND-OUTBOX.md#the-object-store-adapter-mithaq-objects),
   `retouch`): the replace is the whole decision; a conflict is an error of the request, at once.
 - **Decide in the database, replace at the version read**
-  ([recipe 5](PORTING-AND-GAP-REPORT.md#recipe-5-an-invoice-approval-and-its-stamped-pdf),
-  `approve_invoice`): a conflict is the effect's rejection ending, after the commit.
+  ([MULTI-STORE-AND-OUTBOX.md — Replacing an object](MULTI-STORE-AND-OUTBOX.md#the-object-store-adapter-mithaq-objects),
+  `approve_invoice` / `trim`): a conflict is the effect's rejection ending, after the commit.
 
-**The class depends on what the original did,** and recipe 5's table "Decide here or decide in the
-store" lists the differences:
+**The class depends on what the original did,** and the porting guide's
+[Decide in DB vs. decide in outside store](PORTING-AND-GAP-REPORT.md#effects-in-another-store-recipes)
+note (with [MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md#the-object-store-adapter-mithaq-objects))
+lists the differences:
 
 | The original | Redesign to | Class |
 |---|---|---|
 | replaced the file as the whole command, failing on a conflict | decide in the object store | A |
-| decided in the database and replaced the file in the same handler | either shape | **C**: the conflict now surfaces after the commit (recipe 5), or the database write moves (4c) |
+| decided in the database and replaced the file in the same handler | either shape | **C**: the conflict now surfaces after the commit ([Decide in DB vs. decide in outside store](PORTING-AND-GAP-REPORT.md#effects-in-another-store-recipes)), or the database write moves into the outside store ([MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md#the-object-store-adapter-mithaq-objects)) |
 
 ### 4.12 An exact cap becomes a soft cap: class C, always asked
 
@@ -946,9 +948,20 @@ Recognise a lock-free shape from this table; do not guess.
 | a take from `hooks::Pool` | each part is an atomic bounded increment, its bound a `#[check]` | none on the counter | [4.7](#47-one-hot-counter-becomes-a-pool-of-parts) |
 | a selection pinned by `==` to request values on `#[group]` fields | only that group's writers can change it | group | [4.8](#48-a-whole-kind-lock-becomes-a-group-or-owner-lock) |
 | children of an `#[owner]` | the parent's key stands for every child | owner | [ONBOARDING §3](ONBOARDING.md#the-lock-ladder) |
-| a replace sent at the version read, to a `version_match` store | the store refuses it if the record changed, and the rejection ending undoes the decision (`stepLandsOnlyAtItsVersion`) | kept at landing | [recipe 5](PORTING-AND-GAP-REPORT.md#recipe-5-an-invoice-approval-and-its-stamped-pdf) |
+| a replace sent at the version read, to a `version_match` store | the store refuses it if the record changed, and the rejection ending undoes the decision (`stepLandsOnlyAtItsVersion`) | kept at landing | [MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md#the-object-store-adapter-mithaq-objects) |
 | `world.snapshot(query, reason)` | the read is declared stale and listed | none on that kind; an accepted anomaly | [4.12](#412-an-exact-cap-becomes-a-soft-cap-class-c-always-asked) |
 | a write in another store through `world.send` | the step commits with the decision; the relay sends it after | the effect's plan | [4.13](#413-a-call-inside-the-handler-becomes-an-effect-class-c) |
+
+### What the planner already optimizes
+
+Before rewriting a deed by hand, note six optimizations and diagnostics `mithaq-planner` already runs for you:
+
+- **Expression uniques (`#[unique(by = f(field))]`):** backing a unique constraint with an `#[opaque]` normalizer lets the planner lock selections pinned on `f(r.field) == f(req.field)` (`crates/mithaq-planner/src/export/protect/`) and credit `insert_or_skip` structurally.
+- **`NULLS DISTINCT` trap (`Fault::Schema`):** on `Option<T>` unique columns, Postgres defaults to `NULLS DISTINCT` (`indnullsnotdistinct = false`, matching nullable `whereHeld` constraints). Declaring a non-nullable unique over an `Option<T>` column requires `NULLS NOT DISTINCT` in Postgres; `Store::connect` checks `pg_catalog` and fails at boot if they disagree (`crates/mithaq-pg/src/schema.rs`).
+- **Join pins (`byJoin`):** child records grouped through an immutable foreign key to an immutable field on a parent record lock the parent group via `GranularitySpec::byJoin` without escalating to `WholeKind`.
+- **Difference-fragment monotonicity:** commuting deltas (`+=` / `-=`) and linear bounds (`#[check]`, `recordBounds`, `groupFolds`) are proved algebraically by Lean's difference solver (`infeasible_iff_not_feasible`), sparing safe writers from read locks.
+- **`as: value` scans (`ScanAs::Value`):** when a scan's decision depends only on a single pinned scalar value rather than full set membership, the exporter emits `ScanEntry { as_: ScanAs::Value, when }` (`value_reads.rs`), narrowing commit-time validation.
+- **Built-in lints & path-multiplier profiler (`checks.rs`, `report.rs`):** the analyzer detects three path-multiplying anti-patterns (`lint: branched only to copy`, `lint: hand-written upsert`, `lint: hand-written replace`) and reports the top per-site **largest multipliers** (`xM.N (at)`), pinpointing which branch explodes paths before you hit the 128-path warning.
 
 ---
 

@@ -1,10 +1,10 @@
-error: `.unwrap()` panics on the traced path where the value is absent, so a deed cannot use it: refuse instead, with `world.require(Kind::by_key(..), Rejection::..)?` for a record or `.ok_or(Rejection::..)?` for any other value
+error: `.unwrap()` panics on the traced path where the value is absent, so a deed cannot use it: refuse instead, with `world.require(Kind::key(..), Rejection::..)?` for a record or `.ok_or(Rejection::..)?` for any other value
   --> tests/ui/unwrap_in_deed.rs:27:50
    |
 27 |     let stock = world.get(Stock::key(req.stock)).unwrap();
    |                                                  ^^^^^^
 
-error: `.expect(..)` panics on the traced path where the value is absent, so a deed cannot use it: refuse instead, with `world.require(Kind::by_key(..), Rejection::..)?` for a record or `.ok_or(Rejection::..)?` for any other value
+error: `.expect(..)` panics on the traced path where the value is absent, so a deed cannot use it: refuse instead, with `world.require(Kind::key(..), Rejection::..)?` for a record or `.ok_or(Rejection::..)?` for any other value
   --> tests/ui/unwrap_in_deed.rs:28:50
    |
 28 |     let other = world.get(Stock::key(req.stock)).expect("a stock");

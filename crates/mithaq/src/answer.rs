@@ -128,11 +128,10 @@ pub fn value_units(e: &Expr) -> Vec<&Expr> {
 /// At the end of a decision that answered `a`: on a path that writes (on every path), each read an
 /// answer field comes from, as a question the decision depends on.
 pub(crate) fn note_answer<A: AnswerValue>(a: &A, deed_file: &str) {
-    let all = true;
-    let writing = crate::trace::writes_so_far_any();
-    if mode() == Mode::Concrete || (!all && !writing) {
+    if mode() == Mode::Concrete {
         return;
     }
+    let writing = crate::trace::writes_so_far_any();
     let mut vals = Vec::new();
     a.answer_values("", deed_file, &mut vals);
     for (name, at, e) in vals {
@@ -141,7 +140,7 @@ pub(crate) fn note_answer<A: AnswerValue>(a: &A, deed_file: &str) {
         // a field that reads nothing (an input, a literal, a fresh key, an enum's variant) is
         // stated as itself; `Old` stays the landing's
         let itself = us.is_empty() && !matches!(e, Expr::Old);
-        if all && itself {
+        if itself {
             us.push(&e);
         }
         for u in us {

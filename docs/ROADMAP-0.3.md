@@ -134,7 +134,7 @@ Each row was reproduced on this repository. "Pillar" refers to [section 3](#3-th
 | L7 | a fine plan with no proved rule, in general | a second hop inside `insert_each_joined`; a lock over a range | a hard refusal (`M0301`, `M0401` to `M0404`); the author coarsens by hand (1.2) | [the five-rung ladder](PORTING-AND-GAP-REPORT.md#while-a-gap-is-open-the-five-rung-ladder) | 1 |
 | L8 | a shared whole-kind lock beside writers | `world.lock_shared(K::all())` with a writer of `K` in the catalog | the design claims the whole kind exclusively for the holder and for each writer | use it for kinds written rarely | 1 |
 | L9 | a new keeper is more work than it should be | a store other than Postgres or SQLite | the keeper model is general (an offer alone decides the plan) and two keepers ship, but the tests that prove an adapter are written against Postgres, and a store that offers little gets refusals where a coarser plan would do | write the adapter and its tests by hand, with `mithaq-sqlite` as the model | 1, 5 |
-| L10 | effects across stores | a payment provider, an object store | **done (unreleased).** `impl Effect` declares an effect with a typed plan, `world.send` sends it, outside stores are declared by type and kept by adapters given at startup, and a relay on Postgres delivers each step ([MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md)) | `impl Effect` + `world.send`; `mithaq-objects` for an object store | 5 |
+| L10 | effects across stores | a payment provider, an object store | **shipped (0.2.0-alpha.3).** `impl Effect` declares an effect with a typed plan, `world.send` sends it, outside stores are declared by type and kept by adapters given at startup, and a relay on Postgres delivers each step ([MULTI-STORE-AND-OUTBOX.md](MULTI-STORE-AND-OUTBOX.md)) | `impl Effect` + `world.send`; `mithaq-objects` for an object store | 5 |
 
 **L2 deserves its own warning,** because it is the one row where 0.2 is not merely strict.
 
@@ -500,8 +500,8 @@ in the checker. Each made a design pass on a protection that did not exist:
 - equal timeouts let a second relay take a row whose send was still in flight;
 - a replace of a record read without a version could land blind;
 - an ending at a bound ran on silence after `give_up_after` and `keep_asking`: a charge made, its
-  answer lost, and the seat released (fx/14: the relay asks the store before it ends);
-- `cancel_first` was credited while the relay never sent a cancel (fx/14: it sends one).
+  answer lost, and the seat released (fixed: the relay asks the store before it ends);
+- `cancel_first` was credited while the relay never sent a cancel (fixed: it sends one).
 
 Proving links 1 and 3 would need a formal model of the deed subset, the `World` API, Postgres and
 every outside service. Pillar 6 checks them instead, the way Amazon keeps Cedar's production Rust
@@ -518,7 +518,7 @@ it against what `mithaq-check` promised.
    replays exactly.
 2. **Schedule.** The batch runs concurrently on `PgApp`. The interleaving is chosen through the
    pause points the runtime already has (`mithaq_runtime::fast::pause_before_landing`, and a landing held
-   after one of its statements, `mithaq_pg::conn::paused`), never by
+   after one of its statements via `Conn::pause` / `mithaq_pg::conn::paused`, enabled by `features = ["test-hooks"]` and compiled out of default production builds), never by
    `sleep`: every ordering of colliding pairs, then random larger schedules.
 3. **Inject faults (effects).** Fake services answer with silence, slowness, duplicates or a crash;
    two relays run at once and one is killed mid-send; the clock jumps past deadlines.
@@ -565,7 +565,7 @@ leaves the application's source out, as gap reports already do (`miq scrub`). Ne
 `miq stress` nor `miq report` exists yet: step 5 below builds them.
 
 **The harness must be able to fail.** It counts as evidence only if it fails on the `Unprotected`
-strategy and on each of the five holes above re-introduced, and passes the code as it is.
+strategy and on each of the seven holes above re-introduced, and passes the code as it is.
 
 **Steps.**
 
@@ -608,16 +608,17 @@ exactly as a plan chosen without one.
 decision, each lock with its wait, round trips, statements, attempts and retries, the landing,
 the time, and the `#[logged]` request fields; an application attaches its observer with
 `Shop::connect(pool).observed_by(o)` ([ONBOARDING §5](ONBOARDING.md#observing-requests-in-production)).
-`miq contention` prints the predicted waits. The relay reports nothing yet, and nothing keeps a
-profile.
+`miq contention` prints the predicted waits, and `RelayObserver` (`on_step`, `on_error`, `on_lost_lease`)
+plus `Stepped.lost_leases` report relay pass results, errors, and lost leases in 0.2.x; nothing
+keeps a traffic profile yet.
 
 **Stage 1: observability.**
 
-- **The relay reports its events,** as requests do: each send to an outside store and its answer,
-  each silence, each retry, each ending (which ending deed, on what answer), each deadline
-  reached. An effect stuck behind a silent gateway then shows up as a run of `silence` events on
-  one key, not as a late ending found by hand. Today `Relay::step` returns counts only
-  (`Stepped { claimed, sent, ran, ended, faults }`).
+- **Structured per-event relay stream:** extending `RelayObserver` (which already reports
+  `on_step`, `on_error`, and `on_lost_lease` with `Stepped { claimed, sent, ran, ended, lost_leases, faults }`)
+  with per-send, per-silence, per-retry, per-ending, and deadline-reached events—so an effect stuck
+  behind a silent gateway shows up as a stream of `silence` events on one key rather than only
+  per-pass fault summaries.
 - **A `ProfileRecorder` observer** writes a `WorkloadProfile` file over a window the operator
   chooses (the busy hour, not the day): per deed its arrival rate, its refusals by code, its
   retries and why, its lock waits by key (count, total, high percentiles), and a sample of its
@@ -686,7 +687,7 @@ of their own.
 | 3 | Pillar 3, paths | N sequential upserts trace one path; no suite deed exceeds the path warning |
 | 4 | Pillar 4, the rule | it is the review checklist for every change to the proof library |
 | 5 | Pillar 5, keepers | both shipped keepers pass one conformance kit written against no store (open); a deployment of two arenas is declared without stand-ins (**done**: `crates/mithaq-pg/tests/outside_stores.rs`); a chain of effects with a compensation in another store is one declared workflow the checker accepts (open, [chains](#chains-of-effects-and-compensations-in-other-stores)) |
-| 6 | Pillar 6, the history harness | the five holes, re-introduced one at a time, each fail; the classics, venue-desk and features corpora and the effect designs run clean under the fixed budget per design |
+| 6 | Pillar 6, the history harness | the seven holes, re-introduced one at a time, each fail; the classics, venue-desk and features corpora and the effect designs run clean under the fixed budget per design |
 | 7 | Pillar 7, observability and verified PGO | the done-when of each of its three stages; stage 1 can start at any time, stages 2 and 3 after Pillar 1's ladder |
 
 L2 comes first because it is the one limit that touches trust in a verdict.

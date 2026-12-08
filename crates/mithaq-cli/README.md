@@ -15,15 +15,17 @@ cargo run -q -p mithaq-cli -- <command>    # or run it in a checkout without ins
 | `miq check <package \| DIR \| FILE.miq>` | export (for a package), then check: one `ok` / `REFUSED` line per deed, refusals drawn on your source |
 | `miq explain [CODE]` | every diagnostic code, or one code's full page (`miq explain M0301`) |
 | `miq show <package> <deed>` | a deed's traced paths: locks, questions, writes |
+| `miq contention [DIR \| PACKAGE]` | predicted lock contention: waiting pairs, `HOT` keys, and `SAME` keys (reads `contention.txt`; defaults to the current package) |
 | `miq inspect <DIR> --deed <name>` | one deed's exported IR |
 | `miq repro <CODE>` | a deterministic race test that reproduces a refusal's timeline |
 | `miq export <package> --out DIR` | export only |
+| `miq emit [--keeper NAME] [DIR \| PACKAGE] [--out FILE]` | emit pre-deployable setup artifacts for a store keeper (e.g. `--keeper postgres` emits `land_<hash>` functions + runtime tables for `Connect::no_ddl()`; `--adapter` alias accepted) |
 | `miq test` | every conformance suite against its recorded verdicts |
 | `miq scrub <dir>` | the identifier check of a gap report |
 | `miq bench` | the benchmark (`bench/run.sh`) |
 
-`miq --help` lists everything. [docs/PORTING-AND-GAP-REPORT.md](../../docs/PORTING-AND-GAP-REPORT.md)
-has every flag of `miq check`, grouped by task.
+`miq --help` lists everything. [docs/ONBOARDING.md](../../docs/ONBOARDING.md#the-miq-loop)
+lists the common flags of `miq check`.
 
 ## Layout
 

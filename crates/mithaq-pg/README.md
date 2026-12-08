@@ -7,15 +7,15 @@ retries. Built for concurrent requests.
 ```rust
 use mithaq_pg::{Pool, PostgresStore as _};
 
-let app = School::connect(Pool::new(&url, std::time::Duration::ZERO)).await?;  // checks the schema
+let app = School::connect(Pool::connect(&url)?).await?;  // checks the schema
 let out = app.run(enroll, req).await?;
 ```
 
 ## How a request runs
 
-**Two round trips:** one that reads, then one commit statement (a `DO` block) that takes the planned
-locks, re-checks what must be re-checked, and writes. A lock is held for that one statement only,
-never across the network.
+**Two round trips:** one that reads, then one commit statement (calling a compiled `land_<hash>`
+PL/pgSQL function) that takes the planned locks, re-checks what must be re-checked, and writes. A
+lock is held for that one statement only, never across the network.
 
 ## The relay
 
@@ -26,7 +26,7 @@ decides them. The relay sends them after:
 // ignore: `app` is a started application (`Shop::connect(pool).with(adapter).await?`)
 let relay = app.relay();       // runs each ending deed whose request implements `FromEnded`
 let stop = relay.stopper();
-let thread = relay.spawn();    // its own thread: a deed's run is not `Send`
+let thread = relay.spawn();    // dedicated thread with a single-threaded Tokio runtime + LocalSet
 // ..
 stop.stop();
 thread.join().unwrap()?;      // Err: the relay may not start (`Relay::check`)
@@ -49,7 +49,7 @@ thread.join().unwrap()?;      // Err: the relay may not start (`Relay::check`)
 | `src/app.rs` | the caller API: `deployment()`, `connect(pool)`, `for_test(pool, strategy)` |
 | `src/engine.rs` | one request of a deed on Postgres, under every strategy |
 | `src/reads.rs` | the read plan: each deed's reads as prepared statements |
-| `src/sql.rs` | the SQL: fetches for the reads, and the one commit statement |
+| `src/sql/` | the SQL (`mod.rs`, `landing.rs`, `writes.rs`): fetches for the reads, and the one commit statement |
 | `src/lockplan_sql.rs` | how each planned lock becomes Postgres locks |
 | `src/template.rs` | a commit compiled for one path |
 | `src/conn.rs` | the connection, in Postgres's native protocol; round trips are counted |
@@ -59,6 +59,7 @@ thread.join().unwrap()?;      // Err: the relay may not start (`Relay::check`)
 
 ## Notes
 
+- **Production deployment:** see [PRODUCTION-POSTGRES.md](../../docs/PRODUCTION-POSTGRES.md) for Postgres 15+ and PgBouncer 1.21+ settings, `Send` web server handlers, TLS (`Pool::connect_with_tls`), pre-deployed DDL (`emit_sql` + `Connect::no_ddl`), `RelayObserver`, environment variables, and zero-downtime rolling deploys.
 - **`connect` fails fast with `Fault::Schema`** if a declared table, unique index or enforced foreign
   key is missing, or a table has a required column the kind doesn't declare.
 - **Tests need `initdb`, `pg_ctl` and `psql` on `PATH`.** `pg_process.rs` starts a throwaway cluster

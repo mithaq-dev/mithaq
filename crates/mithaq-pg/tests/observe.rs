@@ -8,20 +8,20 @@
 //!
 //! The Postgres part is skipped with a note where `initdb` is not on `PATH`.
 
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mithaq::inspect::{RawRequest, Value};
 use mithaq::prelude::*;
 use mithaq_pg::observe::{line, Observer, Outcome};
-use mithaq_pg::pg::Pg;
+use mithaq_pg::pg::TempPg;
 use mithaq_pg::{Pool, PostgresStore, Strategy};
 
 #[store(keeper = postgres)]
 pub struct Shop;
 
 #[derive(Stored, Clone, Debug, PartialEq, Eq)]
+#[stored(key)]
 pub struct CouponId(pub String);
 
 #[kind(in = Shop, stored_as = "coupons", ids = natural)]
@@ -90,57 +90,35 @@ impl Observer for Recorder {
     }
 }
 
-/// `p` relative to the current directory (`Pg::start` resolves it back).
-fn relative(p: &Path) -> PathBuf {
-    let cwd = std::env::current_dir().unwrap();
-    let mut up = PathBuf::new();
-    for a in cwd.ancestors() {
-        if let Ok(rest) = p.strip_prefix(a) {
-            return up.join(rest);
-        }
-        up.push("..");
-    }
-    p.to_path_buf()
-}
-
 #[test]
 fn an_observer_attached_from_the_app_is_told_each_request() {
-    if std::process::Command::new("initdb").arg("--version").output().is_err() {
-        eprintln!("skipped: initdb is not on PATH");
+    let Some(pg) = TempPg::try_start("observe") else {
         return;
-    }
-    let root = relative(&Path::new(env!("CARGO_TARGET_TMPDIR")).join("observe-pg"));
-    let pg = Pg::start(&root, 55490, false);
-    let result = std::panic::catch_unwind(|| {
-        pg.fresh_db("observe", &format!("{SCHEMA}\nINSERT INTO coupons VALUES ('{C1}', 1, 0);"));
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(async {
-            let url = pg.url("observe");
-            let seen = Recorder::default();
-            let app = Shop::connect(Pool::new(&url, Duration::ZERO)).observed_by(seen.clone()).await.expect("the schema matches");
-            assert_eq!(app.run(redeem, req()).await.unwrap(), Ok(()));
-            assert_eq!(app.run(redeem, req()).await.unwrap(), Err(Refuse::Exhausted));
-            let told = seen.0.lock().unwrap().clone();
-            println!("{told:#?}");
-            assert_eq!(told.len(), 2, "one outcome per request");
-            assert!(told[0].starts_with("deed=redeem decided=case:ok "), "{}", told[0]);
-            assert!(told[0].contains(&format!(" locks=[Coupon#row|{C1}[x]:")), "the coupon's lock: {}", told[0]);
-            assert!(told[1].starts_with("deed=redeem decided=refused:Exhausted "), "{}", told[1]);
-            assert!(told.iter().all(|t| t.ends_with(&format!(" logged=[coupon:{C1},amount:300]"))), "{told:?}");
-            assert!(told.iter().all(|t| !t.contains("tok_secret")), "an unmarked field is never told");
+    };
+    pg.fresh_db("observe", &format!("{SCHEMA}\nINSERT INTO coupons VALUES ('{C1}', 1, 0);"));
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let url = pg.url("observe");
+        let seen = Recorder::default();
+        let app = Shop::connect(Pool::new(&url, Duration::ZERO)).observed_by(seen.clone()).await.expect("the schema matches");
+        assert_eq!(app.run(redeem, req()).await.unwrap(), Ok(()));
+        assert_eq!(app.run(redeem, req()).await.unwrap(), Err(Refuse::Exhausted));
+        let told = seen.0.lock().unwrap().clone();
+        println!("{told:#?}");
+        assert_eq!(told.len(), 2, "one outcome per request");
+        assert!(told[0].starts_with("deed=redeem decided=case:ok "), "{}", told[0]);
+        assert!(told[0].contains(&format!(" locks=[Coupon#row|{C1}[x]:")), "the coupon's lock: {}", told[0]);
+        assert!(told[1].starts_with("deed=redeem decided=refused:Exhausted "), "{}", told[1]);
+        assert!(told.iter().all(|t| t.ends_with(&format!(" logged=[coupon:{C1},amount:300]"))), "{told:?}");
+        assert!(told.iter().all(|t| !t.contains("tok_secret")), "an unmarked field is never told");
 
-            // the same on a test handle
-            let seen = Recorder::default();
-            let app = Shop::for_test(Pool::new(&url, Duration::ZERO), Strategy::Locking).observed_by(seen.clone());
-            assert_eq!(app.run(redeem, req()).await.unwrap(), Err(Refuse::Exhausted));
-            let told = seen.0.lock().unwrap().clone();
-            println!("{told:#?}");
-            assert_eq!(told.len(), 1);
-            assert!(told[0].starts_with("deed=redeem decided=refused:Exhausted "), "{}", told[0]);
-        })
+        // the same on a test handle
+        let seen = Recorder::default();
+        let app = Shop::for_test(Pool::new(&url, Duration::ZERO), Strategy::Locking).observed_by(seen.clone());
+        assert_eq!(app.run(redeem, req()).await.unwrap(), Err(Refuse::Exhausted));
+        let told = seen.0.lock().unwrap().clone();
+        println!("{told:#?}");
+        assert_eq!(told.len(), 1);
+        assert!(told[0].starts_with("deed=redeem decided=refused:Exhausted "), "{}", told[0]);
     });
-    pg.stop();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
-    }
 }

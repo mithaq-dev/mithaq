@@ -2,61 +2,33 @@
 //! ordered pick's field, an aggregate) carried into a fresh input, with its `cmp carried eq <input>`
 //! premise and its dependent entry (`lockplan::ir::Carry`).
 
-use mithaq_ir::{AggregateOp, Atom, CmpOp, Deed, FieldId, OrderStatisticOp, PickOp, Pred, Premise, ReadId, ReadSource, Staged, Val};
+use mithaq_ir::{
+    visit::{walk_atom, Visit},
+    AggregateOp, Atom, CmpOp, Deed, FieldId, OrderStatisticOp, PickOp, Pred, Premise, ReadId,
+    ReadSource, Staged, Val,
+};
 
 use crate::export::env::STAGED_CODE;
 
-/// Every `input` field id `j` names.
-fn inputs_in(j: &serde_json::Value, out: &mut Vec<FieldId>) {
-    match j {
-        serde_json::Value::Array(a) => a.iter().for_each(|x| inputs_in(x, out)),
-        serde_json::Value::Object(m) => {
-            if m.get("tag").and_then(|t| t.as_str()) == Some("input") {
-                if let Some(f) = m.get("field").and_then(|f| f.as_i64()) {
-                    out.push(f as FieldId);
-                }
-            }
-            m.values().for_each(|x| inputs_in(x, out));
-        }
-        _ => {}
-    }
-}
-
-/// The inputs a value or claim names.
-fn inputs_of(j: &serde_json::Value) -> Vec<FieldId> {
-    let mut v = Vec::new();
-    inputs_in(j, &mut v);
-    v
-}
-
 /// The first input id above every one the deed names.
 pub(crate) fn next_input(deed: &Deed) -> FieldId {
-    let j = serde_json::to_value(deed).unwrap_or_default();
-    inputs_of(&j).into_iter().max().map_or(0, |m| m + 1)
+    struct MaxInput(Option<FieldId>);
+    impl Visit for MaxInput {
+        fn visit_atom(&mut self, atom: &Atom) {
+            if let Atom::Input { field } = atom {
+                self.0 = Some(self.0.map_or(*field, |m| m.max(*field)));
+            }
+            walk_atom(self, atom);
+        }
+    }
+    let mut m = MaxInput(None);
+    m.visit_deed(deed);
+    m.0.map_or(0, |x| x + 1)
 }
 
-/// Lean's `callOnlyVal` (`Locking.lean:89`): the value is the call's alone.
+/// Canonical call-only check (`mithaq_ir::call_only_val`).
 pub(crate) fn call_only(v: &Val) -> bool {
-    match v {
-        Val::Const { .. } => true,
-        Val::Atom { a: Atom::Input { .. } } | Val::Holds { a: Atom::Input { .. } } => true,
-        Val::Bin { l, r, .. } => call_only(l) && call_only(r),
-        Val::Ite { cond, t, f } => call_only_pred(cond) && call_only(t) && call_only(f),
-        Val::Apply { args, .. } => args.iter().all(call_only),
-        Val::InList { v, .. } => call_only(v),
-        _ => false,
-    }
-}
-
-fn call_only_pred(p: &Pred) -> bool {
-    match p {
-        Pred::Cmp { l, op: _, r } => call_only(l) && call_only(r),
-        Pred::Holds { a: Atom::Input { .. } } => true,
-        Pred::InList { v, .. } => call_only(v),
-        Pred::Not { p } => call_only_pred(p),
-        Pred::And { ps } | Pred::Or { ps } => ps.iter().all(call_only_pred),
-        _ => false,
-    }
+    mithaq_ir::call_only_val(v)
 }
 
 /// A value Lean carries for a read (`Meaning.dependentValue`, `Locking.lean:861`'s `carried_value`):

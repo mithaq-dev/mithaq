@@ -234,6 +234,19 @@ fn scrub_passes_neutral_words_and_fails_others() {
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("spans.json: a source map holds lines of the project's source: leave it out of a report"), "{out}");
 
+    // recursion into subdirectories + /run/media/ and /root/ absolute path prefixes
+    std::fs::remove_file(dir.join("spans.json")).unwrap();
+    let nested = dir.join("sub").join("deep");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("log.md"), "seen at /run/media/alice/EXT/project\n").unwrap();
+    let (code, out, _) = miq(&["scrub", dir.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("log.md:1: a URL or an absolute path"), "{out}");
+    std::fs::write(nested.join("log.md"), "seen at /root/work/project\n").unwrap();
+    let (code, out, _) = miq(&["scrub", dir.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("log.md:1: a URL or an absolute path"), "{out}");
+
     let (code, words, _) = miq(&["scrub", "--words"]);
     assert_eq!(code, 0);
     assert!(words.lines().any(|w| w == "booking") && words.lines().any(|w| w == "miq"), "the vocabulary allows `booking` and `miq`");
@@ -328,14 +341,27 @@ fn check_exports_the_controls_only_when_asked() {
 fn help_and_version() {
     let (code, out, _) = miq(&["--help"]);
     assert_eq!(code, 0);
+    assert!(!out.contains("lean/.lake"), "public --help must not advertise private lean/.lake path:\n{out}");
     for flag in ["--only-refused", "--compact", "--deed NAME[,NAME..]"] {
         assert!(out.contains(&format!("\n        {flag}")), "{flag} is in the help");
     }
-    for command in ["check", "explain", "show", "contention", "repro", "export", "inspect", "test", "scrub", "bench"] {
+    for command in ["check", "explain", "show", "contention", "repro", "export", "emit", "inspect", "test", "scrub", "bench"] {
         assert!(out.contains(&format!("\n  {command} ")), "{command} is in the help");
+        let (c_long, o_long, e_long) = miq(&[command, "--help"]);
+        assert_eq!(c_long, 0, "`miq {command} --help` failed: {e_long}");
+        let (c_short, o_short, e_short) = miq(&[command, "-h"]);
+        assert_eq!(c_short, 0, "`miq {command} -h` failed: {e_short}");
+        if command == "bench" {
+            for flag in ["--scenario", "--seconds", "--workers", "--rtt-us", "--modes", "--port"] {
+                assert!(o_long.contains(flag), "`miq bench --help` missing {flag}:\n{o_long}");
+            }
+            assert_eq!(o_short, o_long, "`miq bench -h` output");
+        } else {
+            assert_eq!(o_long, out, "`miq {command} --help` output");
+            assert_eq!(o_short, out, "`miq {command} -h` output");
+        }
     }
     assert_eq!(miq(&["-h"]).1, out);
-    assert_eq!(miq(&["check", "--help"]).1, out);
     assert_eq!(miq(&["--version"]), (0, format!("miq {}\n", env!("CARGO_PKG_VERSION")), String::new()));
     assert_eq!(miq(&["-V"]).1, miq(&["--version"]).1);
     assert_eq!(miq(&[]).0, 2);
@@ -510,6 +536,7 @@ fn explain_show_and_repro() {
     let (code, test, _) = miq(&["repro", "M0402"]);
     assert_eq!(code, 0);
     assert!(test.starts_with("// M0402: Isolation / readsFact\n") && test.contains("//   T1  deed_a  deed_a reads the record and decides\n") && test.contains("todo!(\"the request of `deed_a`\")"), "{test}");
+    assert!(test.contains("#[store(keeper = postgres)]") && test.contains("#[kind(") && test.contains("#[deed]") && test.contains("app! {") && !test.contains("#[deed(name ="), "{test}");
     assert_eq!(miq(&["repro", "M0007"]).0, 2, "one request alone shows it");
 
     // a deed's paths, from the export's spans.json: no checker is run
@@ -571,4 +598,56 @@ fn many_refusals_name_the_shorter_outputs() {
     // a design that passes, or one refused deed: no hint
     let (_, out, _) = miq(&["check", &venue_file("")]);
     assert!(!out.contains("hint:"), "{out}");
+}
+
+#[test]
+fn show_multiple_deeds_inside_package_dir_is_not_greedy() {
+    let _one = one_export();
+    let pkg_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/mithaq-app");
+    let (code, out, err) = run(Command::new(env!("CARGO_BIN_EXE_miq")).current_dir(&pkg_dir).args(["show", "cancel_booking", "book_room"]));
+    assert_eq!(code, 0, "{out}{err}");
+    let c_pos = out.find("deed cancel_booking").expect("shows cancel_booking");
+    let b_pos = out.find("\ndeed book_room").expect("shows book_room");
+    assert!(c_pos < b_pos, "expected cancel_booking before book_room:\n{out}");
+}
+
+#[test]
+fn emit_outputs_predeployable_keeper_artifacts() {
+    let _one = one_export();
+    // Explicit --keeper postgres
+    let (code, sql, err) = miq(&["emit", "--keeper", "postgres", "venue-desk"]);
+    assert_eq!(code, 0, "{sql}{err}");
+    assert!(sql.contains("CREATE TABLE IF NOT EXISTS mithaq_outbox"), "{sql}");
+    assert!(sql.contains("CREATE OR REPLACE FUNCTION land_"), "{sql}");
+
+    // Alias --adapter pg produces identical output
+    let (code, sql_alias, err) = miq(&["emit", "--adapter", "pg", "venue-desk"]);
+    assert_eq!(code, 0, "{sql_alias}{err}");
+    assert_eq!(sql_alias, sql);
+
+    // Auto-detect keeper when --keeper is omitted
+    let (code, sql_auto, err) = miq(&["emit", "venue-desk"]);
+    assert_eq!(code, 0, "{sql_auto}{err}");
+    assert_eq!(sql_auto, sql);
+
+    // --out FILE creates missing parent directories and writes the artifact without printing to stdout
+    let out_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("emit-nested/dir");
+    let _ = std::fs::remove_dir_all(out_dir.parent().unwrap());
+    let out_file = out_dir.join("venue-desk-ddl.sql");
+    let (code, stdout, err) = miq(&["emit", "--keeper", "postgres", "venue-desk", "--out", out_file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{stdout}{err}");
+    assert!(stdout.is_empty(), "expected artifact written to file, not stdout: {stdout}");
+    let written = std::fs::read_to_string(&out_file).expect("artifact written to --out file");
+    assert_eq!(written, sql);
+    let _ = std::fs::remove_dir_all(out_dir.parent().unwrap());
+
+    // Passing a .miq file to `miq emit` fails cleanly with exit code 2
+    let (code, _, err) = miq(&["emit", "whole.miq"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("not a package"), "{err}");
+
+    // Unsupported keeper fails cleanly with a helpful error
+    let (code, _, err) = miq(&["emit", "--keeper", "nosuchkeeper", "venue-desk"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("unsupported keeper `nosuchkeeper`") && err.contains("postgres"), "{err}");
 }

@@ -3,7 +3,8 @@
 //! `golden/pay_for_booking.miq`, the export of the case written with the deprecated
 //! `OutboxEntry` (`tests/pay_for_booking.rs`), and the relay runs on it (`tests/pay_for_booking_relay.rs`).
 //!
-//! It is exported alone, not in the suite (`src/bin/export.rs`): its deeds have the case's names.
+//! Exported in `src/bin/export.rs` as the `pay_for_booking` case; `pay_for_booking.rs` remains
+//! only to pin parity with the deprecated `OutboxEntry` API (`tests/pay_for_booking.rs`).
 
 use mithaq::hooks::{Effect, Ended, FromEnded, Planned, Unplanned};
 use mithaq::prelude::*;

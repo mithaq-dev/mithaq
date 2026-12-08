@@ -260,6 +260,8 @@ macro_rules! scalar_request {
 }
 
 scalar_request!(i64, bool, String, Instant);
+#[cfg(feature = "uuid")]
+scalar_request!(uuid::Uuid);
 
 /// Optional request field: delegates to `T::OptSym` (`Val<Option<T>>` for stored scalars;
 /// `OptSym<T::Sym>` for nested requests, `Option<T>`, arrays, and lists).
@@ -351,7 +353,7 @@ pub struct List<I: HasSym> {
     slot: u32,
     #[cfg(debug_assertions)]
     scope: u32,
-    _p: PhantomData<fn() -> I>,
+    _p: PhantomData<(*const (), fn() -> I)>,
 }
 
 impl<I: HasSym> Clone for List<I>

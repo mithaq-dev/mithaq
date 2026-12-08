@@ -61,6 +61,23 @@ impl Cx {
     pub fn now(&self) -> i64 {
         self.clock.load(Ordering::SeqCst)
     }
+
+    /// The primary (transactional/local) arena kept by this context's deployment.
+    pub fn primary_arena(&self) -> &'static str {
+        primary_arena(&self.dep)
+    }
+}
+
+/// The primary (transactional/local) arena of `dep`: the keeper whose width exceeds 1 (e.g.,
+/// Postgres, SQLite, or in-memory), or else the first registered keeper, defaulting to
+/// `"Records"` when `dep` has none.
+pub fn primary_arena(dep: &Deployment) -> &'static str {
+    dep.keepers
+        .iter()
+        .find(|(_, k)| k.offer.width > 1 || matches!(k.name, "postgres" | "memory" | "sqlite"))
+        .or_else(|| dep.keepers.iter().next())
+        .map(|(arena, _)| *arena)
+        .unwrap_or("Records")
 }
 
 #[derive(Debug, Default, Clone)]
@@ -74,6 +91,8 @@ pub struct Stats {
     pub retries: u64,
     pub outcome: String,
     pub fault: Option<String>,
+    /// Structured metadata for a backing-store fault when available.
+    pub fault_detail: Option<crate::app::FaultDetail>,
     /// The landing statement (the last one sent).
     pub landing: Option<String>,
     /// The read rounds' statements (the last attempt's).
@@ -137,18 +156,25 @@ pub const MAX_TRIES: u64 = 50;
 
 /// Serve an outside arena's reads into the snapshot: a record by its key from its adapter's
 /// keyed read, a selection from its adapter's listing (asked only where a selection is missed).
-pub async fn fake_fetch(cx: &Cx, arena: &str, snap: &mut Snapshot, misses: &[Miss]) -> Result<(), String> {
+pub async fn fake_fetch(cx: &Cx, arena: &str, snap: &mut crate::store::SendSnapshot, misses: &[Miss]) -> Result<(), String> {
     let adapter = cx.outside.get(arena)?;
     for m in misses {
         if let Miss::Rec { kind, key } = m {
             let found = adapter.read(kind, key, cx.now()).await?;
-            snap.recs.insert((kind.clone(), crate::trace_key(key)), found.map(crate::outside::as_rec));
+            snap.recs.insert((kind.clone(), crate::trace_key(key)), found.map(crate::store::as_send_rec));
         }
     }
     let rest: Vec<Miss> = misses.iter().filter(|m| !matches!(m, Miss::Rec { .. })).cloned().collect();
     if !rest.is_empty() {
         let mem: Memory = adapter.records(cx.now()).await?;
-        mem.fetch(snap, &rest);
+        let mut tmp = Snapshot::default();
+        mem.fetch(&mut tmp, &rest);
+        for (k, v) in tmp.recs {
+            snap.recs.insert(k, v.as_ref().map(crate::store::to_send_rec));
+        }
+        for (k, rows) in tmp.sels {
+            snap.sels.insert(k, rows.iter().map(crate::store::to_send_rec).collect());
+        }
     }
     Ok(())
 }
@@ -210,7 +236,7 @@ pub fn outside_check(cx: &Cx, landing: &Landing) -> Option<&'static str> {
 ///
 /// Every landing is tested against its kind's checks ([`outside_check`]) before the first is
 /// sent: a failure is `Err("clause:<code>")`, the deed's refusal, and nothing lands.
-pub async fn land_fake(cx: &Cx, arena: &str, writes: &[W], read: &dyn Fn(&str, &[(String, Value)]) -> Option<crate::outside::Fields>) -> Result<(), String> {
+pub async fn land_fake(cx: &Cx, arena: &str, writes: &[W], read: &(dyn Fn(&str, &[(String, Value)]) -> Option<crate::outside::Fields> + Sync)) -> Result<(), String> {
     let adapter = cx.outside.get(arena)?;
     let versions = adapter.offer().clauses.iter().any(|c| c.code == "VersionMismatch");
     let vals = |v: &[(String, Expr)]| v.iter().map(|(f, e)| (f.clone(), e.val().unwrap_or(Value::Null))).collect::<Vec<_>>();
@@ -273,23 +299,167 @@ pub async fn land_fake(cx: &Cx, arena: &str, writes: &[W], read: &dyn Fn(&str, &
     Ok(())
 }
 
+/// Supplies a deed's request synchronously inside an execution attempt so callers without
+/// `D::Req: Send + Sync` bounds (such as `EachDeed` visitors) can construct `D::Req` on demand
+/// from a `Send + Sync` value without holding `D::Req` across `.await`.
+pub trait ReqSource<D: Deed> {
+    fn with_req<T>(&self, f: impl FnOnce(&D::Req) -> T) -> T;
+
+    /// Optional custom encoder for `Ok(&D::Answer)` when executing under an idempotency key.
+    ///
+    /// Returns:
+    /// - `None` to fall back to the default `OutcomeMode::row_of` encoding;
+    /// - `Some(Some(row))` to commit `row` atomically inside the landing transaction;
+    /// - `Some(None)` to skip storing in `idempotency_keys` (e.g. non-cacheable responses).
+    fn encode_keyed_ok(
+        &self,
+        _key: &crate::keyed::KeyCtx,
+        _ok: &D::Answer,
+    ) -> Option<Option<crate::keyed::AnswerRow>> {
+        None
+    }
+}
+
+/// Borrows an existing `&D::Req`.
+pub struct DirectReq<'a, D: Deed>(pub &'a D::Req);
+
+impl<D: Deed> ReqSource<D> for DirectReq<'_, D> {
+    fn with_req<T>(&self, f: impl FnOnce(&D::Req) -> T) -> T {
+        f(self.0)
+    }
+}
+
+/// Builds `D::Req` on demand from a `Send + Sync` [`mithaq::hooks::Ended`] and a function pointer.
+/// Always `Send + Sync` regardless of whether `D::Req` is bounded by `Send + Sync`.
+pub struct EndedReq<'a, D: Deed> {
+    pub ended: &'a mithaq::hooks::Ended,
+    pub build: fn(&mithaq::hooks::Ended) -> Option<D::Req>,
+}
+
+impl<D: Deed> ReqSource<D> for EndedReq<'_, D> {
+    fn with_req<T>(&self, f: impl FnOnce(&D::Req) -> T) -> T {
+        let req = (self.build)(self.ended).expect("EndedReq::build already validated as Some");
+        f(&req)
+    }
+}
+
+/// Controls what outcome types are held across `.await` points during execution: either the full
+/// `(D::Answer, D::Rejection)` ([`TypedOutcome`]) or erased `(&'static str, &'static str)`
+/// ([`ErasedOutcome`]) so generic `EachDeed` runners stay `Send`.
+pub trait OutcomeMode<D: Deed> {
+    type Ok;
+    type Err;
+    fn ok(a: D::Answer) -> Self::Ok;
+    fn err(r: D::Rejection) -> Self::Err;
+    fn case_name(ok: &Self::Ok) -> &'static str;
+    fn rej_code(err: &Self::Err) -> &'static str;
+    fn row_of(key: &crate::keyed::KeyCtx, ok: &Self::Ok) -> Option<crate::keyed::AnswerRow>;
+    fn row_of_with<Q: ReqSource<D>>(
+        _req: &Q,
+        key: &crate::keyed::KeyCtx,
+        ok: &Self::Ok,
+    ) -> Option<crate::keyed::AnswerRow> {
+        Self::row_of(key, ok)
+    }
+}
+
+/// Keeps the deed's concrete `D::Answer` and `D::Rejection`.
+pub struct TypedOutcome;
+
+impl<D: Deed> OutcomeMode<D> for TypedOutcome {
+    type Ok = D::Answer;
+    type Err = D::Rejection;
+    fn ok(a: D::Answer) -> Self::Ok {
+        a
+    }
+    fn err(r: D::Rejection) -> Self::Err {
+        r
+    }
+    fn case_name(ok: &Self::Ok) -> &'static str {
+        mithaq::inspect::AnswerValue::case(ok)
+    }
+    fn rej_code(err: &Self::Err) -> &'static str {
+        err.code()
+    }
+    fn row_of(key: &crate::keyed::KeyCtx, ok: &Self::Ok) -> Option<crate::keyed::AnswerRow> {
+        Some(crate::keyed::row_of::<D::Answer, D::Rejection>(key, Ok(ok)))
+    }
+    fn row_of_with<Q: ReqSource<D>>(
+        req: &Q,
+        key: &crate::keyed::KeyCtx,
+        ok: &Self::Ok,
+    ) -> Option<crate::keyed::AnswerRow> {
+        match req.encode_keyed_ok(key, ok) {
+            Some(opt) => opt,
+            None => <Self as OutcomeMode<D>>::row_of(key, ok),
+        }
+    }
+}
+
+/// Erases `D::Answer` and `D::Rejection` synchronously into their `'static` case/rejection names.
+pub struct ErasedOutcome;
+
+impl<D: Deed> OutcomeMode<D> for ErasedOutcome {
+    type Ok = &'static str;
+    type Err = &'static str;
+    fn ok(a: D::Answer) -> Self::Ok {
+        mithaq::inspect::AnswerValue::case(&a)
+    }
+    fn err(r: D::Rejection) -> Self::Err {
+        r.code()
+    }
+    fn case_name(ok: &Self::Ok) -> &'static str {
+        ok
+    }
+    fn rej_code(err: &Self::Err) -> &'static str {
+        err
+    }
+    fn row_of(_key: &crate::keyed::KeyCtx, _ok: &Self::Ok) -> Option<crate::keyed::AnswerRow> {
+        None
+    }
+}
+
 /// Run one request of `D` under `strat`. The answer is `None` on a fault.
 pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req, strat: Strategy) -> (Stats, Option<Result<D::Answer, D::Rejection>>) {
+    execute_with::<D, S, DirectReq<'_, D>, TypedOutcome>(cx, conn, &DirectReq(req), strat).await
+}
+
+/// Run one ending-deed request of `D` built from `ended` via `build`, returning an erased
+/// `(&'static str, &'static str)` outcome so the returned future is `Send` even when `D` comes
+/// from an unconstrained `EachDeed` visitor.
+pub async fn execute_ended<D: Deed, S: Store>(
+    cx: &Cx,
+    conn: &mut S,
+    ended: &mithaq::hooks::Ended,
+    build: fn(&mithaq::hooks::Ended) -> Option<D::Req>,
+    strat: Strategy,
+) -> (Stats, Option<Result<&'static str, &'static str>>) {
+    let src = EndedReq { ended, build };
+    execute_with::<D, S, EndedReq<'_, D>, ErasedOutcome>(cx, conn, &src, strat).await
+}
+
+/// Run one request of `D` supplied by `req` under `strat`, holding outcomes in `M`.
+pub async fn execute_with<D: Deed, S: Store, Q: ReqSource<D>, M: OutcomeMode<D>>(
+    cx: &Cx,
+    conn: &mut S,
+    req: &Q,
+    strat: Strategy,
+) -> (Stats, Option<Result<M::Ok, M::Err>>) {
     // the one branch a request pays with no observer named
     let Some(obs) = &cx.observer else {
-        return run::<D, S>(cx, conn, req, strat).await;
+        return run_with::<D, S, Q, M>(cx, conn, req, strat).await;
     };
     let t = std::time::Instant::now();
     let (trips, stmts) = (conn.trips(), conn.statements());
     conn.observe(obs.wants_lock_waits());
-    let (st, a) = run::<D, S>(cx, conn, req, strat).await;
+    let (st, a) = run_with::<D, S, Q, M>(cx, conn, req, strat).await;
     conn.observe(false);
     let locks = conn.take_waits();
     let took = t.elapsed();
     use crate::observe::{Decided, Landing, Outcome};
     let decided = match (&a, &st.outside_type, &st.fault) {
-        (Some(Ok(x)), _, _) => Decided::Case(mithaq::inspect::AnswerValue::case(x)),
-        (Some(Err(r)), _, _) => Decided::Refused(r.code()),
+        (Some(Ok(x)), _, _) => Decided::Case(M::case_name(x)),
+        (Some(Err(r)), _, _) => Decided::Refused(M::rej_code(r)),
         (None, Some(_), _) => Decided::OutsideType,
         (None, None, f) => Decided::Failed(f.as_deref().unwrap_or("no answer")),
     };
@@ -306,7 +476,7 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req, str
     } else {
         Landing::Compiled
     };
-    let logged = mithaq::inspect::RawRequest::logged(req);
+    let logged = req.with_req(|r| mithaq::inspect::RawRequest::logged(r));
     let o = Outcome {
         deed: D::NAME,
         decided,
@@ -318,27 +488,45 @@ pub async fn execute<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req, str
         landing,
         took,
         logged: &logged,
+        fault: st.fault_detail.as_ref(),
     };
     // the observer cannot change the answer: a panic in it is dropped
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| obs.decided(&o)));
     (st, a)
 }
 
-async fn run<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req, strat: Strategy) -> (Stats, Option<Result<D::Answer, D::Rejection>>) {
+async fn run_with<D: Deed, S: Store, Q: ReqSource<D>, M: OutcomeMode<D>>(
+    cx: &Cx,
+    conn: &mut S,
+    req: &Q,
+    strat: Strategy,
+) -> (Stats, Option<Result<M::Ok, M::Err>>) {
     // a request outside its type is refused at the boundary, by name, before any decision: here,
     // the one entry of `Planned` and of the engine under every strategy
-    if let Some(why) = mithaq::inspect::RawRequest::outside_type(req) {
+    let (outside, substs) = req.with_req(|r| {
+        if let Some(why) = mithaq::inspect::RawRequest::outside_type(r) {
+            (Some(why), Vec::new())
+        } else {
+            (None, input_substs(r))
+        }
+    });
+    if let Some(why) = outside {
         return (Stats { outcome: "outside its type".into(), outside_type: Some(why), ..Default::default() }, None);
     }
     // the request's input values, in scope for its landing builds ('s, under `Planned`)
-    INPUT_VALS.scope(input_substs(req), dispatch::<D, S>(cx, conn, req, strat)).await
+    INPUT_VALS.scope(substs, dispatch_with::<D, S, Q, M>(cx, conn, req, strat)).await
 }
 
-async fn dispatch<D: Deed, S: Store>(cx: &Cx, conn: &mut S, req: &D::Req, strat: Strategy) -> (Stats, Option<Result<D::Answer, D::Rejection>>) {
+async fn dispatch_with<D: Deed, S: Store, Q: ReqSource<D>, M: OutcomeMode<D>>(
+    cx: &Cx,
+    conn: &mut S,
+    req: &Q,
+    strat: Strategy,
+) -> (Stats, Option<Result<M::Ok, M::Err>>) {
     if strat == Strategy::Planned {
-        return crate::fast::execute::<D, S>(cx, conn, req).await;
+        return crate::fast::execute_with::<D, S, Q, M>(cx, conn, req).await;
     }
-    conn.engine::<D>(cx, req, strat).await
+    conn.engine_with::<D, Q, M>(cx, req, strat).await
 }
 
 #[derive(Clone, Debug, PartialEq)]

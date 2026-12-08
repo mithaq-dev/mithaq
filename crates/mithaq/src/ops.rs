@@ -75,6 +75,8 @@ macro_rules! eq_val_plain {
 }
 
 eq_val_plain!(i64, bool, String, Instant);
+#[cfg(feature = "uuid")]
+eq_val_plain!(uuid::Uuid);
 
 /// Borrowed conversion into [`Val<T>`] for optional equality (`opt == Some(val)` / `opt == Some(plain)`).
 pub trait IntoValRef<T: Stored<Owned = T> + 'static> {
@@ -994,6 +996,7 @@ impl<T: ?Sized> AsPlainNone for SetterProbe<'_, T> {}
 /// fall back cleanly to standard `Option::None`.
 pub trait MithaqNoneRet {}
 
+impl MithaqNoneRet for () {}
 impl<T> MithaqNoneRet for Val<T> {}
 impl<A, B> MithaqNoneRet for (Val<A>, Val<B>) {}
 impl<A, B, C> MithaqNoneRet for (Val<A>, Val<B>, Val<C>) {}
@@ -1001,22 +1004,36 @@ impl<A, B, C, D> MithaqNoneRet for (Val<A>, Val<B>, Val<C>, Val<D>) {}
 impl<A, B, C, D, E> MithaqNoneRet for (Val<A>, Val<B>, Val<C>, Val<D>, Val<E>) {}
 impl<A, B, C, D, E, F> MithaqNoneRet for (Val<A>, Val<B>, Val<C>, Val<D>, Val<E>, Val<F>) {}
 impl<K: crate::world::Kind, C> MithaqNoneRet for crate::handles::Query<K, C> {}
-impl<K: crate::handles::KindView, P> MithaqNoneRet for crate::handles::Rec<K, P>
+impl<K: crate::handles::KindView, P, A> MithaqNoneRet for crate::handles::Rec<K, P, A>
 where
     K::Rec: std::ops::Deref<Target = K::Fields>,
 {
 }
-impl<T, E> MithaqNoneRet for Result<Val<T>, E> {}
-impl<K: crate::handles::KindView, P, E> MithaqNoneRet for Result<crate::handles::Rec<K, P>, E>
+impl<K: crate::handles::KindView> MithaqNoneRet for crate::handles::Sel<K>
 where
     K::Rec: std::ops::Deref<Target = K::Fields>,
 {
 }
-impl<K: crate::handles::KindView, P> MithaqNoneRet for Option<crate::handles::Rec<K, P>>
+impl<C: crate::handles::KindView, M> MithaqNoneRet for crate::handles::OwnedSel<C, M>
+where
+    C::Rec: std::ops::Deref<Target = C::Fields>,
+{
+}
+impl<C: crate::handles::KindView, M, A> MithaqNoneRet for crate::handles::Group<C, M, A>
+where
+    C::Rec: std::ops::Deref<Target = C::Fields>,
+{
+}
+impl<K: crate::handles::KindView, M, A> MithaqNoneRet for crate::handles::Whole<K, M, A>
 where
     K::Rec: std::ops::Deref<Target = K::Fields>,
 {
 }
+impl<K: crate::world::Kind, A> MithaqNoneRet for crate::handles::Held<K, A> {}
+impl<S> MithaqNoneRet for crate::sym::OptSym<S> {}
+impl<I: crate::sym::HasSym> MithaqNoneRet for crate::sym::List<I> {}
+impl<T: MithaqNoneRet, E> MithaqNoneRet for Result<T, E> {}
+impl<T: MithaqNoneRet> MithaqNoneRet for Option<T> {}
 
 /// Non-`None` argument carried through a bare-`None` call probe unchanged.
 pub struct KeepArg<T>(pub T);

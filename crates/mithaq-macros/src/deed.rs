@@ -516,7 +516,7 @@ impl Lower<'_> {
                         span,
                         format!(
                             "`.{name}` panics on the traced path where the value is absent, so a deed cannot use it: \
-                             refuse instead, with `world.require(Kind::by_key(..), Rejection::..)?` for a record \
+                             refuse instead, with `world.require(Kind::key(..), Rejection::..)?` for a record \
                              or `.ok_or(Rejection::..)?` for any other value"
                         ),
                     ));
@@ -998,15 +998,40 @@ fn index_writes(block: &mut syn::Block, world: &str, statics: &syn::Ident) -> Ve
 }
 
 /// The 0.2 write verbs: a body calling one lists the verbs' site.
-const VERBS: &[&str] = &["insert", "insert_or_skip", "insert_or_same", "put", "insert_each", "put_each", "update", "delete", "insert_into", "replace_with"];
+const VERBS: &[&str] = &["insert", "insert_or_skip", "insert_or_same", "put", "insert_each", "insert_each_joined", "put_each", "update", "delete", "insert_into", "replace_with"];
 
-/// Does the body write with a 0.2 verb (`.update(`, `.insert(`, ..)?
+/// Skips an optional turbofish (`::<...>`, tracking nested `<...>` depth) starting at `start`.
+fn skip_turbofish(tt: &[TokenTree], start: usize) -> usize {
+    let is_punct = |idx: usize, ch: char| matches!(tt.get(idx), Some(TokenTree::Punct(p)) if p.as_char() == ch);
+    if is_punct(start, ':') && is_punct(start + 1, ':') && is_punct(start + 2, '<') {
+        let mut depth = 1usize;
+        let mut j = start + 3;
+        while j < tt.len() && depth > 0 {
+            match &tt[j] {
+                TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
+                TokenTree::Punct(p) if p.as_char() == '>' => depth -= 1,
+                _ => {}
+            }
+            j += 1;
+        }
+        if depth == 0 {
+            return j;
+        }
+    }
+    start
+}
+
+/// Does the body write with a 0.2 verb (`.update(`, `.insert(`, `.insert::<K>(`, ..)?
 fn uses_verbs(ts: TS) -> bool {
     let tt: Vec<TokenTree> = ts.into_iter().collect();
     tt.iter().enumerate().any(|(i, t)| match t {
         TokenTree::Group(g) => uses_verbs(g.stream()),
         TokenTree::Punct(p) if p.as_char() == '.' => {
-            matches!((tt.get(i + 1), tt.get(i + 2)), (Some(TokenTree::Ident(id)), Some(TokenTree::Group(g))) if VERBS.contains(&id.to_string().as_str()) && g.delimiter() == proc_macro2::Delimiter::Parenthesis)
+            matches!(tt.get(i + 1), Some(TokenTree::Ident(id)) if VERBS.contains(&id.to_string().as_str()))
+                && matches!(
+                    tt.get(skip_turbofish(&tt, i + 2)),
+                    Some(TokenTree::Group(g)) if g.delimiter() == proc_macro2::Delimiter::Parenthesis
+                )
         }
         _ => false,
     })
@@ -1202,7 +1227,8 @@ fn derive_input(item: TokenStream) -> Result<DeriveInput, TokenStream> {
     syn::parse(item).map_err(|e: syn::Error| e.to_compile_error().into())
 }
 
-/// `#[derive(Stored)]` on `struct X(pub i64)` or `struct X(pub String)`.
+/// `#[derive(Stored)]` on `struct X(pub i64)`, `struct X(pub String)`, `struct X(pub Instant)`,
+/// or `struct X(pub uuid::Uuid)`.
 pub fn stored(item: TokenStream) -> TokenStream {
     let d = match derive_input(item) {
         Ok(d) => d,
@@ -1212,9 +1238,9 @@ pub fn stored(item: TokenStream) -> TokenStream {
     let inner = match &d.data {
         Data::Struct(s) => match &s.fields {
             Fields::Unnamed(u) if u.unnamed.len() == 1 => u.unnamed[0].ty.clone(),
-            _ => return syn::Error::new_spanned(&d.ident, "`#[derive(Stored)]` is on a newtype: `struct Name(pub i64);` or `struct Name(pub String);`").to_compile_error().into(),
+            _ => return syn::Error::new_spanned(&d.ident, "`#[derive(Stored)]` is on a newtype: `struct Name(pub i64);`, `struct Name(pub String);`, `struct Name(pub Instant);`, or `struct Name(pub uuid::Uuid);`").to_compile_error().into(),
         },
-        _ => return syn::Error::new_spanned(&d.ident, "`#[derive(Stored)]` is on a newtype: `struct Name(pub i64);` or `struct Name(pub String);`").to_compile_error().into(),
+        _ => return syn::Error::new_spanned(&d.ident, "`#[derive(Stored)]` is on a newtype: `struct Name(pub i64);`, `struct Name(pub String);`, `struct Name(pub Instant);`, or `struct Name(pub uuid::Uuid);`").to_compile_error().into(),
     };
     let inner_s = inner.to_token_stream().to_string();
     let mut flags = Vec::new();
@@ -1225,12 +1251,14 @@ pub fn stored(item: TokenStream) -> TokenStream {
         };
         for t in ts {
             match t {
-                TokenTree::Ident(i) if ["fresh", "arithmetic", "ordered"].contains(&i.to_string().as_str()) => flags.push(i.to_string()),
+                TokenTree::Ident(i) if ["fresh", "key", "uuid", "arithmetic", "ordered"].contains(&i.to_string().as_str()) => flags.push(i.to_string()),
                 TokenTree::Punct(p) if p.as_char() == ',' => {}
-                other => return syn::Error::new(other.span(), "#[stored(..)] takes `fresh`, `ordered` and `arithmetic`").to_compile_error().into(),
+                other => return syn::Error::new(other.span(), "#[stored(..)] takes `fresh`, `key`, `uuid`, `ordered`, and `arithmetic`").to_compile_error().into(),
             }
         }
     }
+    let is_key = flags.iter().any(|f| f == "key" || f == "uuid");
+    let is_fresh = flags.iter().any(|f| f == "fresh");
     let order = if flags.iter().any(|f| f == "arithmetic") {
         quote!(, arithmetic)
     } else if flags.iter().any(|f| f == "ordered") {
@@ -1239,18 +1267,33 @@ pub fn stored(item: TokenStream) -> TokenStream {
         quote!()
     };
     let base = match inner_s.as_str() {
+        "i64" if is_key => {
+            return syn::Error::new_spanned(&inner, "`key` and `uuid` are for `String` or `uuid::Uuid` newtypes, not `i64`").to_compile_error().into()
+        }
         "i64" => quote!(::mithaq::stored_newtype!(#name(i64) #order);),
+        "String" if order.is_empty() && (is_key || is_fresh) => {
+            quote!(::mithaq::stored_newtype!(#name(String), key);)
+        }
         "String" if order.is_empty() => quote!(::mithaq::stored_newtype!(#name(String));),
         "String" => return syn::Error::new_spanned(&inner, "`ordered` and `arithmetic` are for a number: a `String` newtype is compared with `==` only").to_compile_error().into(),
+        "Instant" | "mithaq :: Instant" | ":: mithaq :: Instant" if is_key => {
+            return syn::Error::new_spanned(&inner, "`key` and `uuid` are for `String` or `uuid::Uuid` newtypes, not `Instant`").to_compile_error().into()
+        }
         "Instant" | "mithaq :: Instant" | ":: mithaq :: Instant" if !flags.iter().any(|f| f == "arithmetic") => {
             quote!(::mithaq::stored_newtype!(#name(Instant));)
         }
         "Instant" | "mithaq :: Instant" | ":: mithaq :: Instant" => {
             return syn::Error::new_spanned(&inner, "an `Instant` newtype is `ordered`, not `arithmetic`").to_compile_error().into()
         }
-        _ => return syn::Error::new_spanned(&inner, "a `#[derive(Stored)]` newtype wraps `i64`, `String`, or `Instant`").to_compile_error().into(),
+        "Uuid" | "uuid :: Uuid" | ":: uuid :: Uuid" if order.is_empty() => {
+            quote!(::mithaq::stored_newtype!(#name(uuid: #inner));)
+        }
+        "Uuid" | "uuid :: Uuid" | ":: uuid :: Uuid" => {
+            return syn::Error::new_spanned(&inner, "`ordered` and `arithmetic` are for a number: a `Uuid` newtype is compared with `==` only").to_compile_error().into()
+        }
+        _ => return syn::Error::new_spanned(&inner, "a `#[derive(Stored)]` newtype wraps `i64`, `String`, `Instant`, or `uuid::Uuid`").to_compile_error().into(),
     };
-    let fresh = flags.iter().any(|f| f == "fresh").then(|| quote!(impl ::mithaq::FreshId for #name {}));
+    let fresh = is_fresh.then(|| quote!(impl ::mithaq::FreshId for #name {}));
     quote! {
         #base
         ::mithaq::mithaq_scalar!(#name);
@@ -1370,6 +1413,7 @@ fn request_struct(d: &DeriveInput, fields: &Fields, item: bool) -> TS {
             type Sym = #sym;
             type OptSym = ::mithaq::OptSym<#sym>;
         }
+        impl ::mithaq::ops::MithaqNoneRet for #sym {}
         impl ::mithaq::Request for #name {
             #[allow(unused_variables)]
             fn slots(name: &str, out: &mut ::std::vec::Vec<::mithaq::Slot>) { #(#slots)* }
@@ -1558,6 +1602,7 @@ fn request_enum(d: &DeriveInput, e: &syn::DataEnum, item: bool) -> TS {
             type Sym = #sym;
             type OptSym = ::mithaq::OptSym<#sym>;
         }
+        impl ::mithaq::ops::MithaqNoneRet for #sym {}
         impl ::mithaq::Request for #name {
             #[allow(unused_variables)]
             fn slots(name: &str, out: &mut ::std::vec::Vec<::mithaq::Slot>) {
@@ -1802,6 +1847,7 @@ pub fn answer(item: TokenStream) -> TokenStream {
             type Sym = #sym;
             type OptSym = ::mithaq::OptSym<#sym>;
         }
+        impl ::mithaq::ops::MithaqNoneRet for #sym {}
         impl ::mithaq::Answer for #name {
             #[allow(unused_variables)]
             fn tree(s: &#sym) -> ::mithaq::Tree {
@@ -1947,4 +1993,30 @@ pub fn opaque(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uses_verbs;
+
+    /// Regression test for R2-P1-15: `uses_verbs` must recognize turbofish method calls such as
+    /// `world.insert::<K>(..)` and nested generic arguments `world.insert_each::<K, Vec<Item>, _>(..)`.
+    #[test]
+    fn uses_verbs_recognizes_turbofish_calls() {
+        let plain: proc_macro2::TokenStream = quote::quote!({ world.insert(rec); });
+        assert!(uses_verbs(plain));
+
+        let turbofish: proc_macro2::TokenStream = quote::quote!({ world.insert::<Order>(rec); });
+        assert!(uses_verbs(turbofish));
+
+        let nested: proc_macro2::TokenStream =
+            quote::quote!({ world.insert_each::<Order, Vec<Item>, _>(req.items, |x| x); });
+        assert!(uses_verbs(nested));
+
+        let field_access: proc_macro2::TokenStream = quote::quote!({ let _ = req.insert; });
+        assert!(!uses_verbs(field_access));
+
+        let read_only: proc_macro2::TokenStream = quote::quote!({ let _ = world.get(Order::key(id)); });
+        assert!(!uses_verbs(read_only));
+    }
 }

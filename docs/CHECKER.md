@@ -12,7 +12,7 @@ needs to find it.
 ```sh
 scripts/get-mithaq-check.sh                  # the version matching this checkout, into ~/.local/bin
 scripts/get-mithaq-check.sh --dir ./bin      # somewhere else
-scripts/get-mithaq-check.sh --version 0.2.0-alpha.3
+scripts/get-mithaq-check.sh --version 0.2.0-alpha.4
 ```
 
 The script downloads the release archive and its SHA-256 checksum, verifies the checksum, and
@@ -24,13 +24,38 @@ installed and logged in, and `curl` otherwise.
 | Linux x86_64 | yes |
 | macOS arm64, Windows x86_64 | not yet |
 
-### Other platforms
+### Other platforms (containers & CI)
 
 - **The kit is Rust;** only the checker is a prebuilt binary, for Linux x86_64.
-- **`miq check` and `miq test` run it,** so they need a Linux x86_64 machine for now.
-- **The workaround,** until other binaries ship, is to run those two commands in a Linux container
-  or in a CI job.
-- **We have not tested that workaround ourselves;** if it fails for you, please open an issue.
+- **`miq check` and `miq test` run it,** so they need a Linux x86_64 environment for now.
+- **macOS (Apple Silicon / Intel) & Windows workaround:** run `miq check` inside an `amd64` Linux container (Docker / Podman / OrbStack):
+
+```sh
+docker run --rm --platform linux/amd64 -v "$PWD":/work -w /work rust:1.82-bookworm \
+  sh -c 'scripts/get-mithaq-check.sh && export PATH="$HOME/.local/bin:$PATH" && cargo install --path crates/mithaq-cli && miq check my-app --all --controls'
+```
+
+- **GitHub Actions CI workflow (`.github/workflows/mithaq.yml`):**
+
+```yaml
+name: mithaq-check
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.82
+      - name: Install mithaq-check & miq
+        run: |
+          ./scripts/get-mithaq-check.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          cargo install --path crates/mithaq-cli
+      - name: Verify concurrency & controls
+        run: miq check my-app --all --controls --deny-anomalies Wallet,Coupon
+```
+
+*(Container execution on macOS/Windows has not been verified on every host combination; if it fails for you, please open an issue.)*
 
 ## How `miq` finds it
 

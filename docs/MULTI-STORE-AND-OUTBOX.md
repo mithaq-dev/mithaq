@@ -4,7 +4,7 @@ A deed commits atomically inside one deciding store (its *arena*, named in `worl
 
 Mithaq solves this with a typed **outbox effect** model. Inside the deciding commit, the deed records both an in-flight mark in your database and an owed step in `mithaq_outbox`. After the transaction commits, a **relay** claims the row, delivers the step through the outside store's adapter, and runs the ending deed you named based on what the outside store actually answered—never on a guess. A transaction that rolls back leaves no outbox row and sends nothing.
 
-This guide explains the model, the silence semantics, the relay, webhooks, custom adapters, and `mithaq-objects`. For copy-paste recipes (a charge, a deadline, an avatar, an approval with its stamped PDF, webhooks, timeouts, a custom adapter), see [the effects recipes in the porting guide](PORTING-AND-GAP-REPORT.md#effects-in-another-store-recipes). For the exact assumptions each adapter and the relay must uphold, see [ASSUMPTIONS.md](ASSUMPTIONS.md#outside-stores-and-the-relay).
+This guide explains the model, the silence semantics, the relay, webhooks, custom adapters, and `mithaq-objects`. For the porting recipe index (`PayByLink`, `PlaceOrder`, multi-step workflows), see [the effects recipes in the porting guide](PORTING-AND-GAP-REPORT.md#effects-in-another-store-recipes). For the exact assumptions each adapter and the relay must uphold, see [ASSUMPTIONS.md](ASSUMPTIONS.md#outside-stores-and-the-relay).
 
 ## The idea, in one timeline
 
@@ -162,7 +162,7 @@ Tested in `tests/features/tests/outside_check.rs`.
 
 ## Running the relay
 
-The relay runs in the application's process, on a thread of its own (a deed's run is not `Send`). Quoted from `tests/features/tests/pay_for_booking_relay.rs`:
+The relay runs in the application's process, on a thread of its own (or inside a Tokio `LocalSet`; while `PgApp::run` is `Send`, `Relay::run` currently boxes `!Send` step futures). Quoted from `tests/features/tests/pay_for_booking_relay.rs`:
 
 ```rust
 let r = relay(&app).every(Duration::from_millis(20)); // relay(&app) is app.relay()
@@ -317,7 +317,7 @@ An adapter is a type that implements `OutsideStore` for one declared store.
 | the copy made, its answer lost | the object | the resend finds it: `Landed`, one object |
 | another object already at the key | both | `Rejected("ObjectExists")`, the undo runs, the blob is swept |
 
-`objects.sweep_staged(age, now)` removes staged blobs older than `age`. **Keep `age` longer than the effect's `stuck_after`:** a blob swept before its step lands makes the step `StagedMissing`.
+`objects.sweep_staged(age, now)` removes staged blobs under `mithaq_objects::STAGING` (`staging/`) and completion receipts under `mithaq_objects::LANDED` (`landed/`) older than `age`. **Keep `age` longer than the effect's `stuck_after`:** a blob swept before its step lands makes the step `StagedMissing`. For S3/cloud IAM policies, grant `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, and `s3:ListBucket` on both `<STAGING>/*` (`staging/*`) and `<LANDED>/*` (`landed/*`) alongside your record kind prefixes (`File/*`).
 
 **A direct upload** (the client puts the bytes itself): `objects.upload_url(kind, key, expires_in)` (feature `cloud`) signs a URL for `PUT File/<k>`. A deed then confirms it. Quoted from `crates/mithaq-objects/tests/relay_pg.rs`:
 
@@ -432,11 +432,12 @@ The S3-compatible test is gated on environment variables ([TESTING.md](TESTING.m
 
 | Limit | Example | Today |
 |---|---|---|
-| **Postgres only.** The outbox table and the relay exist in `mithaq-pg` alone | an application on `mithaq-sqlite` that sends a charge | run it on Postgres; SQLite's offer lists no outbox |
+| **Postgres only.** The outbox table, `Observer`, and the relay exist in `mithaq-pg` alone | an application on `mithaq-sqlite` that sends a charge, stores `Value::List`, or uses partial/expr uniques | run effects on Postgres; SQLite's offer lists no outbox, `Observer`, `Value::List`, or partial/expr uniques ([KEEPERS-AND-ADAPTERS.md](KEEPERS-AND-ADAPTERS.md#concrete-limits-of-shipped-keepers)) |
+| **`mithaq-objects` single-column key** | composite keys on `File` (`key_text` uses `key.first()`) | use a single-column text key (`<kind>/<key>`); `Objects::same()` streams chunk-by-chunk in O(1) memory, and Postgres deciding arenas support custom `arena = "..."` names |
 | **The outbox keeps keys as JSON text** | `mark_key` holds `[["id",{"Text":"…"}]]` | fine for the relay; a native key layout is on the [roadmap](ROADMAP-0.3.md#pillar-5-more-stores-and-a-keeper-ecosystem) |
 | **Bounds are whole seconds** | `.done_within(Duration::from_millis(1500), ..)` | `miq check` leaves the deed out as `M0008` ("no path that commits"); only `miq show <deed>` prints why: "`.done_within(..)` takes whole seconds (the design stores seconds), not 1.5s" |
 | **`version_match` protects two shapes** | a deed deciding in the database that reads a `File` with a plain `world.require` and sends a replace naming its version: refused (`readNotLocked`) | decide in the object store and replace the one record read (`retouch`); or read it with `world.snapshot` and send the replace at the version read (form 3, `trim`) |
 | **A selection lists the whole store** | `world.get(File::filter(..))` over an object store | read by key |
-| **An undo runs only on a rejection** | there is no `.undone_within(..)` (removed in fx/14: the checker never accepted its deed, `Sagas / endingKind`) | one completion that tells the outcomes apart, plus `undone_on_rejection_by` ([recipe 2](PORTING-AND-GAP-REPORT.md#recipe-2-a-payment-that-must-not-land-after-a-deadline)) |
+| **An undo runs only on a rejection** | there is no `.undone_within(..)` (removed: the checker never accepted its deed, `Sagas / endingKind`) | one completion that tells the outcomes apart (`EndedAs::Landed` vs `Rejected`), plus `undone_on_rejection_by` (`PayByLink` in `tests/features/tests/effect_recipes.rs`) |
 | **A silent store delays the ending** | a gateway down from the deadline on: the relay asks again each row hold, and `close_reservation` runs late, on the answer | `stuck_after(..)` hands it to a person |
-| **One effect per deed, no chains** | an ending deed that sends a refund: `M0700`, `Sagas / opensAndEnds` | chain the effects in your workflow ([recipe 8](PORTING-AND-GAP-REPORT.md#recipe-8-sagas-of-several-steps)); the other gaps are [listed there](PORTING-AND-GAP-REPORT.md#gaps-what-does-not-fit-yet) |
+| **One effect per deed, no chains** | an ending deed that sends a refund: `M0700`, `Sagas / opensAndEnds` | keep the chain in your workflow engine (one effect per deed); see [PORTING-AND-GAP-REPORT.md](PORTING-AND-GAP-REPORT.md#effects-in-another-store-recipes) |
